@@ -35,6 +35,9 @@
 #   lockfile pin. Fetched files are kept in the Docker volume
 #   cfvl-webrtc-bazel-cache.
 #
+# Never run it on a Cuttlefish host (the target VM): it refuses to when
+# cuttlefish-base is installed, unless CFVL_ALLOW_CUTTLEFISH_HOST=1.
+#
 # The cache volume is emptied (bazel clean --expunge) whenever the build
 # image differs from the one it was last used with: system headers and
 # libraries are not inputs Bazel tracks.
@@ -82,6 +85,12 @@ esac
 if [[ "$arch" != "$native" && "${CFVL_WEBRTC_ALLOW_EMULATION:-0}" != 1 ]]; then
   echo "error: the Docker daemon runs ${native:-another architecture}, not" \
        "$arch: build $arch on a native $arch host (docs/webrtc-patch.md)" >&2
+  exit 1
+fi
+if [[ -e /usr/lib/cuttlefish-common && "${CFVL_ALLOW_CUTTLEFISH_HOST:-0}" != 1 ]]; then
+  echo "error: cuttlefish-base is installed here: this looks like a" \
+       "Cuttlefish host, not a build host (CFVL_ALLOW_CUTTLEFISH_HOST=1" \
+       "overrides)" >&2
   exit 1
 fi
 if [[ "$lockfile_mode" == pinned && ! -f "$repo/build/webrtc/MODULE.bazel.lock" ]]; then
