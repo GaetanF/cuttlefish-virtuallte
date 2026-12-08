@@ -182,5 +182,7 @@ required, amd64 rests on the x86_64 system call audit in
 
 The unit tests replace no device test: the MBIM device is a fake transport.
 The smoke test starts the binary with a config file and one listening socket.
-It sends a few AT commands, then stops the modem with the run_cvd `STOP`
-request.
+It sends a few AT commands, then stops the modem with a `STOP` request as
+run_cvd's, sent to the monitor socket with the padded name length the modem
+binds: run_cvd's own client connects with a shorter one and is refused
+(`docs/known-upstream-issues.md`).

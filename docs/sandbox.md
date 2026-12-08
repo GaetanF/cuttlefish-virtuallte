@@ -139,7 +139,8 @@ padded to the whole `sun_path`, as the modem binds it, reaches the monitor
 socket (the tests' STOP does). run_cvd's own STOP (`StopModemSimulator`) and
 the remote calls connect with the name's own length (`Fd::SocketLocalClient`)
 and are refused, in Cuttlefish v1.57.15 as here: run_cvd then falls back to
-`SIGKILL`, so the modem saves no nvram on a run_cvd stop. Scoping the modem
+`SIGKILL`, so the modem saves no nvram on a run_cvd stop, and `cvd_send_sms`
+cannot inject an SMS (`docs/known-upstream-issues.md`). Scoping the modem
 would change what reaches it and what it reaches, so it is left as upstream.
 
 The rules, with the rights granted (masked by the ABI):

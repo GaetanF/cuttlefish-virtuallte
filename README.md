@@ -25,7 +25,7 @@ real LTE modem exposed through MBIM, instead of the simulated modem.
 | `third_party/abseil-cpp/` | pinned Abseil release tarball |
 | `build/docker/` | build images, one per Debian release |
 | `scripts/` | build scripts |
-| `docs/` | technical documentation |
+| `docs/` | technical documentation (`docs/known-upstream-issues.md`: upstream problems kept as they are) |
 | `patches/reference/` | cumulative diffs of the validated webRTC, run_cvd and sandbox changes |
 | `UPSTREAM.md` | provenance of every vendored source |
 
