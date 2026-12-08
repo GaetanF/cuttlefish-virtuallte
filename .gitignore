@@ -1,5 +1,6 @@
 /build/*
 !/build/docker/
+!/build/webrtc/
 out/
 cmake-build-*/
 *.o
