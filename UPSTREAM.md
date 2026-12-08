@@ -56,11 +56,35 @@ repository: Apache-2.0 (see `LICENSE`).
 | `third_party/cuttlefish/libbase/stringprintf.cpp` | `base/cvd/libbase/stringprintf.cpp` | v1.57.15 (de4c8b9) | Apache-2.0 |
 | `third_party/cuttlefish/libbase/strings.cpp` | `base/cvd/libbase/strings.cpp` | v1.57.15 (de4c8b9) | Apache-2.0 |
 | `third_party/cuttlefish/libbase/threads.cpp` | `base/cvd/libbase/threads.cpp` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/android/android/log.h` | `base/cvd/android/android/log.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/include/logging_splitters.h` | `base/cvd/libbase/include/logging_splitters.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/posix_strerror_r.cpp` | `base/cvd/libbase/posix_strerror_r.cpp` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/common/libs/utils/files.h` | `base/cvd/cuttlefish/common/libs/utils/files.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/common/libs/utils/tee_logging.cpp` | `base/cvd/cuttlefish/common/libs/utils/tee_logging.cpp` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/common/libs/utils/tee_logging.h` | `base/cvd/cuttlefish/common/libs/utils/tee_logging.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/posix/readlink.cc` | `base/cvd/cuttlefish/posix/readlink.cc` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/posix/readlink.h` | `base/cvd/cuttlefish/posix/readlink.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/posix/realpath.cc` | `base/cvd/cuttlefish/posix/realpath.cc` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/posix/realpath.h` | `base/cvd/cuttlefish/posix/realpath.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/process/proc_file_utils.h` | `base/cvd/cuttlefish/process/proc_file_utils.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
 
 The `third_party/cuttlefish/` files are the include closure (headers and their
 .cc/.cpp) of the headers modem_simulator includes at `041a675`, computed from the
-`#include` lines and followed transitively. Excluded on purpose, because T2
-replaces them: `utils/files.h`, `utils/tee_logging.h`, `config/cuttlefish_config.h`
-and `assemble_cvd/flags_defaults.h`. Files are byte-identical to the tag.
+`#include` lines and followed transitively. Added to that closure, so that it
+compiles and links outside Bazel:
+
+- `android/android/log.h`, `libbase/include/logging_splitters.h` and
+  `libbase/posix_strerror_r.cpp`: what `libbase/logging.cpp` and
+  `libbase/strings.cpp` include or call (`//android:log_header` and
+  `:libbase_posix_strerror` in upstream `libbase/BUILD.bazel`);
+- `common/libs/utils/tee_logging.*`: the log destinations of modem_simulator
+  (stderr, `launcher.log`, `modem_simulator.log`), with the headers it needs,
+  `process/proc_file_utils.h`, `posix/readlink.*` and `posix/realpath.*`;
+- `common/libs/utils/files.h`: header only. The functions the modem calls are
+  built from `src/seam/files_subset.cpp`; the rest of `files.cpp` is not.
+
+`host/libs/config/cuttlefish_config.h` and `assemble_cvd/flags_defaults.h` are not
+vendored: their closure brings protobuf and most of the host configuration
+library. Files are byte-identical to the tag.
 
 | `patches/reference/*.diff` | `base/cvd/cuttlefish/host/{frontend/webrtc,libs/modem_call_audio,commands/run_cvd,commands/process_sandboxer}` | `git diff v1.57.15 041a675` of the fork branch `feat/mbim-sim`, one file per area; derived from upstream | Apache-2.0 |
