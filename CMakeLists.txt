@@ -252,6 +252,12 @@ if(BUILD_TESTING)
   endforeach()
   cfvl_modem_test(service_test PkgConfig::GFLAGS)
 
+  # Runs the modem binary to check that it refuses invalid inputs at startup.
+  cfvl_modem_test(call_audio_startup_test)
+  add_dependencies(call_audio_startup_test modem-mbim)
+  target_compile_definitions(call_audio_startup_test PRIVATE
+    CFVL_MODEM_BINARY="$<TARGET_FILE:modem-mbim>")
+
   # The XML files installed with the modem, parsed with the system tinyxml2.
   cfvl_modem_test(shipped_files_test)
   target_compile_definitions(shipped_files_test PRIVATE
