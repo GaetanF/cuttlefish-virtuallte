@@ -12,7 +12,8 @@ container (`--rm`, named `cfvl-build-<release>-<arch>`) with no network. The
 repository is mounted read-only. The build tree and the results go to
 `out/<release>-<arch>/` (git-ignored):
 
-- `modem-mbim`: the binary, with debug information (not stripped);
+- `modem_simulator`: the binary of the `modem-mbim` target, with debug
+  information (not stripped);
 - `ldd.txt`: the shared libraries it needs at run time;
 - `build/`: the CMake build tree, reused by the next build.
 
@@ -88,7 +89,17 @@ CMake targets:
 - `cfvl_config`: the instance configuration reader;
 - `modem_core`: static library with everything of the modem except `main()`;
   tests link it;
-- `modem-mbim`: the binary.
+- `modem-mbim`: the binary. Its file is named `modem_simulator`.
+
+## Why the file is named modem_simulator
+
+Each log line starts with a tag made of the executable's file name and the
+pid, for example `modem_simulator(1234)`. tee_logging takes the name from
+`/proc/self/exe`, so a symbolic link does not change it: only the real file
+name counts. To keep the tag of upstream logs, the binary is a regular file
+named `modem_simulator`. It is installed under the add-on's own prefix
+(`/usr/lib/cuttlefish-virtuallte/bin/modem_simulator`), so it does not
+conflict with the official file. The dispatcher runs it by that path.
 
 ## Built, tested, qualified
 

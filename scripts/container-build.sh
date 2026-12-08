@@ -14,6 +14,6 @@ CXXFLAGS="$CPPFLAGS $CXXFLAGS"
 
 cmake -S /src -B /out/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build /out/build --target modem-mbim
-cp /out/build/modem-mbim /out/modem-mbim
+cp /out/build/modem_simulator /out/modem_simulator
 # Shared libraries the binary needs at run time (Abseil is linked in).
-ldd /out/modem-mbim > /out/ldd.txt
+ldd /out/modem_simulator > /out/ldd.txt

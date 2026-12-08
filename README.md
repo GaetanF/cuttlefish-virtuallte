@@ -31,7 +31,8 @@ real LTE modem exposed through MBIM, instead of the simulated modem.
 ## Building
 
 `scripts/build.sh <bookworm|trixie> <arm64|amd64>` builds `modem-mbim` in a
-container and writes it to `out/<release>-<arch>/`. See `docs/building.md`.
+container and writes it to `out/<release>-<arch>/modem_simulator` (the file
+keeps upstream's name, which tags every log line). See `docs/building.md`.
 
 ## Status
 

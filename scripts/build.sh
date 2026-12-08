@@ -1,7 +1,8 @@
 #!/bin/bash
-# Builds modem-mbim for one Debian release and architecture, in the
-# cfvl-build:<distro> image. The container has no network: every input is in
-# the repository or in the image. Output: out/<distro>-<arch>/.
+# Builds the modem-mbim target (file modem_simulator) for one Debian release
+# and architecture, in the cfvl-build:<distro> image. The container has no
+# network: every input is in the repository or in the image.
+# Output: out/<distro>-<arch>/.
 set -euo pipefail
 
 usage() {

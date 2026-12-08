@@ -180,6 +180,9 @@ target_link_libraries(modem_core
     absl::strings)
 cfvl_warnings_strict(modem_core)
 
+# The file is named modem_simulator: the log tag of every line is the name of
+# the executable file (tee_logging.cpp), and upstream's is modem_simulator.
 add_executable(modem-mbim src/modem/main.cpp)
+set_target_properties(modem-mbim PROPERTIES OUTPUT_NAME modem_simulator)
 target_link_libraries(modem-mbim PRIVATE cfvl_copts modem_core PkgConfig::GFLAGS)
 cfvl_warnings_strict(modem-mbim)
