@@ -13,7 +13,7 @@ Line references are to Cuttlefish v1.57.15 (de4c8b9), under
 
 | Input | Meaning | Upstream |
 |---|---|---|
-| `CUTTLEFISH_CONFIG_FILE` (environment) | Path of the config JSON. run_cvd sets it for the processes it launches. | `cuttlefish_config.cpp:461-467` (`CuttlefishConfig::Get`), `config_constants.h:25` |
+| `CUTTLEFISH_CONFIG_FILE` (environment) | Path of the config JSON. The launcher (`cvd_internal_start`, `start/main.cc:368`) and `cvd` (`cli/utils.cpp:104-107`) set it; run_cvd does not set it but inherits it, and the processes it launches inherit it from run_cvd's environment (`process/command.cc:107`). | `cuttlefish_config.cpp:461-467` (`CuttlefishConfig::Get`), `config_constants.h:25` |
 | `HOME` (environment) | Without `CUTTLEFISH_CONFIG_FILE`, the file is `$HOME/.cuttlefish_config.json` (`./.cuttlefish_config.json` without `HOME`). | `config_utils.cpp:90-92` (`GetGlobalConfigFileLink`) |
 | `CUTTLEFISH_INSTANCE` (environment) | Instance number. A `vsoc-` or `cvd-` prefix is dropped; a value ≤ 0 means 1. | `config_utils.cpp:38-77` (`InstanceFromString`, `InstanceFromEnvironment`, `GetInstance`) |
 | `USER` (environment) | Without `CUTTLEFISH_INSTANCE`: the instance number of a `vsoc-NN` user, else 1. | `config_utils.cpp:54-72` |
