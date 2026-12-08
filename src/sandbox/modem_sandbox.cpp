@@ -480,6 +480,10 @@ std::vector<SyscallRule> BuildSyscallPolicy(int pid) {
   // audio state socket. The vsock channels are inherited and only accepted.
   allow_if("socket", OneOf32(0, {AF_UNIX}));
   allow({"bind", "listen", "accept", "accept4", "connect", "sendto"});
+  // GLib's default log writer, on the first warning, critical or message:
+  // getpeername tells whether stderr is the systemd journal, and if it is
+  // the message goes there with sendmsg, as it would without the sandbox.
+  allow({"getpeername", "sendmsg"});
   allow_if("setsockopt", {{Eq32(1, SOL_SOCKET), Eq32(2, SO_REUSEADDR)}});
   allow_if("getsockopt", {{Eq32(1, SOL_SOCKET), Eq32(2, SO_ERROR)}});
 

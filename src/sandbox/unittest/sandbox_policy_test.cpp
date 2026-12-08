@@ -265,11 +265,12 @@ TEST(SandboxSyscallTest, PolicyHasTheModemsSyscalls) {
         "sendto", "accept", "accept4", "bind",
         "listen", "setsockopt", "getsockopt", "clone", "mmap", "mprotect",
         "rt_sigaction", "exit_group", "getrandom", "fcntl", "statx",
-        "tgkill"}) {
+        "tgkill", "getpeername", "sendmsg"}) {
     EXPECT_NE(FindSyscall(rules, name), nullptr) << name;
   }
   // Legacy calls x86_64 has and arm64 lacks.
-  for (const char* name : {"poll", "select", "eventfd", "open", "pipe"}) {
+  for (const char* name : {"poll", "select", "eventfd", "open", "pipe",
+                           "stat", "lstat", "access", "readlink", "creat"}) {
     const auto* rule = FindSyscall(rules, name);
     ASSERT_NE(rule, nullptr) << name;
     EXPECT_TRUE(rule->optional) << name;
@@ -287,7 +288,7 @@ TEST(SandboxSyscallTest, PolicyLeavesOutWhatTheModemNeverDoes) {
         "keyctl", "add_key", "userfaultfd", "io_uring_setup", "seccomp",
         "landlock_create_ruleset", "setuid", "setgid", "capset",
         "init_module", "reboot", "personality", "socketpair", "recvmsg",
-        "sendmsg", "shutdown", "getuid", "sched_setattr",
+        "shutdown", "getuid", "sched_setattr",
         "sched_setscheduler", "setpriority"}) {
     EXPECT_EQ(FindSyscall(rules, name), nullptr) << name;
   }

@@ -287,7 +287,8 @@ if(BUILD_TESTING)
   endfunction()
 
   add_executable(sandbox_probe src/sandbox/unittest/sandbox_probe.cpp)
-  target_link_libraries(sandbox_probe PRIVATE cfvl_copts cfvl_sandbox)
+  target_link_libraries(sandbox_probe PRIVATE cfvl_copts cfvl_sandbox
+    PkgConfig::GIO)
   cfvl_warnings_strict(sandbox_probe)
 
   cfvl_sandbox_test(sandbox_policy_test)

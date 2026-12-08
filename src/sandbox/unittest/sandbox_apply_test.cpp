@@ -295,6 +295,19 @@ TEST_P(SandboxApplyTest, ForbiddenSyscallsKillTheProcess) {
   EXPECT_EQ(fs::file_size(root_ / "config.json"), 2u);
 }
 
+TEST_P(SandboxApplyTest, GlibLogsWarningsAndCriticals) {
+  // GLib's default writer asks whether stderr is the journal (getpeername)
+  // on the first message above debug level.
+  auto outcome = RunProbe(Args({"glib-log"}));
+  EXPECT_EQ(outcome.exit_status, 0) << ExitDescription(outcome);
+  for (const char* line :
+       {"sandbox probe message", "WARNING **", "sandbox probe warning",
+        "CRITICAL **", "value % 2 == 0", "ok\n"}) {
+    EXPECT_NE(outcome.output.find(line), std::string::npos)
+        << line << "\n" << ExitDescription(outcome);
+  }
+}
+
 TEST_P(SandboxApplyTest, AbortStillRaisesSigabrt) {
   // abort() signals the process itself, which the filter allows.
   auto outcome = RunProbe(Args({"abort"}));

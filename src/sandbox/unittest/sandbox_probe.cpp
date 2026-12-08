@@ -27,6 +27,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <glib.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -78,6 +79,12 @@ int ConnectUnix(const std::string& path) {
   }
   const char message[8] = {1, 0, 0, 0, 0, 0, 0, 0};
   return static_cast<int>(send(fd, message, sizeof(message), MSG_NOSIGNAL));
+}
+
+// A GObject-style precondition, failing: logs a critical and returns.
+int CheckedHalf(int value) {
+  g_return_val_if_fail(value % 2 == 0, -1);
+  return value / 2;
 }
 
 }  // namespace
@@ -192,6 +199,12 @@ int main(int argc, char** argv) {
   }
   if (action == "abort") {
     std::abort();
+  }
+  if (action == "glib-log") {
+    // Through GLib's default log writer, as libmbim and GObject log.
+    g_message("sandbox probe message");
+    g_warning("sandbox probe warning");
+    return Report(CheckedHalf(3) == -1 ? 0 : -1);
   }
   return Usage();
 }
