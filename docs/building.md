@@ -29,13 +29,17 @@ building the other architecture re-tags `cfvl-build:<release>`.
 ## Unit tests
 
 ```
-scripts/test.sh <bookworm|trixie> <arm64|amd64>
+scripts/test.sh <bookworm|trixie|mbim131> <arm64|amd64>
 ```
 
 The script builds the modem and its unit tests with the release flags, then
 runs them with `ctest`, in a throw-away container (`--rm`, named
-`cfvl-test-<release>-<arch>`) with no network, in the `cfvl-build:<release>`
-image. Results go to `out/test-<release>-<arch>/` (git-ignored):
+`cfvl-test-<release>-<arch>`) with no network. `bookworm` and `trixie` use
+the `cfvl-build:<release>` image. `mbim131` uses `cfvl-test-mbim131`
+(`build/docker/Dockerfile.test-mbim131`): the trixie environment with
+libmbim 1.31.2 in place of 1.32.0. Debian never shipped 1.31.2, so that image
+installs Ubuntu 24.04's build of it (`1.31.2-0ubuntu3.1`), pinned by SHA256.
+Results go to `out/test-<release>-<arch>/` (git-ignored):
 
 - `ctest.log`: the ctest output;
 - `gtest/<binary>.xml`: one gtest report per test binary, with its test cases;
@@ -152,6 +156,7 @@ conflict with the official file. The dispatcher runs it by that path.
 | bookworm | amd64 | 1.28.2 | yes (emulated) | start-up smoke test only | no |
 | trixie | arm64 | 1.32.0 | yes | unit tests (20 binaries, 376 cases), start-up smoke test | no |
 | trixie | amd64 | 1.32.0 | yes (emulated) | start-up smoke test only | no |
+| trixie + libmbim 1.31.2 (Ubuntu build) | arm64 | 1.31.2 | yes | unit tests (20 binaries, 376 cases) | no |
 
 The unit tests replace no device test: the MBIM device is a fake transport.
 The smoke test starts the binary with a config file and one listening socket.

@@ -4,6 +4,7 @@
 #
 #   bookworm  cfvl-build:bookworm  (gcc 12, libmbim 1.28.2)
 #   trixie    cfvl-build:trixie    (clang 19, libmbim 1.32.0)
+#   mbim131   cfvl-test-mbim131    (trixie with libmbim 1.31.2)
 #
 # Output: out/test-<distro>-<arch>/ (build tree, ctest log, one gtest XML
 # report per test binary, library versions). CFVL_TEST_JOBS sets the number
@@ -11,7 +12,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 <bookworm|trixie> <arm64|amd64>" >&2
+  echo "usage: $0 <bookworm|trixie|mbim131> <arm64|amd64>" >&2
   exit 2
 }
 
@@ -22,6 +23,9 @@ case "$distro" in
   bookworm|trixie)
     image=cfvl-build:$distro
     dockerfile=Dockerfile.$distro ;;
+  mbim131)
+    image=cfvl-test-mbim131
+    dockerfile=Dockerfile.test-mbim131 ;;
   *) usage ;;
 esac
 case "$arch" in arm64|amd64) ;; *) usage ;; esac

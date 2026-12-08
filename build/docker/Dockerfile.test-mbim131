@@ -1,0 +1,55 @@
+# Test environment for modem-mbim against libmbim 1.31.2: the trixie build
+# environment (Dockerfile.trixie, clang 19) with libmbim 1.32.0 replaced by
+# 1.31.2.
+#
+# Debian never shipped libmbim 1.31.2 (snapshot.debian.org has 1.30.0 then
+# 1.31.6). These are Ubuntu's 24.04 (noble-updates) builds, 1.31.2-0ubuntu3.1,
+# fetched from the Ubuntu archive and pinned by SHA256. The hashes are those
+# of the noble-updates Packages indexes. They depend on libglib2.0-0t64,
+# which trixie provides and bookworm does not.
+FROM debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      clang-19 \
+      cmake \
+      dpkg-dev \
+      g++ \
+      libexpected-dev \
+      libfmt-dev \
+      libgflags-dev \
+      libglib2.0-dev \
+      libgtest-dev \
+      libjsoncpp-dev \
+      libmbim-glib-dev \
+      libtinyxml2-dev \
+      ninja-build \
+      pkg-config \
+ && rm -rf /var/lib/apt/lists/*
+
+# arm64 (ports.ubuntu.com)
+ADD --checksum=sha256:62b9315ea5ba2aceefbd7a52961451c0d9459e22433056962d55ab06d46b8ad7 \
+    http://ports.ubuntu.com/pool/main/libm/libmbim/libmbim-glib4_1.31.2-0ubuntu3.1_arm64.deb /tmp/mbim/
+ADD --checksum=sha256:9e82cf2943c16925c61bcbdb8d9eb39b6cfc279360e4fd47bbf2e3475ec7c249 \
+    http://ports.ubuntu.com/pool/main/libm/libmbim/libmbim-proxy_1.31.2-0ubuntu3.1_arm64.deb /tmp/mbim/
+ADD --checksum=sha256:577d089140dce66614b87898011225ddc87c2607d0a7fb6a6fc6dcdd12469e83 \
+    http://ports.ubuntu.com/pool/main/libm/libmbim/gir1.2-mbim-1.0_1.31.2-0ubuntu3.1_arm64.deb /tmp/mbim/
+ADD --checksum=sha256:018061e2bcbe36fbb2ff97403e610ef084861f4a235849904430598c46496fbd \
+    http://ports.ubuntu.com/pool/universe/libm/libmbim/libmbim-glib-dev_1.31.2-0ubuntu3.1_arm64.deb /tmp/mbim/
+# amd64 (archive.ubuntu.com)
+ADD --checksum=sha256:69bf470c669ac3db729049a101c7bb7d2d1d7043d81953147f83498be5a64e05 \
+    http://archive.ubuntu.com/ubuntu/pool/main/libm/libmbim/libmbim-glib4_1.31.2-0ubuntu3.1_amd64.deb /tmp/mbim/
+ADD --checksum=sha256:dbffa54e6a8d5c52f7a3db629a9f91ef8558bb552a8e146d060e2f6f6af7c3c5 \
+    http://archive.ubuntu.com/ubuntu/pool/main/libm/libmbim/libmbim-proxy_1.31.2-0ubuntu3.1_amd64.deb /tmp/mbim/
+ADD --checksum=sha256:ad9a8898b789c7e1c1f116fe134763755ed54f2738acad088fda954f0900d9e9 \
+    http://archive.ubuntu.com/ubuntu/pool/main/libm/libmbim/gir1.2-mbim-1.0_1.31.2-0ubuntu3.1_amd64.deb /tmp/mbim/
+ADD --checksum=sha256:6c6bf342436d587720d964fcb37ca2bf3d6b271e7596f5b7e2f7916c430ed590 \
+    http://archive.ubuntu.com/ubuntu/pool/universe/libm/libmbim/libmbim-glib-dev_1.31.2-0ubuntu3.1_amd64.deb /tmp/mbim/
+
+ARG TARGETARCH
+RUN dpkg -i /tmp/mbim/*_${TARGETARCH}.deb \
+ && rm -rf /tmp/mbim \
+ && test "$(dpkg-query -W -f='${Version}' libmbim-glib4)" = 1.31.2-0ubuntu3.1 \
+ && test "$(pkg-config --modversion mbim-glib)" = 1.31.2
+
+ENV CC=clang-19 CXX=clang++-19
