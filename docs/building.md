@@ -156,19 +156,29 @@ conflict with the official file. The dispatcher runs it by that path.
 
 | Release | Arch | libmbim | Built | Tested | Qualified |
 |---|---|---|---|---|---|
-| bookworm | arm64 | 1.28.2 | yes | unit tests (25 binaries, 460 cases, sandbox tests included, none skipped), start-up smoke test | no |
-| bookworm | amd64 | 1.28.2 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time; run before the call audio state socket tests were added, not re-run since), start-up smoke test | no |
-| trixie | arm64 | 1.32.0 | yes | unit tests (25 binaries, 460 cases, sandbox tests included, none skipped), start-up smoke test | no |
-| trixie | amd64 | 1.32.0 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time; run before the call audio state socket tests were added, not re-run since), start-up smoke test | no |
-| trixie + libmbim 1.31.2 (Ubuntu build) | arm64 | 1.31.2 | yes | unit tests (25 binaries, 460 cases, sandbox tests included, none skipped) | no |
+| bookworm | arm64 | 1.28.2 | yes | unit tests (25 binaries, 480 cases, sandbox tests included and required, none skipped), start-up smoke test | no |
+| bookworm | amd64 | 1.28.2 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time; run before the call audio state socket tests were added, not re-run since), start-up smoke test. amd64 sandbox: verified on native amd64 only — pending. | no |
+| trixie | arm64 | 1.32.0 | yes | unit tests (25 binaries, 480 cases, sandbox tests included and required, none skipped), start-up smoke test | no |
+| trixie | amd64 | 1.32.0 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time; run before the call audio state socket tests were added, not re-run since), start-up smoke test. amd64 sandbox: verified on native amd64 only — pending. | no |
+| trixie + libmbim 1.31.2 (Ubuntu build) | arm64 | 1.31.2 | yes | unit tests (25 binaries, 480 cases, sandbox tests included and required, none skipped) | no |
 
 The arm64 runs used Docker on an OrbStack Linux 7.2 kernel (Landlock ABI
 10, nested seccomp allowed), with the default container seccomp profile and
 no `--privileged`. `sandbox_apply_test` also runs at Landlock ABIs 6 and 2,
 those of Debian 13's and Debian 12's kernels, on that newer kernel. No run
 on a real 6.1 or 6.12 kernel yet. The sandbox tests skip, with the reason,
-on a kernel without Landlock or where seccomp cannot be loaded. The amd64
-rows predate the sandbox, and its tests were not run emulated.
+on a kernel without Landlock or where seccomp cannot be loaded, except when
+`scripts/test.sh` runs a container of the Docker daemon's own architecture:
+there it sets `CFVL_SANDBOX_TESTS_REQUIRED=1`, and they fail instead. The
+arm64 rows ran that way.
+
+amd64 sandbox: verified on native amd64 only — pending. seccomp does not
+apply faithfully under qemu-user or Rosetta emulation, so an amd64 container
+on this arm64 host cannot prove the sandbox, and its tests were not run
+emulated. The amd64 rows predate the sandbox. Until `scripts/test.sh
+<release> amd64` runs on a native amd64 host, where the sandbox tests are
+required, amd64 rests on the x86_64 system call audit in
+`docs/sandbox.md`.
 
 The unit tests replace no device test: the MBIM device is a fake transport.
 The smoke test starts the binary with a config file and one listening socket.
