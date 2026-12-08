@@ -1,0 +1,110 @@
+# Call audio state channel
+
+The modem (`modem_simulator`) tells the patched WebRTC frontend (`webRTC`)
+whether a call of the external MBIM modem needs audio. The frontend opens the
+modem's audio streams and takes the client's microphone only while it does.
+This document is the contract between the two ends.
+
+## Transport
+
+| | |
+|---|---|
+| Input | `MODEM_CALL_AUDIO_STATE_SOCKET=<absolute path>` in the modem's environment, next to `MODEM_MBIM_DEVICE`. The dispatcher sets it per instance, pointing into the instance's runtime directory. |
+| Socket | UNIX domain, `SOCK_SEQPACKET`, a filesystem path (not abstract). |
+| Listener | The frontend: it binds and listens on the path. |
+| Client | The modem: it connects to the path. |
+| Direction | Modem to frontend only. The frontend sends nothing. |
+
+The modem also accepts `-call_audio_state_fd=<fd>`, an inherited socket that
+is already connected. In that mode none of the connection rules below apply:
+the socket is used as given for the life of the process. The two inputs are
+exclusive.
+
+## Message
+
+One packet of 8 bytes, two little-endian `UINT32`: the version (1), then the
+flags. Flag bit 0, `AUDIO_REQUIRED`, is set when a call is active, or when the
+modem reported early media for it. A packet of another size or version is
+ignored, and so are unknown flags. Format and constants:
+`src/cuttlefish/host/libs/modem_call_audio/call_audio_state.h`
+(`Encode`/`Decode`, `kHeartbeat`, `kTimeout`).
+
+## When the modem sends
+
+- **On every connection**, the current state, at once. A new modem process
+  has no call yet, so its first message says "not required".
+- **On every change** of the state.
+- **Every heartbeat** (`kHeartbeat`, 1 s), the current state again.
+- **On exit** (the `STOP` request), "not required", before it closes the
+  connection.
+
+Sends never block. A packet that does not fit in the socket's buffer, because
+the frontend is not reading, is dropped; the next heartbeat repeats the state.
+
+## Connection and reconnection (modem side)
+
+- Connecting never blocks the modem: the socket is non-blocking, and the AT
+  and MBIM paths do not wait for it.
+- No listener at startup (no file, or a file nobody listens on) is normal:
+  the frontend may start later. The modem tries again after 100 ms, then
+  doubles the delay up to the heartbeat period, 1 s.
+- A send that fails other than for a full buffer (`EPIPE`, `ECONNRESET`,
+  `ENOTCONN`, ...) means the frontend went away. The modem closes the socket
+  and connects again at once, then backs off as above. A listener that drops
+  every connection before a message is delivered gets the backoff from the
+  first retry.
+- A frontend that goes away is noticed on the next send, so at the latest on
+  the next heartbeat. Once the frontend listens again, the modem connects and
+  resends its state within the backoff cap (1 s, equal to the heartbeat)
+  plus one send: either the retry loop is running, or the next heartbeat
+  notices the old connection is gone and connects at once.
+- The modem logs each change of connection state once ("Connected to",
+  "Disconnected from"), never once per attempt.
+- The modem never takes `SIGPIPE`: it sends with `MSG_NOSIGNAL`, and ignores
+  the signal as a process.
+
+## Frontend side (listener)
+
+- It accepts a new connection at any time. The newest connection is the
+  modem's current one: a new connection replaces any earlier one, whose
+  remaining packets are stale.
+- Until the first message of a connection arrives, the call state is
+  unknown, and the frontend plays no call audio.
+- Staleness: when no message arrives for `kTimeout` (3 s, three heartbeats),
+  the frontend treats call audio as not required and releases the
+  microphone. A modem that is gone therefore never keeps it.
+- A closed connection (EOF) means "not required" until the modem connects
+  again.
+
+## Resynchronisation
+
+Neither side keeps state across a restart of the other:
+- **Modem restart:** the new process connects and sends its state at once.
+- **Frontend restart:** the modem notices on its next send, reconnects, and
+  sends its current state, including any change made while it was
+  disconnected.
+
+## Errors
+
+The modem logs an explicit message and exits with a non-zero status at
+startup when:
+- `MODEM_CALL_AUDIO_STATE_SOCKET` is set but empty;
+- it is not an absolute path;
+- it is longer than a UNIX socket address holds (107 bytes on Linux, the size
+  of `sun_path` minus its terminating NUL);
+- both `MODEM_CALL_AUDIO_STATE_SOCKET` and `-call_audio_state_fd` are given.
+
+A missing or refused listener is not an error (see above).
+
+## Sandbox access
+
+The modem connects again whenever the frontend restarts, so this access is
+needed for the whole life of the process, not only at startup:
+- the `socket(AF_UNIX, SOCK_SEQPACKET)`, `connect`, `send`/`sendto` and
+  `close` system calls;
+- search (execute) permission on every directory of the path;
+- write permission on the socket file, which `connect` requires;
+- in a sandbox that restricts connecting to pathname UNIX sockets, the right
+  to connect to this path.
+
+Nothing is created or removed by the modem: the frontend owns the socket file.

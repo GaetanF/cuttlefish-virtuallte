@@ -52,6 +52,7 @@ the rest of what run_cvd passes to the modem.
 |---|---|
 | `-server_fds=<fd>[,<fd>…]` | Inherited listening sockets, one per simulated modem. Passed by run_cvd (`run_cvd/launch/modem.cpp`). |
 | `-sim_type=<1\|2>` | 1: normal SIM. 2: SIM for CtsCarrierApiTestCases. Passed by run_cvd. |
-| `-call_audio_state_fd=<fd>` | Socket that tells the WebRTC frontend whether a call needs audio. Passed only by a run_cvd carrying the call-audio change. |
+| `-call_audio_state_fd=<fd>` | Socket that tells the WebRTC frontend whether a call needs audio. Passed only by a run_cvd carrying the call-audio change. Exclusive with `MODEM_CALL_AUDIO_STATE_SOCKET`. |
 | `MODEM_MBIM_DEVICE` | Absolute path of the MBIM character device. When it is set, the modem uses the MBIM backend. |
+| `MODEM_CALL_AUDIO_STATE_SOCKET` | Absolute path of the WebRTC frontend's listening `SOCK_SEQPACKET` socket for the call audio state ([call-audio-state.md](call-audio-state.md)). Set by the dispatcher, not by run_cvd. Exclusive with `-call_audio_state_fd`. |
 | `CF_CONSOLE_SEVERITY`, `CF_FILE_SEVERITY` | Log thresholds for stderr and the log files (`cuttlefish/common/libs/utils/tee_logging.cpp`). |

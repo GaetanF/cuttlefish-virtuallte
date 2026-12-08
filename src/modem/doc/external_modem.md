@@ -140,6 +140,9 @@ activity.
   (`-modem_call_audio_state_fd`). This happens only when `MODEM_AUDIO_DEVICE`
   is set. The pair is created the same way as the existing sensors pair, so
   no daemon and no new socket path are involved.
+  Without that run_cvd, the frontend listens on a per-instance socket path
+  instead, given to the modem as `MODEM_CALL_AUDIO_STATE_SOCKET`: see
+  `docs/call-audio-state.md` at the root of this repository.
 - `modem_simulator` sends one 8-byte message: version 1, then a flag "a call
   needs audio". The format is in
   `cuttlefish/host/libs/modem_call_audio/call_audio_state.h`. It is sent at
