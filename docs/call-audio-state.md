@@ -76,6 +76,10 @@ the frontend is not reading, is dropped; the next heartbeat repeats the state.
 
 ## Frontend side (listener)
 
+Implemented by the patched webRTC (`CallAudioStateListener` and
+`ModemAlsaBridge`, `docs/webrtc-patch.md`), which listens only when
+`MODEM_AUDIO_DEVICE` selects the ALSA transport.
+
 - It accepts a new connection at any time. The newest connection is the
   modem's current one: a new connection replaces any earlier one, whose
   remaining packets are stale.

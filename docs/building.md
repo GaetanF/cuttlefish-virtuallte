@@ -162,6 +162,14 @@ conflict with the official file. The dispatcher runs it by that path.
 | trixie | amd64 | 1.32.0 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time; run before the call audio state socket tests were added, not re-run since), start-up smoke test. amd64 sandbox: verified on native amd64 only — pending. | no |
 | trixie + libmbim 1.31.2 (Ubuntu build) | arm64 | 1.31.2 | yes | unit tests (25 binaries, 480 cases, sandbox tests included and required, none skipped) | no |
 
+The patched webRTC (`docs/webrtc-patch.md`), built with Bazel on bookworm
+and run on bookworm and trixie:
+
+| Arch | Built | Tested | Qualified |
+|---|---|---|---|
+| arm64 | yes (native, `scripts/build-webrtc.sh`) | the 107 tests of `//cuttlefish/host/frontend/webrtc/...` (upstream's and the five call audio test binaries, clang-format checks included); the call audio tests also 20 runs each in parallel | no |
+| amd64 | no: native amd64 host pending (`docs/building-amd64-native.md`) | no | no |
+
 The arm64 runs used Docker on an OrbStack Linux 7.2 kernel (Landlock ABI
 10, nested seccomp allowed), with the default container seccomp profile and
 no `--privileged`. `sandbox_apply_test` also runs at Landlock ABIs 6 and 2,

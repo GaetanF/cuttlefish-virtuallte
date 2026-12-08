@@ -23,9 +23,11 @@ real LTE modem exposed through MBIM, instead of the simulated modem.
 | `src/sandbox/` | the modem's own sandbox: Landlock, seccomp, no_new_privs (`docs/sandbox.md`) |
 | `third_party/cuttlefish/` | Cuttlefish library subset, vendored at v1.57.15 (local fixes listed in `UPSTREAM.md`) |
 | `third_party/abseil-cpp/` | pinned Abseil release tarball |
-| `build/docker/` | build images, one per Debian release |
+| `build/docker/` | build images, one per Debian release, and the webRTC build image |
+| `build/webrtc/` | the pinned `MODULE.bazel.lock` of the webRTC build |
 | `scripts/` | build scripts |
 | `docs/` | technical documentation (`docs/known-upstream-issues.md`: upstream problems kept as they are) |
+| `patches/webrtc/` | the webRTC patch series applied to v1.57.15 (`docs/webrtc-patch.md`) |
 | `patches/reference/` | cumulative diffs of the validated webRTC, run_cvd and sandbox changes |
 | `UPSTREAM.md` | provenance of every vendored source |
 
@@ -36,6 +38,10 @@ container and writes it to `out/<release>-<arch>/modem_simulator` (the file
 keeps upstream's name, which tags every log line).
 `scripts/test.sh <bookworm|trixie|mbim131> <arm64|amd64>` builds and runs the
 unit tests in the same kind of container. See `docs/building.md`.
+`scripts/build-webrtc.sh <arm64|amd64>` builds and tests the patched webRTC
+with upstream's Bazel (`docs/webrtc-patch.md`); it is the one build that needs
+the network. amd64 is built on a dedicated native host with
+`scripts/build-all-native.sh` (`docs/building-amd64-native.md`).
 
 ## Status
 

@@ -1,0 +1,252 @@
+# The patched webRTC frontend
+
+Call audio of the external modem reaches the browser through Cuttlefish's
+`webRTC` frontend: only that process has the client's microphone and
+speaker. Upstream's `webRTC` has no hook for it, so this repository carries a
+small patch series against Cuttlefish **v1.57.15** (commit `de4c8b9`),
+`patches/webrtc/`, and a recipe that builds the patched binary with
+upstream's own Bazel build. Bazel stays on the build host and in CI; the
+target VM only receives the binary.
+
+The official `cuttlefish-base` 1.57.15 and its `run_cvd` stay unmodified.
+For a VirtualLTE instance, the dispatcher (T7) runs this `webRTC` in place
+of the official one, with the same arguments and inherited descriptors, and
+adds the `MODEM_*` environment below.
+
+## What the patch changes
+
+| Patch | Content |
+|---|---|
+| `0001-modem_call_audio-...` | `host/libs/modem_call_audio/call_audio_state.h`: the call state message (version 1, flag `AUDIO_REQUIRED`, heartbeat 1 s, timeout 3 s). Byte-identical to `src/cuttlefish/host/libs/modem_call_audio/call_audio_state.h`, which the modem uses. |
+| `0002-webrtc-route-...` | `ModemAudioBridge` (client of the modem's audio socket, `MODEM_AUDIO_SOCKET`), `ModemAudioRouter` (the call's downlink becomes mixer stream `0x4d4f444d`, the uplink is read from the client's microphone), and the `AudioHandler` hook: while a call has audio it owns the microphone, the guest's capture stream gets silence, and the guest's and the call's microphone reads are serialised. Tests: `modem_audio_bridge_test`, `modem_audio_router_test`. |
+| `0003-webrtc-add-the-system-ALSA-...` | `alsa_system.bzl` and its `use_extension` in `MODULE.bazel`: the host's libasound, found with pkg-config, as `@system_alsa`. |
+| `0004-webrtc-listen-...` | `CallAudioStateListener`: the listening end of the call state channel (below). Test: `call_audio_state_listener_test`. |
+| `0005-webrtc-carry-...` | `ModemAlsaBridge`: call audio on an ALSA PCM device (`MODEM_AUDIO_DEVICE`, S16LE mono 8 kHz), opened only while the call state says a call needs audio. It takes the state from the listener. Test: `modem_alsa_bridge_test`. |
+| `0006-webrtc-select-...` | `main.cpp`: reads the `MODEM_*` environment (`ModemCallAudioConfig`), binds the call state socket, and starts the bridge. Test: `modem_call_audio_config_test`. |
+
+The bridges, the router and the `AudioHandler` hook are the validated code of
+the fork (`patches/reference/webrtc.diff`), with their tests and assertions
+unchanged. What differs from the reference is where the call state comes
+from: the reference received a socket pair end from a modified `run_cvd`
+(`-modem_call_audio_state_fd`); here `webRTC` listens on a socket path of its
+own, since the official `run_cvd` passes nothing. The flag is gone: no
+official `run_cvd` can pass it, and gflags rejects it as an unknown flag
+(`ERROR: unknown command line flag 'modem_call_audio_state_fd'`, exit
+status 1).
+
+### Native mode
+
+With none of `MODEM_AUDIO_SOCKET`, `MODEM_AUDIO_DEVICE` and
+`MODEM_CALL_AUDIO_STATE_SOCKET` in the environment, `webRTC` runs as
+upstream's: no socket, no thread, no log line of its own. The only code that
+runs is the router in `AudioHandler`, idle: it never owns the microphone, so
+the guest's capture path is upstream's, plus one uncontended mutex around
+its microphone reads. Native instances keep running the official binary
+anyway; this only matters if the patched binary runs for one.
+
+## Environment and errors
+
+`webRTC` reads three variables at startup:
+
+| Variable | Meaning |
+|---|---|
+| `MODEM_AUDIO_SOCKET` | Absolute path of the audio socket the modem serves (SOCK_SEQPACKET, voice contract §4). Selects `ModemAudioBridge`. |
+| `MODEM_AUDIO_DEVICE` | ALSA PCM name (for example `hw:2,0`, `plughw:CARD=Modem`). Selects `ModemAlsaBridge`. |
+| `MODEM_CALL_AUDIO_STATE_SOCKET` | Absolute path `webRTC` listens on for the modem's call state. Required with, and only with, `MODEM_AUDIO_DEVICE`. |
+
+A variable counts as set when it is in the environment, even empty. Each of
+these is an error: `webRTC` logs `Invalid modem call audio setting: <why>`
+(or the listener's error) and exits with status 1, before it starts any
+thread:
+
+- a variable set but empty;
+- `MODEM_AUDIO_SOCKET` or `MODEM_CALL_AUDIO_STATE_SOCKET` not absolute, or
+  longer than 107 bytes (a UNIX socket address);
+- `MODEM_AUDIO_SOCKET` and `MODEM_AUDIO_DEVICE` both set;
+- `MODEM_AUDIO_DEVICE` without `MODEM_CALL_AUDIO_STATE_SOCKET`;
+- `MODEM_CALL_AUDIO_STATE_SOCKET` without `MODEM_AUDIO_DEVICE`, alone or with
+  `MODEM_AUDIO_SOCKET` (the socket transport carries its own START and STOP);
+- any of them with the instance's audio disabled (`enable_audio` false);
+- a call state socket that cannot be bound (see the listener below);
+- `-modem_call_audio_state_fd` on the command line (gflags: unknown flag).
+
+Errors found later are not fatal, as in the reference: a missing modem
+socket or ALSA device is retried every second, and logged once per failure
+streak.
+
+## The call state listener
+
+This is the listening side of `docs/call-audio-state.md`.
+
+**Binding** (in `main`, before any thread):
+
+1. The path must be absolute and at most 107 bytes.
+2. Its directory must exist and be private: a canonical path with no
+   symbolic link in it (`realpath` gives it back unchanged), owned by
+   `webRTC`'s user, not writable by group or others. These are the rules the
+   modem's sandbox applies to the same path (`docs/sandbox.md`); `webRTC`
+   never creates the directory, the launcher does.
+3. `lstat` of the path: nothing there is fine; a **socket** is a stale file
+   from an earlier `webRTC` and is removed; anything else (regular file,
+   directory, symbolic link, even one to a socket) is an error and is left in
+   place.
+4. `socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC)`, `bind`,
+   `listen` (backlog 8). The file's mode comes from the umask; the private
+   directory is what protects it.
+
+On a clean exit `webRTC` removes the socket file, unless another listener
+has replaced it (same device and inode check).
+
+**Serving** (on the ALSA bridge's thread, which waits on the listening
+socket, the current connection and its own timers in one `select`):
+
+- A connection can arrive at any time. Every waiting connection is accepted;
+  the newest becomes the current one and the others, with the previous
+  current one, are closed: their unread messages are stale.
+- On a new connection the state is **unknown**: call audio is released at
+  once, and stays off until the first valid message of that connection.
+- A valid message sets the state and refreshes it; an invalid one (wrong
+  size or version) is logged and ignored, and does not make the state known.
+- **Staleness:** when the state says "required" and no message has come for
+  `kTimeout` (3 s), call audio is released. The next message brings it back.
+- **EOF** (the modem exited): call audio is released until the modem
+  connects again.
+- Nothing blocks: the sockets are non-blocking, reads use `MSG_DONTWAIT`,
+  and an `accept` failure that would repeat at once (`EMFILE`, `ENOMEM`)
+  pauses watching the listening socket for 100 ms instead of spinning.
+
+The modem's side (connect, backoff, resend on every connection, heartbeat)
+is in `docs/call-audio-state.md` and was done in T4. Together they give
+resynchronisation in both directions: a restarted modem connects and sends
+its state; a restarted `webRTC` is reconnected to within the modem's 1 s
+backoff cap.
+
+## Building
+
+```
+scripts/build-webrtc.sh <arm64|amd64> [--upstream <path-or-url>] [--update-lockfile]
+```
+
+1. Checks that the series' `call_audio_state.h` is byte-identical to
+   `src/` (`scripts/check-call-audio-state-header.sh`; it runs on its own
+   too, and the build fails on any difference, before and after the patches
+   are applied).
+2. Takes tag `v1.57.15` from `--upstream` (a local clone, read with
+   `git archive`, or a URL, shallow-cloned into `out/webrtc/work-<arch>/`;
+   default `https://github.com/google/android-cuttlefish.git`) and fails
+   unless it is commit `de4c8b977427d96cb387876232f8492e1a765960`.
+3. Applies `patches/webrtc/*.patch` in order (`git apply`; any failure is
+   fatal). The same series applies with `git am` or `patch -p1`.
+4. Builds the image `cfvl-webrtc-build:bookworm`
+   (`build/docker/webrtc.Dockerfile`) and removes the image it replaces, by
+   ID.
+5. In a `--rm` container `cfvl-webrtc-build-<arch>`, builds
+   `//cuttlefish/host/frontend/webrtc:webRTC` and runs
+   `bazel test //cuttlefish/host/frontend/webrtc/...` (upstream's tests of
+   the package and ours).
+6. Writes `out/webrtc/<arch>/`: `webRTC`, `SHA256SUMS`, `build-info.txt`
+   (upstream commit, patch hashes, Bazel version, image ID and base image
+   digest, lockfile hash, flags, time), `testlogs/` (each test's `test.xml`
+   and `test.log`), `build.log`, `test.log`, `ldd.txt`, `packages.txt` and
+   `MODULE.bazel.lock`.
+
+Build it natively. Under emulation (an amd64 container on an arm64 host)
+this build does not complete; the script refuses it unless
+`CFVL_WEBRTC_ALLOW_EMULATION=1`. amd64 is built on a dedicated amd64 host:
+`docs/building-amd64-native.md`.
+
+### Environment of the build
+
+The image reproduces upstream's build of `cuttlefish-base` at v1.57.15:
+
+- base image `debian:bookworm-20250811` (`tools/buildutils/cw/Containerfile`),
+  pinned by its multi-arch index digest;
+- bazelisk v1.29.0 (`tools/buildutils/installbazel.sh`) and Bazel 8.5.1
+  (`base/cvd/.bazelversion`), both verified by SHA256 and installed in the
+  image. Upstream's `base/cvd/tools/bazel` wrapper would download Bazel again
+  without checking it; the build sets `DISABLE_BAZEL_WRAPPER=1` so the
+  verified binary runs;
+- the `Build-Depends` of `base/debian/control`, plus `libasound2-dev` for
+  `@system_alsa`. Bazel's C++ toolchain (LLVM 19.1.7) is fetched by Bazel.
+
+The Bazel options are those `base/debian/rules` passes, computed the same
+way: Bazel's default compilation mode (`fastbuild`) makes `debian/rules`
+drop `-g` and `-O*` from `dpkg-buildflags`' `CFLAGS` and `CXXFLAGS` and not
+ask for unstripped DWARF 4; then `--conlyopt`/`--cxxopt`/`--linkopt` from
+`dpkg-buildflags` (run from `base/`, as `debuild` does),
+`--linkopt=-Wl,--build-id=sha1`, `-c opt`, `--spawn_strategy=local`,
+`--workspace_status_command` and `--build_tag_filters=-clang-tidy`. The
+workspace status (`scripts/webrtc-stamp-helper.sh`) gives the keys of
+upstream's `stamp_helper.sh`, with the upstream commit, since the tree is an
+archive and not upstream's checkout. The exact list is in
+`build-info.txt`. Upstream's package then strips the binary (`dh_strip`);
+the recipe does not, so `webRTC` here carries its symbol table.
+
+### Network: the one exception
+
+Every other build in this repository runs with `--network none`. This one
+needs the network: Bazel downloads its toolchain and the C++ dependencies
+(the Bazel Central Registry modules and the archives `MODULE.bazel` and
+`build_external/` pin by hash). They are kept in the Docker volume
+**`cfvl-webrtc-bazel-cache`** (Bazel's output base and repository cache,
+mounted at `/root/.cache`), so a rebuild fetches nothing new; remove the
+volume to start from scratch.
+
+**Lockfile.** Upstream does not commit `MODULE.bazel.lock` (it is in its
+`.gitignore`), so there is no upstream lockfile to use. This repository pins
+the one this recipe produced for v1.57.15 with the series applied:
+`build/webrtc/MODULE.bazel.lock`. A normal build copies it into the tree and
+runs Bazel with `--lockfile_mode=error`: module resolution, registry file
+hashes and module extension results must match it exactly, or the build
+fails. `--update-lockfile` lets Bazel update it instead
+(`--lockfile_mode=update`) and leaves the result in
+`out/webrtc/<arch>/MODULE.bazel.lock`, to review and commit. Bazel records
+some module extensions per OS and architecture, so the first amd64 build may
+need `--update-lockfile` once, to add the amd64 entries; the change must
+only add entries.
+
+### Runtime dependencies
+
+`ldd` of the patched `webRTC`, against the official `cuttlefish-base`
+1.57.15 binary, is in the T6 report; the difference is **`libasound2`**
+(`libasound.so.2`), from the ALSA bridge. The add-on package (T10) must
+depend on it.
+
+## Porting to a new upstream line
+
+The series touches few upstream files: `webrtc/BUILD.bazel`,
+`webrtc/main.cpp`, `webrtc/audio_handler.{h,cpp}` and `MODULE.bazel`. The
+rest is new files. To port:
+
+1. Extract the new tag with `git archive` into a scratch Git repository,
+   commit it, and `git am` the series. New files apply as they are; conflicts
+   come from the four upstream files.
+2. Update `UPSTREAM_TAG`/`UPSTREAM_COMMIT` in `scripts/build-webrtc.sh`, the
+   base image, bazelisk and Bazel versions in the Dockerfile (from the new
+   tag's `tools/buildutils/` and `base/cvd/.bazelversion`), and the flags in
+   `scripts/container-build-webrtc.sh` against the new `base/debian/rules`.
+3. Regenerate the lockfile with `--update-lockfile`.
+4. Re-export the series with `git format-patch --zero-commit --no-signature`.
+
+**v1.59.3** (audit A §2.4) changes `audio_handler.cpp` (+203/−45), and the
+series does not apply there without porting:
+
+- `audio_source_` becomes `capture_sources_`, one source per capture stream,
+  and streams are sorted capture-first with re-derived ids. The router takes
+  the microphone source in its constructor: pick the client microphone's
+  source out of `capture_sources_` (not a virtual tuner source).
+- `AudioMixer::OnPlayback` gains `fade` and `balance` arguments:
+  `ModemAudioRouter::OnModemDownlink` must pass neutral values (no fade,
+  centred balance), so guest ducking, fade and balance never reach the call.
+- `StartStream` calls `AudioSource::Reset()` on capture streams, and
+  `OnCaptureBuffer`'s holding-buffer handling was rewritten. The hook (guest
+  gets silence while the call owns the microphone, and the
+  `MicrophoneMutex` around the reads) must be placed again in the new
+  function, before any read of the source and after the inactive-stream
+  check.
+- A new `AudioHandler` constructor takes a `virtual_tuner_source`; the router
+  is created in whichever constructor builds the mixer.
+
+The VioS wire protocol did not change in v1.59.3, and `main.cpp`'s audio
+setup moved (stream and control layout from the guest audio config), so the
+`main.cpp` patch needs its anchors redone, not its logic.
