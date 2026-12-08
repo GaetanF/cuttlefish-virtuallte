@@ -37,6 +37,7 @@
 #include "cuttlefish/host/commands/modem_simulator/modem_simulator.h"
 #include "cuttlefish/host/libs/log_names/log_names.h"
 #include "config/instance_config.h"
+#include "sandbox/modem_sandbox.h"
 
 // we can start multiple modems simultaneously; each modem
 // will listen to one server fd for incoming sms/phone call
@@ -71,6 +72,40 @@ std::vector<SharedFD> ServerFdsFromCmdline() {
   }
 
   return shared_fds;
+}
+
+// Sandboxes the process (docs/sandbox.md), or logs that it runs without the
+// sandbox. Must run while the process has a single thread. Returns false
+// after logging the reason when the sandbox cannot be applied.
+bool SandboxModem(sandbox::Mode mode, const InstanceConfig& instance,
+                  const std::string& modem_log_path, const char* mbim_device,
+                  const char* call_audio_state_socket) {
+  if (mode == sandbox::Mode::kDisabled) {
+    LOG(WARNING) << "Modem sandbox disabled (" << sandbox::kModeVariable
+                 << "=off): no Landlock, seccomp or no_new_privs restriction";
+    return true;
+  }
+  sandbox::Inputs inputs;
+  inputs.config_file = InstanceConfig::ConfigFilePath();
+  inputs.instance_dir = instance.instance_dir();
+  inputs.log_files = {instance.launcher_log_path(), modem_log_path};
+  inputs.modem_etc_dir = DefaultHostArtifactsPath("etc/modem_simulator");
+  inputs.host_files = {"/etc/timezone"};  // read by MiscService
+  inputs.mbim_device = mbim_device ? mbim_device : "";
+  inputs.call_audio_state_socket =
+      call_audio_state_socket ? call_audio_state_socket : "";
+  if (auto error = sandbox::ValidateInputs(inputs)) {
+    LOG(ERROR) << *error;
+    return false;
+  }
+  std::string summary;
+  if (auto error = sandbox::Apply(inputs, sandbox::Options{}, &summary)) {
+    LOG(ERROR) << *error << ". Set " << sandbox::kModeVariable
+               << "=off to run the modem without its sandbox.";
+    return false;
+  }
+  LOG(INFO) << summary;
+  return true;
 }
 
 int ModemSimulatorMain(int argc, char** argv) {
@@ -115,7 +150,8 @@ int ModemSimulatorMain(int argc, char** argv) {
   std::unique_ptr<CallAudioNotifier> call_audio_notifier;
   std::shared_ptr<MbimRadio> mbim;
   const char* mbim_device = std::getenv("MODEM_MBIM_DEVICE");
-  if (mbim_device && *mbim_device) {
+  const bool use_mbim = mbim_device && *mbim_device;
+  if (use_mbim) {
     if (auto error = MbimModemCountError(server_fds.size())) {
       LOG(ERROR) << *error;
       return kServerError;
@@ -128,6 +164,23 @@ int ModemSimulatorMain(int argc, char** argv) {
           << mbim_device;
       return kServerError;
     }
+  }
+
+  sandbox::Mode sandbox_mode = sandbox::Mode::kEnabled;
+  if (auto error = sandbox::ParseMode(std::getenv(sandbox::kModeVariable),
+                                      &sandbox_mode)) {
+    LOG(ERROR) << *error;
+    return kServerError;
+  }
+  // Before the first thread: the MBIM backend, the channel monitors and the
+  // services all start threads.
+  if (!SandboxModem(sandbox_mode, instance, modem_log_path,
+                    use_mbim ? mbim_device : nullptr,
+                    call_audio_state_socket)) {
+    return kServerError;
+  }
+
+  if (use_mbim) {
     LOG(INFO) << "Starting MBIM backend on " << mbim_device;
     mbim = MbimRadio::Create(mbim_device);
     if (!mbim) {

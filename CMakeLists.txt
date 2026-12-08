@@ -204,7 +204,8 @@ cfvl_warnings_strict(modem_core)
 # the executable file (tee_logging.cpp), and upstream's is modem_simulator.
 add_executable(modem-mbim src/modem/main.cpp)
 set_target_properties(modem-mbim PROPERTIES OUTPUT_NAME modem_simulator)
-target_link_libraries(modem-mbim PRIVATE cfvl_copts modem_core PkgConfig::GFLAGS)
+target_link_libraries(modem-mbim
+  PRIVATE cfvl_copts modem_core cfvl_sandbox PkgConfig::GFLAGS)
 cfvl_warnings_strict(modem-mbim)
 
 # --- Unit tests (src/modem/unittest), run with ctest. One test binary per
@@ -235,7 +236,7 @@ if(BUILD_TESTING)
       TIMEOUT 300
       WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
       ENVIRONMENT_MODIFICATION
-        "HOME=set:${CFVL_TEST_HOME};ANDROID_HOST_OUT=unset:;CUTTLEFISH_CONFIG_FILE=unset:;CUTTLEFISH_INSTANCE=unset:;USER=unset:")
+        "HOME=set:${CFVL_TEST_HOME};ANDROID_HOST_OUT=unset:;CUTTLEFISH_CONFIG_FILE=unset:;CUTTLEFISH_INSTANCE=unset:;USER=unset:;CFVL_MODEM_SANDBOX=unset:")
   endfunction()
 
   set(CFVL_MODEM_TESTS
@@ -269,8 +270,9 @@ if(BUILD_TESTING)
   target_compile_definitions(call_audio_startup_test PRIVATE
     CFVL_MODEM_BINARY="$<TARGET_FILE:modem-mbim>")
 
-  # The sandbox: its rules and policy (sandbox_policy_test) and its effect on
-  # a process (sandbox_apply_test, through the sandbox_probe helper).
+  # The sandbox: its rules and policy (sandbox_policy_test), its effect on a
+  # process (sandbox_apply_test, through the sandbox_probe helper), and the
+  # modem binary running sandboxed (sandbox_modem_test).
   function(cfvl_sandbox_test name)
     add_executable(${name} src/sandbox/unittest/${name}.cpp)
     target_link_libraries(${name} PRIVATE
@@ -295,6 +297,11 @@ if(BUILD_TESTING)
   add_dependencies(sandbox_apply_test sandbox_probe)
   target_compile_definitions(sandbox_apply_test PRIVATE
     CFVL_SANDBOX_PROBE="$<TARGET_FILE:sandbox_probe>")
+  cfvl_sandbox_test(sandbox_modem_test PkgConfig::JSONCPP)
+  add_dependencies(sandbox_modem_test modem-mbim)
+  target_compile_definitions(sandbox_modem_test PRIVATE
+    CFVL_MODEM_BINARY="$<TARGET_FILE:modem-mbim>"
+    CFVL_MODEM_ETC_FILES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src/modem/etc/files")
 
   # The XML files installed with the modem, parsed with the system tinyxml2.
   cfvl_modem_test(shipped_files_test)
