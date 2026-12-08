@@ -1,0 +1,931 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Ga=C3=ABtan=20Ferez?= <gaetan@ferez.fr>
+Date: Tue, 8 Dec 2026 22:29:52 +0100
+Subject: [PATCH 5/6] webrtc: carry an external modem's call audio on an ALSA
+ device
+
+ModemAlsaBridge moves call audio between the device and an ALSA PCM
+(MODEM_AUDIO_DEVICE), mono S16LE at 8 kHz, for modems that expose their
+voice channel as a sound card. ALSA carries no call state, so the device is
+opened, and the microphone taken, only while modem_simulator's call state
+says a call needs audio; both are released when the call ends, when the
+state is older than 3 s, when the connection closes, when the device fails
+and when the bridge stops.
+
+The state comes either on a connected socket or through a
+CallAudioStateListener. With the listener, a new connection replaces the
+earlier one and the state is unknown, so no call audio, until its first
+valid message; a closed connection means no call audio until modem_simulator
+connects again.
+---
+ .../host/frontend/webrtc/BUILD.bazel          |  32 ++
+ .../frontend/webrtc/modem_alsa_bridge.cpp     | 363 ++++++++++++++++++
+ .../host/frontend/webrtc/modem_alsa_bridge.h  | 123 ++++++
+ .../webrtc/modem_alsa_bridge_test.cpp         | 355 +++++++++++++++++
+ 4 files changed, 873 insertions(+)
+ create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.cpp
+ create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.h
+ create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge_test.cpp
+
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel b/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel
+index 8daa86d..ca46690 100644
+--- a/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel
+@@ -131,6 +131,38 @@ cf_cc_library(
+     ],
+ )
+ 
++cf_cc_library(
++    name = "libcuttlefish_webrtc_modem_alsa_bridge",
++    srcs = ["modem_alsa_bridge.cpp"],
++    hdrs = ["modem_alsa_bridge.h"],
++    clang_tidy_enabled = False,
++    depend_on_what_you_use_enabled = False,
++    include_cleaner_enabled = False,
++    deps = [
++        ":libcuttlefish_webrtc_call_audio_state_listener",
++        ":libcuttlefish_webrtc_modem_audio_bridge",
++        "//cuttlefish/common/libs/fs",
++        "//cuttlefish/host/libs/modem_call_audio:call_audio_state",
++        "@abseil-cpp//absl/log",
++        "@system_alsa//:alsa",
++    ],
++)
++
++cf_cc_test(
++    name = "modem_alsa_bridge_test",
++    srcs = ["modem_alsa_bridge_test.cpp"],
++    clang_tidy_enabled = False,
++    depend_on_what_you_use_enabled = False,
++    include_cleaner_enabled = False,
++    deps = [
++        ":libcuttlefish_webrtc_call_audio_state_listener",
++        ":libcuttlefish_webrtc_modem_alsa_bridge",
++        ":libcuttlefish_webrtc_modem_audio_bridge",
++        "//cuttlefish/common/libs/fs",
++        "//cuttlefish/host/libs/modem_call_audio:call_audio_state",
++    ],
++)
++
+ cf_cc_test(
+     name = "modem_audio_bridge_test",
+     srcs = ["modem_audio_bridge_test.cpp"],
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.cpp
+new file mode 100644
+index 0000000..4c88e13
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.cpp
+@@ -0,0 +1,363 @@
++//
++// Copyright (C) 2026 The Android Open Source Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#include "cuttlefish/host/frontend/webrtc/modem_alsa_bridge.h"
++
++#include <alsa/asoundlib.h>
++#include <sys/socket.h>
++#include <sys/time.h>
++
++#include <algorithm>
++#include <array>
++#include <cerrno>
++#include <optional>
++#include <string>
++#include <utility>
++
++#include "absl/log/log.h"
++
++#include "cuttlefish/common/libs/fs/shared_select.h"
++
++namespace cuttlefish {
++namespace {
++
++using Clock = std::chrono::steady_clock;
++
++constexpr std::chrono::milliseconds kFrameDuration{20};
++// Device buffer: enough to absorb scheduling jitter, short enough for a call.
++constexpr unsigned int kLatencyUs = 80000;
++// Silence queued on playback before it starts, against early underruns.
++constexpr int kPrefillFrames = 2;
++// At most this much capture is read per tick. A device that always has data
++// (a misbehaving driver, the "null" PCM) cannot keep the bridge busy.
++constexpr int kMaxCaptureFramesPerTick = 4;
++// Further xruns of a call are logged only every so often.
++constexpr uint64_t kXrunLogInterval = 50;
++
++snd_pcm_t* OpenStream(const std::string& device, snd_pcm_stream_t stream,
++                      std::string& error) {
++  snd_pcm_t* pcm = nullptr;
++  int err = snd_pcm_open(&pcm, device.c_str(), stream, SND_PCM_NONBLOCK);
++  if (err < 0) {
++    error = snd_strerror(err);
++    return nullptr;
++  }
++  // Resampling and channel conversion are left to ALSA when the device is a
++  // plug device; a hw device must support the format natively.
++  err = snd_pcm_set_params(
++      pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, /*channels=*/1,
++      ModemAlsaBridge::kSampleRate, /*soft_resample=*/1, kLatencyUs);
++  if (err < 0) {
++    error = std::string("unsupported format (S16LE mono 8 kHz): ") +
++            snd_strerror(err);
++    snd_pcm_close(pcm);
++    return nullptr;
++  }
++  return pcm;
++}
++
++}  // namespace
++
++ModemAlsaBridge::ModemAlsaBridge(std::string device, SharedFD call_state,
++                                 ModemAudioEndpoint& endpoint, Options options)
++    : ModemAlsaBridge(std::move(device), std::move(call_state), nullptr,
++                      endpoint, options) {}
++
++ModemAlsaBridge::ModemAlsaBridge(
++    std::string device, std::unique_ptr<CallAudioStateListener> listener,
++    ModemAudioEndpoint& endpoint, Options options)
++    : ModemAlsaBridge(std::move(device), SharedFD(), std::move(listener),
++                      endpoint, options) {}
++
++ModemAlsaBridge::ModemAlsaBridge(
++    std::string device, SharedFD call_state,
++    std::unique_ptr<CallAudioStateListener> listener,
++    ModemAudioEndpoint& endpoint, Options options)
++    : device_(std::move(device)),
++      options_(options),
++      call_state_(std::move(call_state)),
++      listener_(std::move(listener)),
++      endpoint_(endpoint) {
++  SharedFD::Pipe(&wake_read_, &wake_write_);
++  thread_ = std::thread([this] { Loop(); });
++}
++
++ModemAlsaBridge::~ModemAlsaBridge() {
++  const char stop = 0;
++  (void)wake_write_->Write(&stop, 1);
++  if (thread_.joinable()) {
++    thread_.join();
++  }
++}
++
++void ModemAlsaBridge::Loop() {
++  LOG(INFO) << "Modem call audio on ALSA device " << device_
++            << ", following the call state from modem_simulator"
++            << (listener_ ? " on " + listener_->Path() : std::string());
++  for (;;) {
++    Update();
++    SharedFDSet read_set;
++    read_set.Set(wake_read_);
++    if (call_state_->IsOpen()) {
++      read_set.Set(call_state_);
++    }
++    if (listener_) {
++      listener_->AddTo(read_set);
++    }
++    // Wake up for the next frame, the next attempt to open the device, or
++    // the end of a silent modem_simulator's call.
++    std::optional<Clock::time_point> deadline;
++    if (capture_ != nullptr) {
++      deadline = next_frame_;
++    } else if (audio_required_) {
++      deadline = next_open_;
++    }
++    if (audio_required_ && (!deadline || state_deadline_ < *deadline)) {
++      deadline = state_deadline_;
++    }
++    if (auto resume = listener_ ? listener_->ResumeTime() : std::nullopt;
++        resume && (!deadline || *resume < *deadline)) {
++      deadline = resume;
++    }
++    timeval timeout{};
++    timeval* timeout_ptr = nullptr;
++    if (deadline) {
++      const auto wait =
++          std::max(Clock::duration::zero(), *deadline - Clock::now());
++      const auto us =
++          std::chrono::duration_cast<std::chrono::microseconds>(wait).count();
++      timeout.tv_sec = us / 1000000;
++      timeout.tv_usec = us % 1000000;
++      timeout_ptr = &timeout;
++    }
++    if (Select(&read_set, nullptr, nullptr, timeout_ptr) < 0) {
++      if (errno == EINTR) {
++        continue;
++      }
++      LOG(ERROR) << "Modem ALSA audio select failed: " << strerror(errno);
++      break;
++    }
++    if (read_set.IsSet(wake_read_)) {
++      break;
++    }
++    // A new connection first: what the one it replaces still holds is
++    // stale.
++    if (listener_ && listener_->IsReady(read_set)) {
++      AcceptCallState();
++    }
++    if (call_state_->IsOpen() && read_set.IsSet(call_state_)) {
++      ReadCallState();
++    }
++    if (capture_ != nullptr && Clock::now() >= next_frame_) {
++      if (!Pump()) {
++        Close();
++        next_open_ = Clock::now() + options_.retry_delay;
++        continue;
++      }
++      next_frame_ += kFrameDuration;
++      if (Clock::now() - next_frame_ > 5 * kFrameDuration) {
++        next_frame_ = Clock::now() + kFrameDuration;  // too late: resync
++      }
++    }
++  }
++  Close();
++}
++
++void ModemAlsaBridge::AcceptCallState() {
++  SharedFD connection = listener_->AcceptNewest();
++  if (!connection->IsOpen()) {
++    return;
++  }
++  if (call_state_->IsOpen()) {
++    LOG(INFO) << "A new call state connection from modem_simulator replaces "
++                 "the earlier one";
++    call_state_->Close();
++  } else {
++    LOG(INFO) << "Call state connection from modem_simulator";
++  }
++  call_state_ = std::move(connection);
++  // Unknown until the connection's first message: no call audio.
++  if (audio_required_) {
++    LOG(INFO) << "Modem call audio idle until modem_simulator sends its state";
++  }
++  audio_required_ = false;
++}
++
++void ModemAlsaBridge::ReadCallState() {
++  std::array<uint8_t, modem_call_audio::kMessageSize + 1> buffer{};
++  const ssize_t size =
++      call_state_->Recv(buffer.data(), buffer.size(), MSG_DONTWAIT);
++  if (size == 0 || (size < 0 && errno != EAGAIN && errno != EINTR)) {
++    LOG(WARNING) << "Lost the call state from modem_simulator: no call audio";
++    call_state_->Close();
++    call_state_ = SharedFD();
++    audio_required_ = false;
++    return;
++  }
++  if (size < 0) {
++    return;
++  }
++  auto required =
++      modem_call_audio::Decode(buffer.data(), static_cast<size_t>(size));
++  if (!required) {
++    LOG(ERROR) << "Ignoring an invalid call state message of " << size
++               << " bytes";
++    return;
++  }
++  if (*required != audio_required_) {
++    LOG(INFO) << "Modem call audio " << (*required ? "required" : "idle");
++    if (*required) {
++      next_open_ = Clock::now();
++    }
++  }
++  audio_required_ = *required;
++  state_deadline_ = Clock::now() + options_.state_timeout;
++}
++
++void ModemAlsaBridge::Update() {
++  if (audio_required_ && Clock::now() >= state_deadline_) {
++    LOG(WARNING) << "No call state from modem_simulator for "
++                 << options_.state_timeout.count()
++                 << " ms: releasing the call audio";
++    audio_required_ = false;
++  }
++  if (!audio_required_) {
++    Close();
++  } else if (capture_ == nullptr && Clock::now() >= next_open_) {
++    if (!Open()) {
++      next_open_ = Clock::now() + options_.retry_delay;
++    }
++  }
++}
++
++bool ModemAlsaBridge::Open() {
++  std::string error;
++  capture_ = OpenStream(device_, SND_PCM_STREAM_CAPTURE, error);
++  if (capture_ != nullptr) {
++    playback_ = OpenStream(device_, SND_PCM_STREAM_PLAYBACK, error);
++    if (playback_ == nullptr) {
++      snd_pcm_close(capture_);
++      capture_ = nullptr;
++    }
++  }
++  if (capture_ == nullptr) {
++    // Retried while the call lasts; logged once per failure streak.
++    if (!open_failure_logged_) {
++      LOG(ERROR) << "Cannot open ALSA device " << device_
++                 << " for call audio: " << error;
++      open_failure_logged_ = true;
++    }
++    return false;
++  }
++  open_failure_logged_ = false;
++  overruns_ = 0;
++  underruns_ = 0;
++  int err = snd_pcm_start(capture_);
++  if (err < 0) {
++    LOG(WARNING) << "Cannot start ALSA capture: " << snd_strerror(err);
++  }
++  Prefill();
++  next_frame_ = Clock::now() + kFrameDuration;
++  // The call takes the microphone only once the device works.
++  endpoint_.OnModemAudioStarted(kSampleRate);
++  LOG(INFO) << "Call audio started on ALSA device " << device_;
++  return true;
++}
++
++void ModemAlsaBridge::Close() {
++  if (capture_ == nullptr) {
++    return;
++  }
++  endpoint_.OnModemAudioStopped();
++  // Drop, not drain: the call is over, nothing queued is worth playing.
++  snd_pcm_drop(playback_);
++  snd_pcm_close(playback_);
++  snd_pcm_drop(capture_);
++  snd_pcm_close(capture_);
++  capture_ = nullptr;
++  playback_ = nullptr;
++  LOG(INFO) << "Call audio stopped on ALSA device " << device_ << " ("
++            << overruns_ << " overruns, " << underruns_ << " underruns)";
++}
++
++void ModemAlsaBridge::Prefill() {
++  std::array<int16_t, kFrameSamples> silence{};
++  for (int i = 0; i < kPrefillFrames; ++i) {
++    if (snd_pcm_writei(playback_, silence.data(), silence.size()) < 0) {
++      break;
++    }
++  }
++  snd_pcm_start(playback_);
++}
++
++bool ModemAlsaBridge::Recover(snd_pcm_t* pcm, int error, const char* what) {
++  if (error == -EPIPE) {
++    uint64_t& count = pcm == capture_ ? overruns_ : underruns_;
++    if (count++ % kXrunLogInterval == 0) {
++      LOG(WARNING) << "ALSA " << what << " "
++                   << (pcm == capture_ ? "overrun" : "underrun") << " ("
++                   << count << " in this call)";
++    }
++  }
++  // EPIPE (xrun) and ESTRPIPE (suspended) are recoverable; anything else,
++  // such as ENODEV for an unplugged device, is not.
++  if (snd_pcm_recover(pcm, error, /*silent=*/1) < 0) {
++    LOG(ERROR) << "ALSA " << what << " failed on " << device_ << ": "
++               << snd_strerror(error);
++    return false;
++  }
++  if (pcm == capture_) {
++    snd_pcm_start(capture_);
++  } else {
++    Prefill();
++  }
++  return true;
++}
++
++bool ModemAlsaBridge::Pump() {
++  // Downlink: whatever the modem captured since the last tick.
++  std::array<int16_t, kFrameSamples> samples{};
++  for (int i = 0; i < kMaxCaptureFramesPerTick; ++i) {
++    const snd_pcm_sframes_t read =
++        snd_pcm_readi(capture_, samples.data(), samples.size());
++    if (read == -EAGAIN) {
++      break;
++    }
++    if (read < 0) {
++      if (!Recover(capture_, static_cast<int>(read), "capture")) {
++        return false;
++      }
++      break;
++    }
++    if (read == 0) {
++      break;
++    }
++    endpoint_.OnModemDownlink(kSampleRate, samples.data(),
++                              static_cast<size_t>(read));
++  }
++  // Uplink: one frame of microphone, paced by the bridge's clock.
++  endpoint_.ReadModemUplink(kSampleRate, samples.data(), samples.size());
++  const snd_pcm_sframes_t written =
++      snd_pcm_writei(playback_, samples.data(), samples.size());
++  if (written == -EAGAIN) {
++    return true;  // the modem is not consuming: drop this frame
++  }
++  if (written < 0) {
++    return Recover(playback_, static_cast<int>(written), "playback");
++  }
++  return true;
++}
++
++}  // namespace cuttlefish
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.h b/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.h
+new file mode 100644
+index 0000000..66a0e83
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.h
+@@ -0,0 +1,123 @@
++//
++// Copyright (C) 2026 The Android Open Source Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#pragma once
++
++#include <chrono>
++#include <cstddef>
++#include <cstdint>
++#include <memory>
++#include <string>
++#include <thread>
++#include <utility>
++
++#include "cuttlefish/common/libs/fs/shared_fd.h"
++#include "cuttlefish/host/frontend/webrtc/call_audio_state_listener.h"
++#include "cuttlefish/host/frontend/webrtc/modem_audio_bridge.h"
++#include "cuttlefish/host/libs/modem_call_audio/call_audio_state.h"
++
++typedef struct _snd_pcm snd_pcm_t;
++
++namespace cuttlefish {
++
++// Call audio between the device and an external modem through an ALSA PCM
++// device (MODEM_AUDIO_DEVICE), for modems that expose their voice channel as
++// a sound card (USB audio class, I2S/PCM codec, snd-aloop, ...). Both
++// directions are mono S16LE at 8 kHz: the capture stream is the remote
++// party (downlink), the playback stream is the microphone (uplink).
++//
++// ALSA carries no call state, so the audio follows the state modem_simulator
++// reports (cuttlefish/host/libs/modem_call_audio): the device is opened and
++// the microphone taken only while a call needs audio. Both are released when
++// the call ends, when modem_simulator says nothing for longer than the state
++// timeout or closes the socket, when the device fails or disappears, and when
++// the bridge stops. While a call still needs audio, a failed device is opened
++// again every |retry_delay|.
++//
++// The state comes either on |call_state|, a socket already connected to
++// modem_simulator, or through |listener|, which modem_simulator connects to,
++// again after each of its restarts. A new connection replaces the earlier
++// one, whose remaining messages are dropped, and call audio is not required
++// until the first valid message of the connection. A closed connection means
++// no call audio until modem_simulator connects again.
++class ModemAlsaBridge {
++ public:
++  static constexpr uint32_t kSampleRate = 8000;
++  static constexpr size_t kFrameSamples = kSampleRate / 50;  // 20 ms
++
++  struct Options {
++    std::chrono::milliseconds retry_delay{1000};
++    std::chrono::milliseconds state_timeout = modem_call_audio::kTimeout;
++  };
++
++  // |endpoint| must outlive the bridge.
++  ModemAlsaBridge(std::string device, SharedFD call_state,
++                  ModemAudioEndpoint& endpoint, Options options);
++  ModemAlsaBridge(std::string device, SharedFD call_state,
++                  ModemAudioEndpoint& endpoint)
++      : ModemAlsaBridge(std::move(device), std::move(call_state), endpoint,
++                        Options{}) {}
++  ModemAlsaBridge(std::string device,
++                  std::unique_ptr<CallAudioStateListener> listener,
++                  ModemAudioEndpoint& endpoint, Options options);
++  ModemAlsaBridge(std::string device,
++                  std::unique_ptr<CallAudioStateListener> listener,
++                  ModemAudioEndpoint& endpoint)
++      : ModemAlsaBridge(std::move(device), std::move(listener), endpoint,
++                        Options{}) {}
++  ~ModemAlsaBridge();
++
++  ModemAlsaBridge(const ModemAlsaBridge&) = delete;
++  ModemAlsaBridge& operator=(const ModemAlsaBridge&) = delete;
++
++ private:
++  ModemAlsaBridge(std::string device, SharedFD call_state,
++                  std::unique_ptr<CallAudioStateListener> listener,
++                  ModemAudioEndpoint& endpoint, Options options);
++
++  void Loop();
++  void AcceptCallState();
++  void ReadCallState();
++  void Update();
++  bool Open();
++  void Close();
++  // Moves one frame each way. Returns false when the device failed.
++  bool Pump();
++  bool Recover(snd_pcm_t* pcm, int error, const char* what);
++  void Prefill();
++
++  const std::string device_;
++  const Options options_;
++  SharedFD call_state_;
++  const std::unique_ptr<CallAudioStateListener> listener_;
++  SharedFD wake_read_;
++  SharedFD wake_write_;
++  ModemAudioEndpoint& endpoint_;
++
++  // Owned by the bridge thread.
++  bool audio_required_ = false;
++  std::chrono::steady_clock::time_point state_deadline_;
++  snd_pcm_t* capture_ = nullptr;
++  snd_pcm_t* playback_ = nullptr;
++  std::chrono::steady_clock::time_point next_open_;
++  std::chrono::steady_clock::time_point next_frame_;
++  bool open_failure_logged_ = false;
++  uint64_t overruns_ = 0;
++  uint64_t underruns_ = 0;
++
++  std::thread thread_;
++};
++
++}  // namespace cuttlefish
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge_test.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge_test.cpp
+new file mode 100644
+index 0000000..cac06ab
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge_test.cpp
+@@ -0,0 +1,355 @@
++//
++// Copyright (C) 2026 The Android Open Source Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++// The ALSA call audio backend, driven by a simulated modem_simulator. The
++// device is ALSA's "null" PCM, which needs no sound card: it captures
++// silence and discards playback.
++
++#include "cuttlefish/host/frontend/webrtc/modem_alsa_bridge.h"
++
++#include <gtest/gtest.h>
++#include <sys/socket.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <chrono>
++#include <condition_variable>
++#include <cstddef>
++#include <cstdint>
++#include <functional>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <thread>
++
++#include "cuttlefish/common/libs/fs/shared_fd.h"
++#include "cuttlefish/host/frontend/webrtc/call_audio_state_listener.h"
++#include "cuttlefish/host/frontend/webrtc/modem_audio_bridge.h"
++#include "cuttlefish/host/libs/modem_call_audio/call_audio_state.h"
++
++namespace cuttlefish {
++namespace {
++
++using namespace std::chrono_literals;
++
++class RecordingEndpoint : public ModemAudioEndpoint {
++ public:
++  void OnModemAudioStarted(uint32_t sample_rate) override {
++    std::lock_guard lock(mutex_);
++    ++started_;
++    rate_ = sample_rate;
++    active_ = true;
++    changed_.notify_all();
++  }
++  void OnModemDownlink(uint32_t sample_rate, const int16_t*,
++                       size_t count) override {
++    std::lock_guard lock(mutex_);
++    EXPECT_TRUE(active_);
++    EXPECT_EQ(sample_rate, ModemAlsaBridge::kSampleRate);
++    downlink_samples_ += count;
++    changed_.notify_all();
++  }
++  void OnModemAudioStopped() override {
++    std::lock_guard lock(mutex_);
++    ++stopped_;
++    active_ = false;
++    changed_.notify_all();
++  }
++  void ReadModemUplink(uint32_t sample_rate, int16_t* samples,
++                       size_t count) override {
++    std::lock_guard lock(mutex_);
++    EXPECT_TRUE(active_);
++    EXPECT_EQ(sample_rate, ModemAlsaBridge::kSampleRate);
++    EXPECT_EQ(count, ModemAlsaBridge::kFrameSamples);
++    std::fill(samples, samples + count, 0);
++    ++uplink_frames_;
++    changed_.notify_all();
++  }
++
++  bool WaitFor(std::function<bool()> condition,
++               std::chrono::milliseconds timeout = 5s) {
++    std::unique_lock lock(mutex_);
++    return changed_.wait_for(lock, timeout, condition);
++  }
++
++  std::mutex mutex_;
++  std::condition_variable changed_;
++  int started_ = 0;
++  int stopped_ = 0;
++  bool active_ = false;
++  uint32_t rate_ = 0;
++  size_t downlink_samples_ = 0;
++  int uplink_frames_ = 0;
++};
++
++class ModemAlsaBridgeTest : public ::testing::Test {
++ protected:
++  void SetUp() override {
++    ASSERT_TRUE(
++        SharedFD::SocketPair(AF_UNIX, SOCK_SEQPACKET, 0, &modem_, &frontend_));
++  }
++
++  std::unique_ptr<ModemAlsaBridge> Start(const std::string& device = "null",
++                                         ModemAlsaBridge::Options options = {
++                                             .retry_delay = 50ms,
++                                             .state_timeout = 10s}) {
++    return std::make_unique<ModemAlsaBridge>(device, frontend_, endpoint_,
++                                             options);
++  }
++
++  void SendState(bool audio_required) {
++    auto message = modem_call_audio::Encode(audio_required);
++    ASSERT_TRUE(modem_->Write(message.data(), message.size()).has_value());
++  }
++
++  bool Active() {
++    return endpoint_.WaitFor([this] { return endpoint_.active_; });
++  }
++  bool Idle() {
++    return endpoint_.WaitFor([this] { return !endpoint_.active_; });
++  }
++
++  SharedFD modem_;
++  SharedFD frontend_;
++  RecordingEndpoint endpoint_;
++};
++
++TEST_F(ModemAlsaBridgeTest, NothingIsOpenedWithoutACall) {
++  auto bridge = Start();
++  SendState(false);
++  std::this_thread::sleep_for(200ms);
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_EQ(endpoint_.started_, 0);
++  EXPECT_EQ(endpoint_.uplink_frames_, 0);
++}
++
++TEST_F(ModemAlsaBridgeTest, CallAudioFollowsTheCallState) {
++  auto bridge = Start();
++  SendState(true);
++  ASSERT_TRUE(Active());
++  EXPECT_EQ(endpoint_.rate_, ModemAlsaBridge::kSampleRate);
++  // Both directions flow, paced every 20 ms.
++  ASSERT_TRUE(endpoint_.WaitFor([this] {
++    return endpoint_.uplink_frames_ >= 10 &&
++           endpoint_.downlink_samples_ >= ModemAlsaBridge::kFrameSamples;
++  }));
++  // Heartbeats of the same state change nothing.
++  SendState(true);
++  SendState(true);
++  SendState(false);
++  ASSERT_TRUE(Idle());
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_EQ(endpoint_.started_, 1);
++  EXPECT_EQ(endpoint_.stopped_, 1);
++}
++
++TEST_F(ModemAlsaBridgeTest, NextCallOpensTheDeviceAgain) {
++  auto bridge = Start();
++  SendState(true);
++  ASSERT_TRUE(Active());
++  SendState(false);
++  ASSERT_TRUE(Idle());
++  SendState(true);
++  ASSERT_TRUE(Active());
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_EQ(endpoint_.started_, 2);
++}
++
++TEST_F(ModemAlsaBridgeTest, ModemSimulatorGoneReleasesTheMicrophone) {
++  auto bridge = Start();
++  SendState(true);
++  ASSERT_TRUE(Active());
++  modem_->Close();  // the other end of the socket pair is gone
++  frontend_ = SharedFD();
++  EXPECT_TRUE(Idle());
++}
++
++TEST_F(ModemAlsaBridgeTest, SilentModemSimulatorReleasesTheMicrophone) {
++  auto bridge = Start("null", {.retry_delay = 50ms, .state_timeout = 300ms});
++  SendState(true);
++  ASSERT_TRUE(Active());
++  // No heartbeat: released after the state timeout.
++  EXPECT_TRUE(Idle());
++  // A heartbeat brings it back.
++  SendState(true);
++  EXPECT_TRUE(Active());
++}
++
++TEST_F(ModemAlsaBridgeTest, InvalidMessagesAreIgnored) {
++  auto bridge = Start();
++  SendState(true);
++  ASSERT_TRUE(Active());
++  auto message = modem_call_audio::Encode(false);
++  message[0] = 9;  // unknown version
++  ASSERT_TRUE(modem_->Write(message.data(), message.size()).has_value());
++  ASSERT_TRUE(modem_->Write(message.data(), 3).has_value());
++  std::this_thread::sleep_for(200ms);
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_TRUE(endpoint_.active_);
++}
++
++TEST_F(ModemAlsaBridgeTest, MissingDeviceNeverTakesTheMicrophone) {
++  auto bridge = Start("cuttlefish_no_such_alsa_device");
++  SendState(true);
++  std::this_thread::sleep_for(300ms);  // several attempts
++  SendState(false);
++  std::this_thread::sleep_for(100ms);
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_EQ(endpoint_.started_, 0);
++  EXPECT_EQ(endpoint_.uplink_frames_, 0);
++}
++
++TEST_F(ModemAlsaBridgeTest, StoppingDuringACallReleasesTheMicrophone) {
++  auto bridge = Start();
++  SendState(true);
++  ASSERT_TRUE(Active());
++  bridge.reset();
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_FALSE(endpoint_.active_);
++  EXPECT_EQ(endpoint_.stopped_, 1);
++}
++
++// The same bridge, with the call state on a socket it listens on, as the
++// frontend runs it: modem_simulator connects, and connects again after each
++// restart.
++class ModemAlsaBridgeListenerTest : public ::testing::Test {
++ protected:
++  void SetUp() override {
++    char dir[] = "/tmp/mabl_XXXXXX";
++    ASSERT_NE(mkdtemp(dir), nullptr);
++    dir_ = dir;
++    path_ = dir_ + "/call_audio_state.sock";
++  }
++
++  void TearDown() override {
++    bridge_.reset();
++    unlink(path_.c_str());
++    rmdir(dir_.c_str());
++  }
++
++  void Start(ModemAlsaBridge::Options options = {.retry_delay = 50ms,
++                                                 .state_timeout = 10s}) {
++    auto listener = CallAudioStateListener::Listen(path_);
++    ASSERT_TRUE(listener.has_value()) << listener.error().FormatForEnv();
++    bridge_ = std::make_unique<ModemAlsaBridge>("null", std::move(*listener),
++                                                endpoint_, options);
++  }
++
++  // A modem_simulator process: a new connection to the frontend.
++  SharedFD Connect() {
++    SharedFD modem = SharedFD::SocketLocalClient(path_, false, SOCK_SEQPACKET);
++    EXPECT_TRUE(modem->IsOpen()) << modem->StrError();
++    return modem;
++  }
++
++  static void SendState(SharedFD& modem, bool audio_required) {
++    auto message = modem_call_audio::Encode(audio_required);
++    ASSERT_TRUE(modem->Write(message.data(), message.size()).has_value());
++  }
++
++  bool Active() {
++    return endpoint_.WaitFor([this] { return endpoint_.active_; });
++  }
++  bool Idle() {
++    return endpoint_.WaitFor([this] { return !endpoint_.active_; });
++  }
++  int Started() {
++    std::lock_guard lock(endpoint_.mutex_);
++    return endpoint_.started_;
++  }
++
++  std::string dir_;
++  std::string path_;
++  RecordingEndpoint endpoint_;
++  std::unique_ptr<ModemAlsaBridge> bridge_;
++};
++
++TEST_F(ModemAlsaBridgeListenerTest, ModemConnectingAfterTheFrontendGetsAudio) {
++  Start();
++  SharedFD modem = Connect();
++  SendState(modem, true);
++  ASSERT_TRUE(Active());
++  SendState(modem, false);
++  EXPECT_TRUE(Idle());
++}
++
++TEST_F(ModemAlsaBridgeListenerTest, NoAudioUntilTheFirstMessage) {
++  Start();
++  SharedFD modem = Connect();
++  std::this_thread::sleep_for(200ms);
++  EXPECT_EQ(Started(), 0);
++  // An invalid message does not make the state known either.
++  auto message = modem_call_audio::Encode(true);
++  message[0] = 9;  // unknown version
++  ASSERT_TRUE(modem->Write(message.data(), message.size()).has_value());
++  std::this_thread::sleep_for(200ms);
++  EXPECT_EQ(Started(), 0);
++}
++
++TEST_F(ModemAlsaBridgeListenerTest, ModemRestartResendsItsState) {
++  Start();
++  SharedFD first = Connect();
++  SendState(first, true);
++  ASSERT_TRUE(Active());
++  first->Close();  // the modem process exits
++  ASSERT_TRUE(Idle());
++  SharedFD second = Connect();  // the new process sends its state at once
++  SendState(second, true);
++  ASSERT_TRUE(Active());
++  EXPECT_EQ(Started(), 2);
++}
++
++TEST_F(ModemAlsaBridgeListenerTest, TheNewestConnectionWins) {
++  Start();
++  SharedFD older = Connect();
++  SendState(older, true);
++  ASSERT_TRUE(Active());
++  // A newer connection, with no message yet: the state is unknown again.
++  SharedFD newer = Connect();
++  ASSERT_TRUE(Idle());
++  // The older connection was closed; whatever it still sends is not heard.
++  auto message = modem_call_audio::Encode(true);
++  (void)older->Send(message.data(), message.size(), MSG_NOSIGNAL);
++  std::this_thread::sleep_for(200ms);
++  EXPECT_EQ(Started(), 1);
++  SendState(newer, true);
++  EXPECT_TRUE(Active());
++}
++
++TEST_F(ModemAlsaBridgeListenerTest, AStaleStateReleasesTheMicrophone) {
++  Start({.retry_delay = 50ms, .state_timeout = 300ms});
++  SharedFD modem = Connect();
++  SendState(modem, true);
++  ASSERT_TRUE(Active());
++  // No heartbeat: not required after the state timeout.
++  EXPECT_TRUE(Idle());
++  SendState(modem, true);
++  EXPECT_TRUE(Active());
++}
++
++TEST_F(ModemAlsaBridgeListenerTest, AStaleSocketFileIsReplaced) {
++  {
++    SharedFD stale =
++        SharedFD::SocketLocalServer(path_, false, SOCK_SEQPACKET, 0600);
++    ASSERT_TRUE(stale->IsOpen()) << stale->StrError();
++  }
++  Start();
++  SharedFD modem = Connect();
++  SendState(modem, true);
++  EXPECT_TRUE(Active());
++}
++
++}  // namespace
++}  // namespace cuttlefish

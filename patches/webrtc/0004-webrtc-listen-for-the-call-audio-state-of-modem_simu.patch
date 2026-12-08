@@ -1,0 +1,673 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Ga=C3=ABtan=20Ferez?= <gaetan@ferez.fr>
+Date: Tue, 8 Dec 2026 22:28:51 +0100
+Subject: [PATCH 4/6] webrtc: listen for the call audio state of
+ modem_simulator
+
+CallAudioStateListener binds a SOCK_SEQPACKET socket at a filesystem path,
+which modem_simulator connects to, again after each restart. It replaces a
+socket file an earlier frontend left at the path; anything else there (a
+file, a directory, a symbolic link) is an error, and so is a directory that
+is not private: not canonical, a symbolic link in its path, another owner,
+or writable by its group or others. The socket is non-blocking; the newest
+waiting connection is the modem's current one and the others are closed.
+After an accept() failure that would repeat at once, the socket is not
+watched for 100 ms. The listener removes its socket file when destroyed,
+unless another listener has replaced it.
+---
+ .../host/frontend/webrtc/BUILD.bazel          |  29 ++
+ .../webrtc/call_audio_state_listener.cpp      | 235 ++++++++++++++++
+ .../webrtc/call_audio_state_listener.h        |  95 +++++++
+ .../webrtc/call_audio_state_listener_test.cpp | 259 ++++++++++++++++++
+ 4 files changed, 618 insertions(+)
+ create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener.cpp
+ create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener.h
+ create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener_test.cpp
+
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel b/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel
+index 8eb001f..8daa86d 100644
+--- a/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel
+@@ -89,6 +89,35 @@ cf_cc_library(
+     ],
+ )
+ 
++cf_cc_library(
++    name = "libcuttlefish_webrtc_call_audio_state_listener",
++    srcs = ["call_audio_state_listener.cpp"],
++    hdrs = ["call_audio_state_listener.h"],
++    clang_tidy_enabled = False,
++    depend_on_what_you_use_enabled = False,
++    include_cleaner_enabled = False,
++    deps = [
++        "//cuttlefish/common/libs/fs",
++        "//cuttlefish/result",
++        "@abseil-cpp//absl/log",
++    ],
++)
++
++cf_cc_test(
++    name = "call_audio_state_listener_test",
++    srcs = ["call_audio_state_listener_test.cpp"],
++    clang_tidy_enabled = False,
++    depend_on_what_you_use_enabled = False,
++    include_cleaner_enabled = False,
++    deps = [
++        ":libcuttlefish_webrtc_call_audio_state_listener",
++        "//cuttlefish/common/libs/fs",
++        "//cuttlefish/host/libs/modem_call_audio:call_audio_state",
++        "//cuttlefish/result",
++        "//cuttlefish/result:result_matchers",
++    ],
++)
++
+ cf_cc_library(
+     name = "libcuttlefish_webrtc_modem_audio_bridge",
+     srcs = ["modem_audio_bridge.cpp"],
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener.cpp
+new file mode 100644
+index 0000000..fde1c85
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener.cpp
+@@ -0,0 +1,235 @@
++//
++// Copyright (C) 2026 The Android Open Source Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#include "cuttlefish/host/frontend/webrtc/call_audio_state_listener.h"
++
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++#include <cerrno>
++#include <climits>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <utility>
++
++#include "absl/log/log.h"
++
++namespace cuttlefish {
++namespace {
++
++constexpr int kBacklog = 8;
++
++std::string ErrnoText(int error) { return strerror(error); }
++
++// The directory must be private: a symbolic link anywhere in its path, or a
++// directory others can write to, would let another user put a file or a
++// socket of their own at the path.
++Result<void> CheckDirectory(const std::string& path) {
++  const std::string dir = path.substr(0, path.rfind('/'));
++  if (dir.empty()) {
++    return CF_ERRF("'{}' is directly in /, which is not a private directory",
++                   path);
++  }
++  char resolved[PATH_MAX];
++  if (realpath(dir.c_str(), resolved) == nullptr) {
++    return CF_ERRF("Directory '{}' of '{}': {}", dir, path, ErrnoText(errno));
++  }
++  if (dir != resolved) {
++    return CF_ERRF(
++        "Directory '{}' of '{}' is not canonical or contains a symbolic link "
++        "(it resolves to '{}')",
++        dir, path, resolved);
++  }
++  struct stat st{};
++  if (lstat(dir.c_str(), &st) != 0) {
++    return CF_ERRF("Directory '{}' of '{}': {}", dir, path, ErrnoText(errno));
++  }
++  if (!S_ISDIR(st.st_mode)) {
++    return CF_ERRF("'{}' (the directory of '{}') is not a directory", dir,
++                   path);
++  }
++  if (st.st_uid != geteuid()) {
++    return CF_ERRF(
++        "Directory '{}' of '{}' is owned by uid {}, not by this process's "
++        "user (uid {})",
++        dir, path, st.st_uid, geteuid());
++  }
++  if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
++    return CF_ERRF(
++        "Directory '{}' of '{}' is writable by its group or by others (mode "
++        "{:o})",
++        dir, path, st.st_mode & 07777);
++  }
++  return {};
++}
++
++}  // namespace
++
++Result<std::unique_ptr<CallAudioStateListener>> CallAudioStateListener::Listen(
++    const std::string& path) {
++  if (path.empty()) {
++    return CF_ERR("The call audio state socket path is empty");
++  }
++  if (path[0] != '/') {
++    return CF_ERRF("The call audio state socket path '{}' is not absolute",
++                   path);
++  }
++  if (path.size() > kMaxPathLength) {
++    return CF_ERRF(
++        "The call audio state socket path '{}' is {} bytes long; a UNIX "
++        "socket path holds at most {}",
++        path, path.size(), kMaxPathLength);
++  }
++  if (Result<void> dir = CheckDirectory(path); !dir) {
++    return CF_ERRF("Cannot listen on the call audio state socket: {}",
++                   dir.error().Message());
++  }
++
++  // Only a socket is replaced: it is the file an earlier frontend left. A
++  // symbolic link is not followed, and is not a socket.
++  struct stat st{};
++  if (lstat(path.c_str(), &st) == 0) {
++    if (!S_ISSOCK(st.st_mode)) {
++      return CF_ERRF(
++          "'{}' exists and is not a socket: refusing to replace it with the "
++          "call audio state socket",
++          path);
++    }
++    if (unlink(path.c_str()) != 0) {
++      return CF_ERRF("Cannot remove the stale socket '{}': {}", path,
++                     ErrnoText(errno));
++    }
++    LOG(INFO) << "Removed the stale call audio state socket " << path;
++  } else if (errno != ENOENT) {
++    return CF_ERRF("Cannot check '{}': {}", path, ErrnoText(errno));
++  }
++
++  const int fd =
++      socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++  if (fd < 0) {
++    return CF_ERRF("socket(AF_UNIX, SOCK_SEQPACKET) failed: {}",
++                   ErrnoText(errno));
++  }
++  sockaddr_un addr{};
++  addr.sun_family = AF_UNIX;
++  memcpy(addr.sun_path, path.data(), path.size());
++  if (bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0) {
++    const int error = errno;
++    close(fd);
++    return CF_ERRF("Cannot bind the call audio state socket '{}': {}", path,
++                   ErrnoText(error));
++  }
++  if (listen(fd, kBacklog) != 0 || lstat(path.c_str(), &st) != 0) {
++    const int error = errno;
++    close(fd);
++    unlink(path.c_str());
++    return CF_ERRF("Cannot listen on the call audio state socket '{}': {}",
++                   path, ErrnoText(error));
++  }
++  SharedFD select_fd = SharedFD::Dup(fd);
++  if (!select_fd->IsOpen()) {
++    const std::string error = select_fd->StrError();
++    close(fd);
++    unlink(path.c_str());
++    return CF_ERRF("Cannot duplicate the call audio state socket: {}", error);
++  }
++  LOG(INFO) << "Listening for the call audio state of modem_simulator on "
++            << path;
++  return std::unique_ptr<CallAudioStateListener>(new CallAudioStateListener(
++      path, fd, std::move(select_fd), st.st_dev, st.st_ino));
++}
++
++CallAudioStateListener::CallAudioStateListener(std::string path, int fd,
++                                               SharedFD select_fd, dev_t dev,
++                                               ino_t ino)
++    : path_(std::move(path)),
++      fd_(fd),
++      select_fd_(std::move(select_fd)),
++      dev_(dev),
++      ino_(ino) {}
++
++CallAudioStateListener::~CallAudioStateListener() {
++  select_fd_->Close();
++  close(fd_);
++  struct stat st{};
++  if (lstat(path_.c_str(), &st) == 0 && st.st_dev == dev_ &&
++      st.st_ino == ino_) {
++    unlink(path_.c_str());
++  }
++}
++
++void CallAudioStateListener::AddTo(SharedFDSet& set) const {
++  if (!ResumeTime()) {
++    set.Set(select_fd_);
++  }
++}
++
++bool CallAudioStateListener::IsReady(const SharedFDSet& set) const {
++  return set.IsSet(select_fd_);
++}
++
++std::optional<CallAudioStateListener::Clock::time_point>
++CallAudioStateListener::ResumeTime() const {
++  if (resume_time_ && Clock::now() < *resume_time_) {
++    return resume_time_;
++  }
++  return std::nullopt;
++}
++
++SharedFD CallAudioStateListener::AcceptNewest() {
++  SharedFD newest;
++  if (ResumeTime()) {
++    return newest;
++  }
++  int dropped = 0;
++  for (;;) {
++    const int fd = accept4(fd_, nullptr, nullptr, SOCK_CLOEXEC);
++    if (fd < 0) {
++      const int error = errno;
++      if (error == EINTR || error == ECONNABORTED) {
++        continue;
++      }
++      if (error != EAGAIN && error != EWOULDBLOCK) {
++        // A waiting connection would fail the same way at once: stop
++        // watching the socket for a while rather than spin on it.
++        if (error != last_accept_error_) {
++          LOG(ERROR) << "Cannot accept a call audio state connection on "
++                     << path_ << ": " << ErrnoText(error);
++        }
++        last_accept_error_ = error;
++        resume_time_ = Clock::now() + kAcceptRetryDelay;
++      } else {
++        last_accept_error_ = 0;
++      }
++      break;
++    }
++    if (newest->IsOpen()) {
++      newest->Close();
++      ++dropped;
++    }
++    newest = SharedFD::Dup(fd);
++    close(fd);
++  }
++  if (dropped > 0) {
++    LOG(INFO) << "Dropped " << dropped
++              << " call audio state connection(s) a newer one replaced";
++  }
++  return newest;
++}
++
++}  // namespace cuttlefish
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener.h b/base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener.h
+new file mode 100644
+index 0000000..5782c1e
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener.h
+@@ -0,0 +1,95 @@
++//
++// Copyright (C) 2026 The Android Open Source Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#pragma once
++
++#include <sys/types.h>
++
++#include <chrono>
++#include <cstddef>
++#include <memory>
++#include <optional>
++#include <string>
++
++#include "cuttlefish/common/libs/fs/shared_fd.h"
++#include "cuttlefish/common/libs/fs/shared_select.h"
++#include "cuttlefish/result/result.h"
++
++namespace cuttlefish {
++
++// The listening end of the call audio state channel
++// (cuttlefish/host/libs/modem_call_audio/call_audio_state.h): a
++// SOCK_SEQPACKET socket at a filesystem path, which modem_simulator connects
++// to, and connects to again after each of its restarts.
++//
++// Listen() binds the path. A socket file already there, left by an earlier
++// frontend, is replaced; anything else at the path is an error. The
++// directory must exist and be private: a canonical path without symbolic
++// links, owned by this process's user and writable by no one else.
++//
++// The socket is non-blocking: no call waits. After Listen(), every call
++// must come from one thread.
++class CallAudioStateListener {
++ public:
++  using Clock = std::chrono::steady_clock;
++
++  // Longest path a UNIX socket address holds: sun_path less its NUL.
++  static constexpr size_t kMaxPathLength = 107;
++  // After an accept() failure that a waiting connection would repeat at
++  // once (out of descriptors or memory), the socket is not watched for this
++  // long.
++  static constexpr std::chrono::milliseconds kAcceptRetryDelay{100};
++
++  static Result<std::unique_ptr<CallAudioStateListener>> Listen(
++      const std::string& path);
++  // Closes the socket, and removes its file unless another socket has
++  // replaced it.
++  ~CallAudioStateListener();
++
++  CallAudioStateListener(const CallAudioStateListener&) = delete;
++  CallAudioStateListener& operator=(const CallAudioStateListener&) = delete;
++
++  const std::string& Path() const { return path_; }
++
++  // Adds the listening socket to |set|, unless accepting is paused.
++  void AddTo(SharedFDSet& set) const;
++  // Whether |set|, as Select() returned it, says a connection is waiting.
++  bool IsReady(const SharedFDSet& set) const;
++  // When accepting resumes after a failure, if it is paused.
++  std::optional<Clock::time_point> ResumeTime() const;
++
++  // Accepts every waiting connection and returns the newest one, closing
++  // the others: the newest connection is the modem's current one. Returns a
++  // closed SharedFD when no connection is waiting.
++  SharedFD AcceptNewest();
++
++ private:
++  CallAudioStateListener(std::string path, int fd, SharedFD select_fd,
++                         dev_t dev, ino_t ino);
++
++  const std::string path_;
++  // The listening socket. accept4() needs the descriptor itself;
++  // select_fd_ is a duplicate of it, for SharedFDSet.
++  const int fd_;
++  SharedFD select_fd_;
++  // The socket file this listener created.
++  const dev_t dev_;
++  const ino_t ino_;
++
++  std::optional<Clock::time_point> resume_time_;
++  int last_accept_error_ = 0;
++};
++
++}  // namespace cuttlefish
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener_test.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener_test.cpp
+new file mode 100644
+index 0000000..e730dea
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener_test.cpp
+@@ -0,0 +1,259 @@
++//
++// Copyright (C) 2026 The Android Open Source Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++// The listening end of the call audio state channel: where it binds, what it
++// replaces, and which connection it keeps.
++
++#include "cuttlefish/host/frontend/webrtc/call_audio_state_listener.h"
++
++#include <fcntl.h>
++#include <gtest/gtest.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/time.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++#include <chrono>
++#include <cstring>
++#include <memory>
++#include <optional>
++#include <string>
++
++#include "cuttlefish/common/libs/fs/shared_fd.h"
++#include "cuttlefish/common/libs/fs/shared_select.h"
++#include "cuttlefish/host/libs/modem_call_audio/call_audio_state.h"
++#include "cuttlefish/result/result_matchers.h"
++
++namespace cuttlefish {
++namespace {
++
++using namespace std::chrono_literals;
++
++class CallAudioStateListenerTest : public ::testing::Test {
++ protected:
++  void SetUp() override {
++    // Short and private: a UNIX socket path holds 107 bytes, and the
++    // listener wants a directory only this user can write to.
++    char dir[] = "/tmp/casl_XXXXXX";
++    ASSERT_NE(mkdtemp(dir), nullptr);
++    dir_ = dir;
++    path_ = dir_ + "/call_audio_state.sock";
++  }
++
++  void TearDown() override {
++    unlink(path_.c_str());
++    rmdir(dir_.c_str());
++  }
++
++  SharedFD Connect() {
++    return SharedFD::SocketLocalClient(path_, false, SOCK_SEQPACKET);
++  }
++
++  // Waits until the listener has a connection waiting, then accepts.
++  SharedFD Accept(CallAudioStateListener& listener) {
++    SharedFDSet set;
++    listener.AddTo(set);
++    timeval timeout{.tv_sec = 5, .tv_usec = 0};
++    if (Select(&set, nullptr, nullptr, &timeout) <= 0 ||
++        !listener.IsReady(set)) {
++      return SharedFD();
++    }
++    return listener.AcceptNewest();
++  }
++
++  static void Send(SharedFD& fd, bool audio_required) {
++    auto message = modem_call_audio::Encode(audio_required);
++    ASSERT_EQ(fd->Send(message.data(), message.size(), MSG_NOSIGNAL),
++              static_cast<ssize_t>(message.size()));
++  }
++
++  static std::optional<bool> Receive(SharedFD& fd) {
++    uint8_t buffer[modem_call_audio::kMessageSize + 1];
++    const ssize_t size = fd->Recv(buffer, sizeof(buffer), 0);
++    if (size <= 0) {
++      return std::nullopt;
++    }
++    return modem_call_audio::Decode(buffer, static_cast<size_t>(size));
++  }
++
++  std::string dir_;
++  std::string path_;
++};
++
++TEST_F(CallAudioStateListenerTest, ListensThenAcceptsTheModem) {
++  auto listener = CallAudioStateListener::Listen(path_);
++  ASSERT_THAT(listener, IsOk());
++  struct stat st{};
++  ASSERT_EQ(lstat(path_.c_str(), &st), 0);
++  EXPECT_TRUE(S_ISSOCK(st.st_mode));
++
++  SharedFD modem = Connect();
++  ASSERT_TRUE(modem->IsOpen()) << modem->StrError();
++  Send(modem, true);
++  SharedFD connection = Accept(**listener);
++  ASSERT_TRUE(connection->IsOpen());
++  EXPECT_EQ(Receive(connection), true);
++}
++
++TEST_F(CallAudioStateListenerTest, AcceptNeverWaits) {
++  auto listener = CallAudioStateListener::Listen(path_);
++  ASSERT_THAT(listener, IsOk());
++  const auto start = std::chrono::steady_clock::now();
++  EXPECT_FALSE((*listener)->AcceptNewest()->IsOpen());
++  EXPECT_LT(std::chrono::steady_clock::now() - start, 1s);
++}
++
++TEST_F(CallAudioStateListenerTest, AcceptsTheModemAgainAfterItRestarts) {
++  auto listener = CallAudioStateListener::Listen(path_);
++  ASSERT_THAT(listener, IsOk());
++  SharedFD first = Connect();
++  SharedFD first_connection = Accept(**listener);
++  ASSERT_TRUE(first_connection->IsOpen());
++  first->Close();
++  EXPECT_EQ(Receive(first_connection), std::nullopt);  // EOF
++
++  SharedFD second = Connect();
++  ASSERT_TRUE(second->IsOpen());
++  Send(second, false);
++  SharedFD second_connection = Accept(**listener);
++  ASSERT_TRUE(second_connection->IsOpen());
++  EXPECT_EQ(Receive(second_connection), false);
++}
++
++TEST_F(CallAudioStateListenerTest, TheNewestWaitingConnectionWins) {
++  auto listener = CallAudioStateListener::Listen(path_);
++  ASSERT_THAT(listener, IsOk());
++  SharedFD older = Connect();
++  SharedFD newer = Connect();
++  ASSERT_TRUE(older->IsOpen());
++  ASSERT_TRUE(newer->IsOpen());
++  Send(older, true);
++  Send(newer, false);
++  SharedFD connection = Accept(**listener);
++  ASSERT_TRUE(connection->IsOpen());
++  EXPECT_EQ(Receive(connection), false);
++  // The listener closed the older connection, unread: EOF or ECONNRESET.
++  uint8_t byte;
++  EXPECT_LE(older->Recv(&byte, 1, 0), 0);
++}
++
++TEST_F(CallAudioStateListenerTest, AStaleSocketFileIsReplaced) {
++  // A socket file nobody listens on, as a frontend that died leaves it.
++  {
++    SharedFD stale =
++        SharedFD::SocketLocalServer(path_, false, SOCK_SEQPACKET, 0600);
++    ASSERT_TRUE(stale->IsOpen()) << stale->StrError();
++  }
++  struct stat st{};
++  ASSERT_EQ(lstat(path_.c_str(), &st), 0);
++  ASSERT_TRUE(S_ISSOCK(st.st_mode));
++
++  auto listener = CallAudioStateListener::Listen(path_);
++  ASSERT_THAT(listener, IsOk());
++  SharedFD modem = Connect();
++  ASSERT_TRUE(modem->IsOpen()) << modem->StrError();
++  EXPECT_TRUE(Accept(**listener)->IsOpen());
++}
++
++TEST_F(CallAudioStateListenerTest, ARegularFileAtThePathIsAnError) {
++  {
++    SharedFD file = SharedFD::Open(path_, O_CREAT | O_WRONLY, 0600);
++    ASSERT_TRUE(file->IsOpen());
++    ASSERT_TRUE(file->Write("keep", 4).has_value());
++  }
++  EXPECT_THAT(CallAudioStateListener::Listen(path_), IsError());
++  struct stat st{};
++  ASSERT_EQ(lstat(path_.c_str(), &st), 0);
++  EXPECT_TRUE(S_ISREG(st.st_mode));
++  EXPECT_EQ(st.st_size, 4);
++}
++
++TEST_F(CallAudioStateListenerTest, ADirectoryAtThePathIsAnError) {
++  ASSERT_EQ(mkdir(path_.c_str(), 0700), 0);
++  EXPECT_THAT(CallAudioStateListener::Listen(path_), IsError());
++  rmdir(path_.c_str());
++}
++
++TEST_F(CallAudioStateListenerTest, ASymbolicLinkToASocketIsAnError) {
++  const std::string target = dir_ + "/target.sock";
++  {
++    SharedFD socket =
++        SharedFD::SocketLocalServer(target, false, SOCK_SEQPACKET, 0600);
++    ASSERT_TRUE(socket->IsOpen());
++  }
++  ASSERT_EQ(symlink(target.c_str(), path_.c_str()), 0);
++  EXPECT_THAT(CallAudioStateListener::Listen(path_), IsError());
++  struct stat st{};
++  EXPECT_EQ(lstat(path_.c_str(), &st), 0);
++  EXPECT_TRUE(S_ISLNK(st.st_mode));
++  EXPECT_EQ(lstat(target.c_str(), &st), 0);
++  unlink(target.c_str());
++}
++
++TEST_F(CallAudioStateListenerTest, InvalidPathsAreErrors) {
++  EXPECT_THAT(CallAudioStateListener::Listen(""), IsError());
++  EXPECT_THAT(CallAudioStateListener::Listen("call_audio_state.sock"),
++              IsError());
++  EXPECT_THAT(
++      CallAudioStateListener::Listen(dir_ + "/" + std::string(120, 's')),
++      IsError());
++  EXPECT_THAT(CallAudioStateListener::Listen(dir_ + "/missing/s.sock"),
++              IsError());
++  EXPECT_THAT(CallAudioStateListener::Listen(dir_ + "/../" + dir_.substr(5) +
++                                             "/s.sock"),
++              IsError());
++  EXPECT_THAT(CallAudioStateListener::Listen("/s.sock"), IsError());
++}
++
++TEST_F(CallAudioStateListenerTest, ADirectoryOthersCanWriteToIsAnError) {
++  ASSERT_EQ(chmod(dir_.c_str(), 0770), 0);
++  EXPECT_THAT(CallAudioStateListener::Listen(path_), IsError());
++  ASSERT_EQ(chmod(dir_.c_str(), 0707), 0);
++  EXPECT_THAT(CallAudioStateListener::Listen(path_), IsError());
++  ASSERT_EQ(chmod(dir_.c_str(), 0700), 0);
++  EXPECT_THAT(CallAudioStateListener::Listen(path_), IsOk());
++}
++
++TEST_F(CallAudioStateListenerTest, ADirectoryThroughASymbolicLinkIsAnError) {
++  const std::string link = dir_ + "/link";
++  ASSERT_EQ(mkdir((dir_ + "/real").c_str(), 0700), 0);
++  ASSERT_EQ(symlink((dir_ + "/real").c_str(), link.c_str()), 0);
++  EXPECT_THAT(CallAudioStateListener::Listen(link + "/s.sock"), IsError());
++  unlink(link.c_str());
++  rmdir((dir_ + "/real").c_str());
++}
++
++TEST_F(CallAudioStateListenerTest, RemovesItsSocketFileWhenDestroyed) {
++  auto listener = CallAudioStateListener::Listen(path_);
++  ASSERT_THAT(listener, IsOk());
++  listener->reset();
++  struct stat st{};
++  EXPECT_NE(lstat(path_.c_str(), &st), 0);
++}
++
++TEST_F(CallAudioStateListenerTest, KeepsTheSocketFileOfItsReplacement) {
++  auto first = CallAudioStateListener::Listen(path_);
++  ASSERT_THAT(first, IsOk());
++  auto second = CallAudioStateListener::Listen(path_);
++  ASSERT_THAT(second, IsOk());
++  first->reset();
++  SharedFD modem = Connect();
++  ASSERT_TRUE(modem->IsOpen()) << modem->StrError();
++  EXPECT_TRUE(Accept(**second)->IsOpen());
++}
++
++}  // namespace
++}  // namespace cuttlefish

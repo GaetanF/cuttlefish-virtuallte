@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Ga=C3=ABtan=20Ferez?= <gaetan@ferez.fr>
+Date: Tue, 8 Dec 2026 22:25:45 +0100
+Subject: [PATCH 3/6] webrtc: add the system ALSA library as @system_alsa
+
+A module extension finds libasound through pkg-config and exposes only
+<alsa/...>, for the ALSA call audio bridge. The build host needs pkg-config
+and libasound2-dev; the binary then depends on libasound2.
+---
+ base/cvd/MODULE.bazel                         |  3 ++
+ .../host/frontend/webrtc/alsa_system.bzl      | 36 +++++++++++++++++++
+ 2 files changed, 39 insertions(+)
+ create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/alsa_system.bzl
+
+diff --git a/base/cvd/MODULE.bazel b/base/cvd/MODULE.bazel
+index 4c88a6a..caffe1e 100644
+--- a/base/cvd/MODULE.bazel
++++ b/base/cvd/MODULE.bazel
+@@ -63,3 +63,6 @@ include("//cuttlefish/host/commands/append_squashfs_overlay:append_squashfs_over
+ include("//cuttlefish/host/commands/vhost_user_input:vhost_user_input.MODULE.bazel")
+ include("//cuttlefish/host/commands/vhost_user_media:vhost_user_media.MODULE.bazel")
+ include("//toolchain:toolchain.MODULE.bazel")
++
++alsa_system = use_extension("//cuttlefish/host/frontend/webrtc:alsa_system.bzl", "alsa_system")
++use_repo(alsa_system, "system_alsa")
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/alsa_system.bzl b/base/cvd/cuttlefish/host/frontend/webrtc/alsa_system.bzl
+new file mode 100644
+index 0000000..9a71b9f
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/alsa_system.bzl
+@@ -0,0 +1,36 @@
++"""System ALSA library (libasound), for the call audio of an external modem."""
++
++def _alsa_repository_impl(ctx):
++    pkg_config = ctx.which("pkg-config")
++    if not pkg_config:
++        fail("The WebRTC frontend requires pkg-config and libasound2-dev")
++    includedir = ctx.execute([pkg_config, "--variable=includedir", "alsa"])
++    libs = ctx.execute([pkg_config, "--libs", "alsa"])
++    if includedir.return_code or libs.return_code:
++        fail("The WebRTC frontend requires libasound2-dev: " + includedir.stderr + libs.stderr)
++    # Only <alsa/...> is exposed, not the whole system include directory.
++    ctx.symlink(includedir.stdout.strip() + "/alsa", "include/alsa")
++    ctx.file("BUILD.bazel", """
++load("@rules_cc//cc:cc_library.bzl", "cc_library")
++
++cc_library(
++    name = "alsa",
++    hdrs = glob(["include/alsa/**/*.h"]),
++    includes = ["include"],
++    linkopts = {linkopts},
++    visibility = ["//visibility:public"],
++)
++""".format(
++        linkopts = repr([flag for flag in libs.stdout.strip().split(" ") if flag]),
++    ))
++
++_alsa_repository = repository_rule(
++    implementation = _alsa_repository_impl,
++    local = True,
++    environ = ["PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR", "PKG_CONFIG_SYSROOT_DIR"],
++)
++
++def _alsa_extension_impl(_ctx):
++    _alsa_repository(name = "system_alsa")
++
++alsa_system = module_extension(implementation = _alsa_extension_impl)
