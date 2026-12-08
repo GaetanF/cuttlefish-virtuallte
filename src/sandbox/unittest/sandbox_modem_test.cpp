@@ -425,6 +425,8 @@ class ModemInstance {
   }
 
   // The exit request run_cvd sends; the modem saves its state and answers.
+  // run_cvd connects with the name's own length and is refused; this
+  // connects as the modem binds.
   std::string Stop() {
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     sockaddr_un addr{};

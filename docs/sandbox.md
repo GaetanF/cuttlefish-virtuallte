@@ -103,7 +103,7 @@ with status 2.
 | Input | Check |
 |---|---|
 | `MODEM_MBIM_DEVICE` | The path is canonical and absolute: no `//`, `.` or `..`, and no trailing `/`. It is not under `/proc` or `/sys`. It is an existing character device. |
-| `MODEM_CALL_AUDIO_STATE_SOCKET` | The path is canonical and absolute, not under `/proc`, `/sys` or `/dev`, and not directly in `/`, `/tmp`, `/run`, `/var/run`, `/var/tmp`, `/dev/shm` or `/dev`. Its directory exists, is not a symbolic link, is owned by the modem's user and is not writable by others: whoever can create entries there could put a listener of their own at the socket's path, which the modem would trust. The socket itself may not exist yet, because the frontend can start later. A directory shared by several instances or users, such as `/run/cuttlefish-virtuallte/` itself, does not pass when another user owns it or others can write to it; each instance then needs a directory of its own (for example `/run/cuttlefish-virtuallte/instance-<N>/`, owned by the modem's user). |
+| `MODEM_CALL_AUDIO_STATE_SOCKET` | The path is canonical and absolute, not under `/proc`, `/sys` or `/dev`, and not directly in `/`, `/tmp`, `/run`, `/var/run`, `/var/tmp`, `/dev/shm` or `/dev`. Its directory exists, is reached without any symbolic link (the path is its own canonical form, every component included), is owned by the modem's user and is not writable by others: whoever can create entries there could put a listener of their own at the socket's path, which the modem would trust. The socket itself may not exist yet, because the frontend can start later. A directory shared by several instances or users, such as `/run/cuttlefish-virtuallte/` itself, does not pass when another user owns it or others can write to it; each instance then needs a directory of its own (for example `/run/cuttlefish-virtuallte/instance-<N>/`, owned by the modem's user). |
 | Instance directory | An existing absolute directory. Resolved, it is not one of the shared directories above. |
 | Config file | An existing regular file. |
 | `CFVL_MODEM_SANDBOX` | Unset, or `off`. |
@@ -134,8 +134,13 @@ is handled but not granted is denied:
 
 The abstract UNIX socket scope (ABI 6) is not used. The monitor socket, and
 calls between instances, are abstract sockets in the host's network
-namespace. run_cvd's STOP request reaches the modem through the monitor
-socket.
+namespace, as without the sandbox. A client that connects with the name
+padded to the whole `sun_path`, as the modem binds it, reaches the monitor
+socket (the tests' STOP does). run_cvd's own STOP (`StopModemSimulator`) and
+the remote calls connect with the name's own length (`Fd::SocketLocalClient`)
+and are refused, in Cuttlefish v1.57.15 as here: run_cvd then falls back to
+`SIGKILL`, so the modem saves no nvram on a run_cvd stop. Scoping the modem
+would change what reaches it and what it reaches, so it is left as upstream.
 
 The rules, with the rights granted (masked by the ABI):
 
@@ -217,7 +222,7 @@ limits.
 | Libraries mounted (`AddLibrariesForBinary`) | Dynamic loading limited to the binary's libraries | Libraries are loaded before the sandbox. Afterwards no new executable mapping is possible, and other library files cannot be opened. | Kept, and stricter: sandbox2 allowed exec mappings. |
 | User namespace | Capabilities only inside the namespace; host uid mapped | `no_new_privs`. No `setuid`, `capset`, `unshare`, `setns`, `mount` or `chroot`. The modem keeps its uid, as it already runs unprivileged under run_cvd. | Kept for privilege gain. If the modem were started as root, it would keep root's file access within the Landlock rules. |
 | PID namespace | Other processes invisible and unreachable | No `kill`, `tgkill` to itself only, no `ptrace` or `process_vm_*`, and `/proc` is not readable apart from two files. Landlock signal scope from ABI 6. | Kept for signals and memory access. **Gap:** real pids, and other processes' `/proc` entries as names. |
-| Network namespace | No network interface; abstract UNIX names private | `socket()` limited to `AF_UNIX`; Landlock TCP rights from ABI 4. | Kept for IP. **Not kept, on purpose:** the abstract namespace is the host's. It must be, so that run_cvd's STOP request reaches the modem's monitor socket. Under sandbox2 the private namespace cut off STOP and incoming calls from other instances, and an outgoing call or SMS to another instance was a seccomp violation that killed the modem: sandbox2's policy never allowed `connect`. **Gaps:** `connect()` to any pathname UNIX socket the user can reach, and `bind` of any abstract name, see below. |
+| Network namespace | No network interface; abstract UNIX names private | `socket()` limited to `AF_UNIX`; Landlock TCP rights from ABI 4. | Kept for IP. **Not kept, on purpose:** the abstract namespace is the host's, so that what reaches the modem's monitor socket without a sandbox still does (see the Landlock section for run_cvd's STOP, which never connects). Under sandbox2 the private namespace cut off STOP and incoming calls from other instances, and an outgoing call or SMS to another instance was a seccomp violation that killed the modem: sandbox2's policy never allowed `connect`. **Gaps:** `connect()` to any pathname UNIX socket the user can reach, and `bind` of any abstract name, see below. |
 | IPC namespace | SysV IPC private | `shmget`, `msgget`, `semget` and `mq_open` are not allowed. | Kept. |
 | UTS namespace | Hostname `sandbox2` | `uname` allowed; the modem does not use the hostname. | Not needed. |
 | Policy: `BaselinePolicy` and `ModemSimulatorPolicy` | Allow-list; violations kill the process | The allow-list above. Each group maps to a sandbox2 helper: `AllowRead`/`AllowWrite`/`AllowOpen`/`AllowStat` (files), `AllowSafeFcntl`, `AllowTCGETS` and the `TCGETS`/`IOCTL_WDM_MAX_COMMAND` ioctl rule, `AllowSystemMalloc` and the mmap rules (memory), `AllowRestartableSequences`/`AllowStaticStartup` (rseq, futex, rlimit, signals), `AllowHandleSignals`, `AllowPipe`, `AllowSelect`, `AllowPoll`, `AllowEventFd`, `AllowGetPIDs`, `AllowGetRandom`, `AllowExit`, `AllowReadlink`, `socket(AF_UNIX)`, `setsockopt(SOL_SOCKET, SO_REUSEADDR)`, `accept`, `bind`, `listen`, `clone`. | Kept. Added, as the modem needs them (seen in traces or code): `connect`, `sendto`, `getsockopt(SO_ERROR)` (call audio state socket, remote calls), `accept4`, `clock_nanosleep`/`nanosleep` (`sleep_for`), `madvise`/`mremap` (glibc malloc), `statx`/`faccessat2` (GLib), `prctl(PR_SET_NAME)` (GLib thread names), `getpeername`/`sendmsg` (GLib's log writer), `sched_yield` (`absl::Mutex`), `getcwd` (a relative `root_dir`), `time` (x86_64 without vDSO), `FUTEX_WAKE_BITSET`, `uname`, `clone3` answered with `ENOSYS`, and `sched_getattr` answered with `EPERM` (GLib 2.74). Stricter: `clone` limited to threads, `tgkill` to the modem itself, no executable mappings, `O_TRUNC` only with write access. |
@@ -236,8 +241,8 @@ limits.
   connects to the call audio state socket and to abstract sockets.
 - **Filesystem metadata.** `stat` and `readlink` work on every path, and
   directories can be traversed. Contents stay unreadable.
-- **Shared abstract socket namespace** (see above). This is required for
-  STOP. A compromised modem can `connect` to any abstract socket of the
+- **Shared abstract socket namespace** (see above), kept as without a
+  sandbox. A compromised modem can `connect` to any abstract socket of the
   host's network namespace, and `bind` any abstract name not yet bound:
   another instance's `modem_simulator<id>` before that modem starts, or any
   other Cuttlefish abstract name. It could then intercept STOP or remote-call
