@@ -1,0 +1,10 @@
+cuttlefish-virtuallte
+Copyright (C) 2026 Gaëtan Ferez
+
+This product includes software developed as part of the Android Open Source
+Project (https://source.android.com/), in particular Cuttlefish
+(https://github.com/google/android-cuttlefish), Copyright (C) The Android Open
+Source Project, licensed under the Apache License, Version 2.0.
+
+Files copied from Cuttlefish keep their original licence headers. Their
+provenance is listed in UPSTREAM.md.

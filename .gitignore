@@ -1,0 +1,8 @@
+build/
+out/
+cmake-build-*/
+*.o
+*.a
+*.deb
+*.swp
+.DS_Store
