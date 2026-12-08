@@ -8,3 +8,57 @@ repository: Apache-2.0 (see `LICENSE`).
 |---|---|---|---|
 | `src/modem/` | `base/cvd/cuttlefish/host/commands/modem_simulator/` (89 files, with `unittest/`, `doc/`, `etc/`) | Cuttlefish v1.57.15 + our changes, source commit `041a675` of github.com/google/android-cuttlefish fork branch `feat/mbim-sim` | Apache-2.0 (upstream files); our added files are Apache-2.0 |
 | `src/cuttlefish/host/libs/modem_call_audio/call_audio_state.h` | `base/cvd/cuttlefish/host/libs/modem_call_audio/call_audio_state.h` (absent from v1.57.15; our file) | commit `041a675` of the same fork branch | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/ansi_codes/ansi_codes.cc` | `base/cvd/cuttlefish/ansi_codes/ansi_codes.cc` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/ansi_codes/ansi_codes.h` | `base/cvd/cuttlefish/ansi_codes/ansi_codes.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/ansi_codes/should_color.cc` | `base/cvd/cuttlefish/ansi_codes/should_color.cc` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/ansi_codes/should_color.h` | `base/cvd/cuttlefish/ansi_codes/should_color.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/common/libs/fs/fd.cc` | `base/cvd/cuttlefish/common/libs/fs/fd.cc` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/common/libs/fs/fd.h` | `base/cvd/cuttlefish/common/libs/fs/fd.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/common/libs/fs/scoped_mmap.cc` | `base/cvd/cuttlefish/common/libs/fs/scoped_mmap.cc` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/common/libs/fs/scoped_mmap.h` | `base/cvd/cuttlefish/common/libs/fs/scoped_mmap.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/common/libs/fs/shared_buf.cc` | `base/cvd/cuttlefish/common/libs/fs/shared_buf.cc` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/common/libs/fs/shared_buf.h` | `base/cvd/cuttlefish/common/libs/fs/shared_buf.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/common/libs/fs/shared_fd.cpp` | `base/cvd/cuttlefish/common/libs/fs/shared_fd.cpp` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/common/libs/fs/shared_fd.h` | `base/cvd/cuttlefish/common/libs/fs/shared_fd.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/common/libs/fs/shared_select.h` | `base/cvd/cuttlefish/common/libs/fs/shared_select.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/common/libs/utils/environment.cpp` | `base/cvd/cuttlefish/common/libs/utils/environment.cpp` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/common/libs/utils/environment.h` | `base/cvd/cuttlefish/common/libs/utils/environment.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/common/libs/utils/known_paths.cpp` | `base/cvd/cuttlefish/common/libs/utils/known_paths.cpp` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/common/libs/utils/known_paths.h` | `base/cvd/cuttlefish/common/libs/utils/known_paths.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/files/file_exists.cc` | `base/cvd/cuttlefish/files/file_exists.cc` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/files/file_exists.h` | `base/cvd/cuttlefish/files/file_exists.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/host/libs/log_names/log_names.h` | `base/cvd/cuttlefish/host/libs/log_names/log_names.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/io/io.cc` | `base/cvd/cuttlefish/io/io.cc` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/io/io.h` | `base/cvd/cuttlefish/io/io.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/posix/strerror.cc` | `base/cvd/cuttlefish/posix/strerror.cc` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/posix/strerror.h` | `base/cvd/cuttlefish/posix/strerror.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/result/error_type.cc` | `base/cvd/cuttlefish/result/error_type.cc` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/result/error_type.h` | `base/cvd/cuttlefish/result/error_type.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/result/expect.h` | `base/cvd/cuttlefish/result/expect.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/result/result.h` | `base/cvd/cuttlefish/result/result.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/cuttlefish/result/result_type.h` | `base/cvd/cuttlefish/result/result_type.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/cmsg.cpp` | `base/cvd/libbase/cmsg.cpp` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/file.cpp` | `base/cvd/libbase/file.cpp` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/include/android-base/cmsg.h` | `base/cvd/libbase/include/android-base/cmsg.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/include/android-base/collections.h` | `base/cvd/libbase/include/android-base/collections.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/include/android-base/errno_restorer.h` | `base/cvd/libbase/include/android-base/errno_restorer.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/include/android-base/file.h` | `base/cvd/libbase/include/android-base/file.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/include/android-base/logging.h` | `base/cvd/libbase/include/android-base/logging.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/include/android-base/macros.h` | `base/cvd/libbase/include/android-base/macros.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/include/android-base/off64_t.h` | `base/cvd/libbase/include/android-base/off64_t.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/include/android-base/parseint.h` | `base/cvd/libbase/include/android-base/parseint.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/include/android-base/stringprintf.h` | `base/cvd/libbase/include/android-base/stringprintf.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/include/android-base/strings.h` | `base/cvd/libbase/include/android-base/strings.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/include/android-base/threads.h` | `base/cvd/libbase/include/android-base/threads.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/include/android-base/unique_fd.h` | `base/cvd/libbase/include/android-base/unique_fd.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/include/android-base/utf8.h` | `base/cvd/libbase/include/android-base/utf8.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/logging.cpp` | `base/cvd/libbase/logging.cpp` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/stringprintf.cpp` | `base/cvd/libbase/stringprintf.cpp` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/strings.cpp` | `base/cvd/libbase/strings.cpp` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `third_party/cuttlefish/libbase/threads.cpp` | `base/cvd/libbase/threads.cpp` | v1.57.15 (de4c8b9) | Apache-2.0 |
+
+The `third_party/cuttlefish/` files are the include closure (headers and their
+.cc/.cpp) of the headers modem_simulator includes at `041a675`, computed from the
+`#include` lines and followed transitively. Excluded on purpose, because T2
+replaces them: `utils/files.h`, `utils/tee_logging.h`, `config/cuttlefish_config.h`
+and `assemble_cvd/flags_defaults.h`. Files are byte-identical to the tag.
