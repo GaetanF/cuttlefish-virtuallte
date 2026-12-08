@@ -15,7 +15,12 @@ repository is mounted read-only. The build tree and the results go to
 - `modem_simulator`: the binary of the `modem-mbim` target, with debug
   information (not stripped);
 - `ldd.txt`: the shared libraries it needs at run time;
+- `packages.txt`: the Debian packages of the image, with their versions;
 - `build/`: the CMake build tree, reused by the next build.
+
+The base images are pinned by digest in the Dockerfiles. The Debian packages
+installed on top are the current ones of the release when the image is built;
+`packages.txt` records which ones produced a given binary.
 
 An architecture other than the host's runs under emulation
 (`--platform linux/<arch>`). Both architectures use the same image tag, so

@@ -17,3 +17,5 @@ cmake --build /out/build --target modem-mbim
 cp /out/build/modem_simulator /out/modem_simulator
 # Shared libraries the binary needs at run time (Abseil is linked in).
 ldd /out/modem_simulator > /out/ldd.txt
+# Versions of the toolchain and libraries of the image used for this build.
+dpkg-query -W > /out/packages.txt
