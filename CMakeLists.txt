@@ -264,6 +264,21 @@ if(BUILD_TESTING)
   endforeach()
   cfvl_modem_test(service_test PkgConfig::GFLAGS)
 
+  # Binaries with upper bounds on elapsed time: an AT command answered at its
+  # 1800 ms deadline and within the HAL's budget (kHalBudget, or 2300 ms), or
+  # an answer that must come in under 1000 ms. Under a parallel ctest on a
+  # loaded host, CPU starvation alone can break those bounds, so these
+  # binaries run alone.
+  set_tests_properties(
+    mbim_call_test
+    mbim_data_test
+    mbim_registration_test
+    mbim_sim_pin_test
+    mbim_sim_startup_test
+    mbim_sim_test
+    mbim_sms_test
+    PROPERTIES RUN_SERIAL TRUE)
+
   # Runs the modem binary to check that it refuses invalid inputs at startup.
   cfvl_modem_test(call_audio_startup_test)
   add_dependencies(call_audio_startup_test modem-mbim)
