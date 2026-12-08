@@ -1,0 +1,22 @@
+# Build environment for modem-mbim on Debian 12 (bookworm).
+# gcc 12: clang 14 rejects -ftrivial-auto-var-init=zero without an extra flag.
+# Abseil is not installed: the build uses the pinned tarball in the repository.
+FROM debian:bookworm
+
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      cmake \
+      dpkg-dev \
+      g++ \
+      libexpected-dev \
+      libfmt-dev \
+      libgflags-dev \
+      libglib2.0-dev \
+      libjsoncpp-dev \
+      libmbim-glib-dev \
+      libtinyxml2-dev \
+      ninja-build \
+      pkg-config \
+ && rm -rf /var/lib/apt/lists/*
+
+ENV CC=gcc CXX=g++

@@ -1,4 +1,5 @@
-build/
+/build/*
+!/build/docker/
 out/
 cmake-build-*/
 *.o

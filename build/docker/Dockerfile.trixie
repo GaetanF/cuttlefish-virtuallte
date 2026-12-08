@@ -1,0 +1,23 @@
+# Build environment for modem-mbim on Debian 13 (trixie).
+# clang 19, the compiler version of the upstream Cuttlefish toolchain.
+# Abseil is not installed: the build uses the pinned tarball in the repository.
+FROM debian:trixie
+
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      clang-19 \
+      cmake \
+      dpkg-dev \
+      g++ \
+      libexpected-dev \
+      libfmt-dev \
+      libgflags-dev \
+      libglib2.0-dev \
+      libjsoncpp-dev \
+      libmbim-glib-dev \
+      libtinyxml2-dev \
+      ninja-build \
+      pkg-config \
+ && rm -rf /var/lib/apt/lists/*
+
+ENV CC=clang-19 CXX=clang++-19

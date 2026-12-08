@@ -70,6 +70,8 @@ repository: Apache-2.0 (see `LICENSE`).
 | `third_party/cuttlefish/cuttlefish/posix/realpath.cc` | `base/cvd/cuttlefish/posix/realpath.cc` | v1.57.15 (de4c8b9) | Apache-2.0 |
 | `third_party/cuttlefish/cuttlefish/posix/realpath.h` | `base/cvd/cuttlefish/posix/realpath.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
 | `third_party/cuttlefish/cuttlefish/process/proc_file_utils.h` | `base/cvd/cuttlefish/process/proc_file_utils.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
+| `patches/reference/*.diff` | `base/cvd/cuttlefish/host/{frontend/webrtc,libs/modem_call_audio,commands/run_cvd,commands/process_sandboxer}` | `git diff v1.57.15 041a675` of the fork branch `feat/mbim-sim`, one file per area; derived from upstream | Apache-2.0 |
+| `third_party/abseil-cpp/abseil-cpp-20260107.0.tar.gz` | https://github.com/abseil/abseil-cpp/releases/download/20260107.0/abseil-cpp-20260107.0.tar.gz | Abseil LTS 20260107.0, the version Cuttlefish v1.57.15 pins (`base/cvd/MODULE.bazel:9`). SHA256 `4c124408da902be896a2f368042729655709db5e3004ec99f57e3e14439bc1b2`, the same as the Bazel Central Registry entry. Vendored as is (2.2 MB) so that the build runs offline; CMake checks the hash before extracting it, and links Abseil statically. | Apache-2.0 |
 
 The `third_party/cuttlefish/` files are the include closure (headers and their
 .cc/.cpp) of the headers modem_simulator includes at `041a675`, computed from the
@@ -90,8 +92,6 @@ compiles and links outside Bazel:
 vendored: their closure brings protobuf and most of the host configuration
 library. Files are byte-identical to the tag, except the local modifications
 listed at the end of this file.
-
-| `patches/reference/*.diff` | `base/cvd/cuttlefish/host/{frontend/webrtc,libs/modem_call_audio,commands/run_cvd,commands/process_sandboxer}` | `git diff v1.57.15 041a675` of the fork branch `feat/mbim-sim`, one file per area; derived from upstream | Apache-2.0 |
 
 ## Local modifications
 

@@ -18,11 +18,21 @@ real LTE modem exposed through MBIM, instead of the simulated modem.
 |---|---|
 | `src/modem/` | modem_simulator imported from the validated VirtualLTE branch |
 | `src/cuttlefish/` | our own headers that the modem includes under upstream paths |
-| `third_party/cuttlefish/` | Cuttlefish library subset, vendored unmodified at v1.57.15 |
+| `src/config/` | reader of the Cuttlefish instance configuration used by the modem |
+| `src/seam/` | the few upstream library functions the modem calls, copied from v1.57.15 |
+| `third_party/cuttlefish/` | Cuttlefish library subset, vendored at v1.57.15 (local fixes listed in `UPSTREAM.md`) |
+| `third_party/abseil-cpp/` | pinned Abseil release tarball |
+| `build/docker/` | build images, one per Debian release |
+| `scripts/` | build scripts |
+| `docs/` | technical documentation |
 | `patches/reference/` | cumulative diffs of the validated webRTC, run_cvd and sandbox changes |
 | `UPSTREAM.md` | provenance of every vendored source |
 
+## Building
+
+`scripts/build.sh <bookworm|trixie> <arm64|amd64>` builds `modem-mbim` in a
+container and writes it to `out/<release>-<arch>/`. See `docs/building.md`.
+
 ## Status
 
-Nothing is qualified yet. This repository only holds imported sources; there is
-no build, no test run and no supported combination.
+Nothing is qualified yet. `docs/building.md` lists what is built and tested.
