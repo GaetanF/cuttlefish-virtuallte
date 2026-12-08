@@ -254,7 +254,7 @@ cuttlefish-virtuallte <program> dispatcher: WARNING: the official host tools und
 | effective user is not `user=`; has no name | both names |
 | group `cuttlefish-virtuallte` missing, or the process lacks it | the group, the `usermod` to run |
 | manifest missing or invalid | the manifest path, the key |
-| argument not a known flag (`-call_audio_state_fd`, `-modem_call_audio_state_fd` included) | the argument, its position, the known flags, the supported cuttlefish-base range |
+| argument not a known flag (`-call_audio_state_fd`, `-modem_call_audio_state_fd` included) | the argument, its position, the known flags, the cuttlefish-base range the package was built against |
 | config file unreadable or invalid JSON; key missing or of the wrong type | the file, the key, the reader |
 | `enable_audio` false | the key, `--enable_audio=true` |
 | modem: more than one `-server_fds` descriptor | the count, `--modem_simulator_count=1` |

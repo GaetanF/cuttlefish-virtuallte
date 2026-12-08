@@ -289,8 +289,8 @@ tl::expected<void, std::string> CheckArgvFlags(const Manifest& manifest,
           "\" is not a flag that run_cvd " + manifest.upstream_tag +
           " passes to " + program + " (known: " + list +
           "). The host's run_cvd is not the one this cuttlefish-virtuallte "
-          "was built for. Fix: install the cuttlefish-base version this "
-          "package supports (" + manifest.base_min_version + " to below " +
+          "was built for. Fix: install a cuttlefish-base this package was "
+          "built against (" + manifest.base_min_version + " to below " +
           manifest.base_below_version +
           "), or a cuttlefish-virtuallte built for this host");
     }
@@ -337,7 +337,7 @@ tl::expected<void, std::string> CheckConfigKeys(const Manifest& manifest,
     const std::string fix =
         ". The instance configuration was not written by the assemble_cvd "
         "this cuttlefish-virtuallte was built for (" + manifest.upstream_tag +
-        "). Fix: install the supported cuttlefish-base (" +
+        "). Fix: install a cuttlefish-base this package was built against (" +
         manifest.base_min_version + " to below " + manifest.base_below_version +
         ") and create the instance again";
     if (v == nullptr) {
