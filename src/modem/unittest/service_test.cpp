@@ -24,15 +24,14 @@
 
 #include "cuttlefish/common/libs/fs/shared_select.h"
 #include "cuttlefish/common/libs/utils/files.h"
-#include "cuttlefish/host/commands/assemble_cvd/flags_defaults.h"
 #include "cuttlefish/host/commands/modem_simulator/channel_monitor.h"
 #include "cuttlefish/host/commands/modem_simulator/device_config.h"
 #include "cuttlefish/host/commands/modem_simulator/modem_simulator.h"
 #include "cuttlefish/host/commands/modem_simulator/sim_service.h"
-#include "cuttlefish/host/libs/config/cuttlefish_config.h"
 namespace fs = std::filesystem;
 
 #include "iccfile.h"
+#include "instance_config_fixture.h"
 
 // Use a per-process directory: concurrently running test binaries (e.g. from
 // repeated bazel test runs) must not clobber each other's config and ICC
@@ -46,35 +45,16 @@ class ModemServiceTest : public ::testing::Test {
  protected:
   static void SetUpTestSuite() {
     {
-      cuttlefish::CuttlefishConfig tmp_config_obj;
-      std::string config_file = tmp_test_dir + "/.cuttlefish_config.json";
-      tmp_config_obj.set_root_dir(tmp_test_dir + "/cuttlefish");
-      std::vector<int> instance_nums;
-      for (int i = 0; i < 1; i++) {
-        instance_nums.push_back(cuttlefish::GetInstance() + i);
+      auto instance = cuttlefish::testing::WriteTestInstanceConfig(tmp_test_dir);
+      if (!instance) {
+        LOG(ERROR) << "Unable to save copy config object";
+        return;
       }
-      for (const auto &num : instance_nums) {
-        auto instance = tmp_config_obj.ForInstance(num);  // Trigger creation in map
-        instance.set_ril_dns(CF_DEFAULTS_RIL_DNS);
-      }
-
-      for (auto instance : tmp_config_obj.Instances()) {
-        fs::create_directories(instance.instance_dir());
-        if (!tmp_config_obj.SaveToFile(
-                instance.PerInstancePath("cuttlefish_config.json"))) {
-          LOG(ERROR) << "Unable to save copy config object";
-          return;
-        }
-        std::string icfilename =
-            instance.PerInstancePath("/iccprofile_for_sim0.xml");
-        std::ofstream offile = modem::DeviceConfig::open_ofstream_crossplat(icfilename.c_str(), std::ofstream::out);
-        offile << std::string(myiccfile);
-        offile.close();
-        fs::copy_file(instance.PerInstancePath("/cuttlefish_config.json"),
-                      config_file, fs::copy_options::overwrite_existing);
-      }
-
-      ::setenv("CUTTLEFISH_CONFIG_FILE", config_file.c_str(), 1);
+      std::string icfilename =
+          instance->PerInstancePath("/iccprofile_for_sim0.xml");
+      std::ofstream offile = modem::DeviceConfig::open_ofstream_crossplat(icfilename.c_str(), std::ofstream::out);
+      offile << std::string(myiccfile);
+      offile.close();
     }
     cuttlefish::SharedFD ril_shared_fd, modem_shared_fd;
     if (!SharedFD::SocketPair(AF_LOCAL, SOCK_STREAM, 0, &ril_shared_fd,

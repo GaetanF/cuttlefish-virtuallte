@@ -38,15 +38,14 @@
 #include "cuttlefish/common/libs/fs/shared_fd.h"
 #include "cuttlefish/common/libs/fs/shared_select.h"
 #include "cuttlefish/common/libs/utils/files.h"
-#include "cuttlefish/host/commands/assemble_cvd/flags_defaults.h"
 #include "cuttlefish/host/commands/modem_simulator/channel_monitor.h"
 #include "cuttlefish/host/commands/modem_simulator/mbim_radio.h"
 #include "cuttlefish/host/commands/modem_simulator/modem_simulator.h"
 #include "cuttlefish/host/commands/modem_simulator/nvram_config.h"
-#include "cuttlefish/host/libs/config/cuttlefish_config.h"
 
 #include "iccfile.h"
 #include "cuttlefish/host/commands/modem_simulator/unittest/fake_mbim_transport.h"
+#include "cuttlefish/host/commands/modem_simulator/unittest/instance_config_fixture.h"
 
 namespace cuttlefish {
 namespace testing {
@@ -68,32 +67,13 @@ inline void ConfigureNvram(const std::string& tmp_dir) {
     return;
   }
 
-  CuttlefishConfig tmp_config_obj;
-  std::string config_file = tmp_dir + "/.cuttlefish_config.json";
-  tmp_config_obj.set_root_dir(tmp_dir + "/cuttlefish");
-  std::vector<int> instance_nums;
-  for (int i = 0; i < 1; i++) {
-    instance_nums.push_back(cuttlefish::GetInstance() + i);
-  }
-  for (const auto& num : instance_nums) {
-    auto instance = tmp_config_obj.ForInstance(num);
-    instance.set_ril_dns(CF_DEFAULTS_RIL_DNS);
-  }
+  auto instance = WriteTestInstanceConfig(tmp_dir);
+  CHECK(instance);
+  std::string icfilename = instance->PerInstancePath("/iccprofile_for_sim0.xml");
+  std::ofstream offile(icfilename, std::ofstream::out);
+  offile << std::string(myiccfile);
+  offile.close();
 
-  for (auto instance : tmp_config_obj.Instances()) {
-    fs::create_directories(instance.instance_dir());
-    CHECK(tmp_config_obj.SaveToFile(
-        instance.PerInstancePath("cuttlefish_config.json")));
-    std::string icfilename = instance.PerInstancePath("/iccprofile_for_sim0.xml");
-    std::ofstream offile(icfilename, std::ofstream::out);
-    offile << std::string(myiccfile);
-    offile.close();
-    fs::copy_file(instance.PerInstancePath("/cuttlefish_config.json"),
-                  config_file,
-                  fs::copy_options::overwrite_existing);
-  }
-
-  ::setenv("CUTTLEFISH_CONFIG_FILE", config_file.c_str(), 1);
   NvramConfig::InitNvramConfigService(1, 1);
   configured = tmp_dir;
 }

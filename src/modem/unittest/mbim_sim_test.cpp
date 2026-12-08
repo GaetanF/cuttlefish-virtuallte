@@ -32,7 +32,7 @@
 #include "absl/log/log_sink.h"
 #include "absl/log/log_sink_registry.h"
 #include "cuttlefish/host/commands/modem_simulator/sim_service.h"
-#include "cuttlefish/host/libs/config/cuttlefish_config.h"
+#include "config/instance_config.h"
 #include "cuttlefish/host/commands/modem_simulator/unittest/mbim_test_setup.h"
 
 namespace fs = std::filesystem;
@@ -172,9 +172,7 @@ class MbimSimTest : public ::testing::Test {
   }
 
   static std::string XmlProfilePath() {
-    return CuttlefishConfig::Get()
-        ->ForDefaultInstance()
-        .PerInstancePath("iccprofile_for_sim0.xml");
+    return InstanceConfig::Get()->PerInstancePath("iccprofile_for_sim0.xml");
   }
   static std::string ReadFile(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
