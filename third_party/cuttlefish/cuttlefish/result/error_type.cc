@@ -25,7 +25,6 @@
 #include <vector>
 
 #include "absl/strings/str_cat.h"
-#include "fmt/base.h"
 #include "fmt/core.h"
 #include "fmt/format.h"
 

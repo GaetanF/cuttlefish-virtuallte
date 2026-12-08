@@ -88,7 +88,8 @@ compiles and links outside Bazel:
 
 `host/libs/config/cuttlefish_config.h` and `assemble_cvd/flags_defaults.h` are not
 vendored: their closure brings protobuf and most of the host configuration
-library. Files are byte-identical to the tag.
+library. Files are byte-identical to the tag, except the local modifications
+listed at the end of this file.
 
 | `patches/reference/*.diff` | `base/cvd/cuttlefish/host/{frontend/webrtc,libs/modem_call_audio,commands/run_cvd,commands/process_sandboxer}` | `git diff v1.57.15 041a675` of the fork branch `feat/mbim-sim`, one file per area; derived from upstream | Apache-2.0 |
 
@@ -101,3 +102,5 @@ revisions above. Everything else is unchanged.
 |---|---|---|
 | `src/modem/main.cpp` | Includes `config/instance_config.h` instead of `cuttlefish_config.h`, and gets the instance from `InstanceConfig::Get()` instead of `CuttlefishConfig::Get()->ForDefaultInstance()`. Same line count, so the `file:line` of every log message is unchanged. When the config file cannot be read, it logs `Unable to read the Cuttlefish config file <path>` and exits with status 1; upstream dereferences a null config. | Replaces the `CuttlefishConfig` dependency (protobuf and most of the host configuration library). |
 | `src/modem/cf_device_config.cpp` | `DeviceConfig` reads through `InstanceConfig`. Same values, and the same fallbacks without a config (host id 1000, empty instance path). | Same. |
+| `third_party/cuttlefish/cuttlefish/common/libs/fs/fd.h` | Adds `#include <optional>`. | The header uses `std::optional` without including it. libstdc++ 12 (Debian bookworm) does not provide it transitively. |
+| `third_party/cuttlefish/cuttlefish/result/error_type.cc` | Drops `#include "fmt/base.h"`; `fmt/core.h` and `fmt/format.h` stay. | `fmt/base.h` exists only from fmt 11. Debian has fmt 9.1 (bookworm) and 10.1 (trixie); everything the file uses comes from `fmt/format.h`. |
