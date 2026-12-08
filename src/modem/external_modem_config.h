@@ -26,4 +26,12 @@ namespace cuttlefish {
 // |modem_count| is not exactly 1, std::nullopt otherwise.
 std::optional<std::string> MbimModemCountError(size_t modem_count);
 
+// Checks where the call audio state goes (docs/call-audio-state.md).
+// |socket_path| is the value of MODEM_CALL_AUDIO_STATE_SOCKET, or nullptr when
+// it is unset; |fd_given| tells whether -call_audio_state_fd was given. Returns
+// an error message when the path is set but empty, relative or too long for a
+// UNIX socket address, or when both inputs are given; std::nullopt otherwise.
+std::optional<std::string> CallAudioStateSocketError(const char* socket_path,
+                                                     bool fd_given);
+
 }  // namespace cuttlefish

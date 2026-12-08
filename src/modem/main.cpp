@@ -99,6 +99,16 @@ int ModemSimulatorMain(int argc, char** argv) {
     return 1;
   }
 
+  // Where the call audio state goes: an inherited socket, or the frontend's
+  // listening socket (docs/call-audio-state.md).
+  const char* call_audio_state_socket =
+      std::getenv("MODEM_CALL_AUDIO_STATE_SOCKET");
+  if (auto error = CallAudioStateSocketError(call_audio_state_socket,
+                                             FLAGS_call_audio_state_fd >= 0)) {
+    LOG(ERROR) << *error;
+    return kServerError;
+  }
+
   // A single path identifies a single MBIM session, even when this process
   // hosts multiple simulated modems. AT integration is intentionally separate.
   // Declared first: outlives the MBIM radio that calls it.
@@ -133,26 +143,29 @@ int ModemSimulatorMain(int argc, char** argv) {
     close(FLAGS_call_audio_state_fd);
     if (!fd->IsOpen()) {
       LOG(ERROR) << "Invalid call audio state fd: " << fd->StrError();
-    } else if (mbim) {
-      call_audio_notifier = std::make_unique<CallAudioNotifier>(fd);
-      mbim->AddListener([notifier = call_audio_notifier.get(),
-                         radio =
-                             mbim.get()](const MbimBackend::Result& result) {
-        if (!notifier->OnMbimEvent(result)) {
-          return;
-        }
-        MbimBackend::VoiceRequest list;
-        list.op = MbimBackend::VoiceOp::kList;
-        radio->Backend()->Voice(list, [notifier](MbimBackend::Result listed) {
-          if (listed.error == MbimBackend::Error::kNone && listed.voice) {
-            notifier->OnCalls(listed.voice->calls);
-          }
-        });
-      });
     } else {
-      // Keep it open, so that the frontend knows there is no call.
       call_audio_notifier = std::make_unique<CallAudioNotifier>(fd);
     }
+  } else if (call_audio_state_socket) {
+    call_audio_notifier = std::make_unique<CallAudioNotifier>(
+        CallAudioNotifier::SocketPath{call_audio_state_socket});
+  }
+  // Without an MBIM modem the notifier still runs, so that the frontend knows
+  // there is no call.
+  if (call_audio_notifier && mbim) {
+    mbim->AddListener([notifier = call_audio_notifier.get(),
+                       radio = mbim.get()](const MbimBackend::Result& result) {
+      if (!notifier->OnMbimEvent(result)) {
+        return;
+      }
+      MbimBackend::VoiceRequest list;
+      list.op = MbimBackend::VoiceOp::kList;
+      radio->Backend()->Voice(list, [notifier](MbimBackend::Result listed) {
+        if (listed.error == MbimBackend::Error::kNone && listed.voice) {
+          notifier->OnCalls(listed.voice->calls);
+        }
+      });
+    });
   }
 
   NvramConfig::InitNvramConfigService(server_fds.size(), FLAGS_sim_type);
