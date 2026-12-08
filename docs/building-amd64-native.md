@@ -28,7 +28,7 @@ have no place there. `scripts/build-all-native.sh` refuses to run where
 | CPU | 8 cores or more. The arm64 build here took about 6 minutes for webRTC and 3 for the modem tests on 16 cores. |
 | RAM | 16 GB at least, 32 GB recommended: Bazel runs one compiler per core. |
 | Disk | 40 GB free for Docker: the build images (about 1 GB each for `cfvl-build:bookworm` and `cfvl-build:trixie`, 1.4 GB for `cfvl-webrtc-build:bookworm`), the Bazel cache volume `cfvl-webrtc-bazel-cache` (13 GB after one build with its tests), and the `out/` trees. |
-| Network | Outgoing HTTPS for the image builds (`mirror.gcr.io`, Docker Hub, `deb.debian.org`, `github.com`) and for Bazel during the webRTC build (the Bazel Central Registry, `github.com`, `storage.googleapis.com` and the other hosts `MODULE.bazel` names). The modem builds and tests run with no network. |
+| Network | Outgoing HTTPS for the image builds (`mirror.gcr.io`, Docker Hub, `deb.debian.org` for the modem's images, `github.com`), outgoing HTTP to `snapshot.debian.org` for the webRTC image's apt packages, git over HTTPS to `github.com` for the upstream source (unless `--upstream` names a local clone), and HTTPS for Bazel during the webRTC build (the Bazel Central Registry, `github.com`, `storage.googleapis.com` and the other hosts `MODULE.bazel` names). The modem builds and tests run with no network. |
 | Tools | `git`, `bash`, coreutils (`sha256sum`). |
 
 ## Running it
@@ -61,7 +61,9 @@ extension entries are all architecture-independent ("general"), so amd64 is
 expected to resolve to it unchanged. If Bazel reports that the lockfile
 needs updating on amd64, run `scripts/build-webrtc.sh amd64
 --update-lockfile` once, check that `out/webrtc/amd64/MODULE.bazel.lock`
-only adds entries, and commit it as `build/webrtc/MODULE.bazel.lock`.
+only adds entries, and commit it as `build/webrtc/MODULE.bazel.lock`; then
+build arm64 again with it, so that both artefacts come from the same
+lockfile (`docs/webrtc-patch.md`).
 
 ## Results to bring back
 

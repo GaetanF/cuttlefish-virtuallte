@@ -200,15 +200,22 @@ scripts/build-webrtc.sh <arm64|amd64> [--upstream <path-or-url>] [--update-lockf
 4. Builds the image `cfvl-webrtc-build:bookworm`
    (`build/docker/webrtc.Dockerfile`) and removes the image it replaces, by
    ID.
-5. In a `--rm` container `cfvl-webrtc-build-<arch>`, builds
+5. In a `--rm` container `cfvl-webrtc-build-<arch>`, empties the Bazel cache
+   if the image changed since its last use (`bazel clean --expunge`: Bazel
+   does not track the image's system headers and libraries), builds
    `//cuttlefish/host/frontend/webrtc:webRTC` and runs
-   `bazel test //cuttlefish/host/frontend/webrtc/...` (upstream's tests of
-   the package and ours).
+   `bazel test --nocache_test_results //cuttlefish/host/frontend/webrtc/...`
+   (upstream's tests of the package and ours, run again every time).
 6. Writes `out/webrtc/<arch>/`: `webRTC`, `SHA256SUMS`, `build-info.txt`
-   (upstream commit, patch hashes, Bazel version, image ID and base image
-   digest, lockfile hash, flags, time), `testlogs/` (each test's `test.xml`
-   and `test.log`), `build.log`, `test.log`, `ldd.txt`, `packages.txt` and
-   `MODULE.bazel.lock`.
+   (upstream commit, patch hashes, Bazel version, image ID, base image
+   digest and Debian snapshot, whether the cache was emptied, lockfile hash,
+   flags, `webRTC`'s ELF build id, the executed and total test counts,
+   time), `testlogs/` (each test's `test.xml` and `test.log`), `build.log`,
+   `test.log`, `ldd.txt`, `packages.txt` and `MODULE.bazel.lock`.
+
+The script refuses to run on a Cuttlefish host (`cuttlefish-base`
+installed), as `build-all-native.sh` does; `CFVL_ALLOW_CUTTLEFISH_HOST=1`
+overrides.
 
 Build it natively. Under emulation (an amd64 container on an arm64 host)
 this build does not complete; the script refuses it unless
@@ -227,7 +234,15 @@ The image reproduces upstream's build of `cuttlefish-base` at v1.57.15:
   without checking it; the build sets `DISABLE_BAZEL_WRAPPER=1` so the
   verified binary runs;
 - the `Build-Depends` of `base/debian/control`, plus `libasound2-dev` for
-  `@system_alsa`. Bazel's C++ toolchain (LLVM 19.1.7) is fetched by Bazel.
+  `@system_alsa`, from **snapshot.debian.org** at a fixed time
+  (`DEBIAN_SNAPSHOT`, `20261117T000000Z`, the day v1.57.15 was tagged) for
+  `bookworm`, `bookworm-updates` and `bookworm-security`. The image's apt
+  sources are replaced, so the live mirrors are never read; apt accepts the
+  snapshot's expired `Valid-Until` (`Acquire::Check-Valid-Until=false`) and
+  still checks signatures. Nothing is upgraded. The same Dockerfile gives the
+  same package versions on any host and at any later date, so an amd64 image
+  built months later matches the arm64 one; `packages.txt` records them.
+  Bazel's C++ toolchain (LLVM 19.1.7) is fetched by Bazel.
 
 The Bazel options are those `base/debian/rules` passes, computed the same
 way: Bazel's default compilation mode (`fastbuild`) makes `debian/rules`
@@ -245,12 +260,23 @@ the recipe does not, so `webRTC` here carries its symbol table.
 ### Network: the one exception
 
 Every other build in this repository runs with `--network none`. This one
-needs the network: Bazel downloads its toolchain and the C++ dependencies
-(the Bazel Central Registry modules and the archives `MODULE.bazel` and
-`build_external/` pin by hash). They are kept in the Docker volume
-**`cfvl-webrtc-bazel-cache`** (Bazel's output base and repository cache,
-mounted at `/root/.cache`), so a rebuild fetches nothing new; remove the
-volume to start from scratch.
+needs the network, for three things, each pinned:
+
+- **The upstream source.** Unless `--upstream` names a local clone, the
+  script shallow-clones tag `v1.57.15` with git, by default from
+  `https://github.com/google/android-cuttlefish.git`, into
+  `out/webrtc/work-<arch>/upstream.git` (kept for later builds). The commit
+  check (`de4c8b9`) is what pins the source, whatever the origin.
+- **The build image**, built at every run (Docker's cache makes it a no-op
+  when nothing changed): the base image from `mirror.gcr.io` by digest, the
+  apt packages from `snapshot.debian.org` at `DEBIAN_SNAPSHOT`, bazelisk from
+  `github.com` and Bazel from its release hosts, both checked by SHA256.
+- **Bazel's fetches**: its toolchain and the C++ dependencies (the Bazel
+  Central Registry modules and the archives `MODULE.bazel` and
+  `build_external/` pin by hash, and the lockfile below). They are kept in
+  the Docker volume **`cfvl-webrtc-bazel-cache`** (Bazel's output base and
+  repository cache, mounted at `/root/.cache`), so a rebuild fetches nothing
+  new; remove the volume to start from scratch.
 
 **Lockfile.** Upstream does not commit `MODULE.bazel.lock` (it is in its
 `.gitignore`), so there is no upstream lockfile to use. This repository pins
@@ -260,10 +286,17 @@ runs Bazel with `--lockfile_mode=error`: module resolution, registry file
 hashes and module extension results must match it exactly, or the build
 fails. `--update-lockfile` lets Bazel update it instead
 (`--lockfile_mode=update`) and leaves the result in
-`out/webrtc/<arch>/MODULE.bazel.lock`, to review and commit. Bazel records
-some module extensions per OS and architecture, so the first amd64 build may
-need `--update-lockfile` once, to add the amd64 entries; the change must
-only add entries.
+`out/webrtc/<arch>/MODULE.bazel.lock`, to review and commit. Generate it
+from an empty cache (as after an image change): some extensions, such as
+rules_go's Go SDK, record "facts" only when they resolve from scratch, and a
+lockfile written from a warm cache lacks them and fails a cold
+`--lockfile_mode=error` build. Every module
+extension entry of the committed lockfile is architecture-independent
+(`general`, with no recorded environment, file or directory input), so amd64
+is expected to resolve to it unchanged; amd64 has not been built yet. If a
+lockfile change is ever committed, for amd64 or anything else, build arm64
+again with the new lockfile (in the default `--lockfile_mode=error`), so
+that both artefacts come from the same pinned resolution.
 
 ### Runtime dependencies
 
