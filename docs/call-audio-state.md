@@ -45,9 +45,16 @@ the frontend is not reading, is dropped; the next heartbeat repeats the state.
 
 - Connecting never blocks the modem: the socket is non-blocking, and the AT
   and MBIM paths do not wait for it.
-- No listener at startup (no file, or a file nobody listens on) is normal:
-  the frontend may start later. The modem tries again after 100 ms, then
-  doubles the delay up to the heartbeat period, 1 s.
+- No listener (`ENOENT`: no file; `ECONNREFUSED`: a file nobody listens on;
+  `EAGAIN`: a full backlog) is normal: the frontend may start later. The
+  modem tries again after 100 ms, then doubles the delay up to the heartbeat
+  period, 1 s.
+- Any other connection error is a configuration or permission problem: for
+  example `EACCES` or `EPERM` (file modes, a sandbox), `ENOTDIR`,
+  `EPROTOTYPE` (the frontend listens with another socket type), or a failed
+  `socket()`. The modem logs it at ERROR, with the path and the error, when
+  it first appears and whenever the error changes, and keeps retrying with
+  the same backoff: the frontend may still fix it. The modem does not exit.
 - A send that fails other than for a full buffer (`EPIPE`, `ECONNRESET`,
   `ENOTCONN`, ...) means the frontend went away. The modem closes the socket
   and connects again at once, then backs off as above. A listener that drops
@@ -58,8 +65,12 @@ the frontend is not reading, is dropped; the next heartbeat repeats the state.
   resends its state within the backoff cap (1 s, equal to the heartbeat)
   plus one send: either the retry loop is running, or the next heartbeat
   notices the old connection is gone and connects at once.
-- The modem logs each change of connection state once ("Connected to",
-  "Disconnected from"), never once per attempt.
+- Logging, never once per attempt:
+  - each connection and each loss of one, once ("Connected to",
+    "Disconnected from", at INFO and WARNING);
+  - a connection error other than "no listener", once per distinct error, at
+    ERROR, and a return to "no listener" after one, at INFO;
+  - a send dropped on a full buffer, once per run of failures, at WARNING.
 - The modem never takes `SIGPIPE`: it sends with `MSG_NOSIGNAL`, and ignores
   the signal as a process.
 
@@ -94,7 +105,8 @@ startup when:
   of `sun_path` minus its terminating NUL);
 - both `MODEM_CALL_AUDIO_STATE_SOCKET` and `-call_audio_state_fd` are given.
 
-A missing or refused listener is not an error (see above).
+A missing or refused listener is not an error, and other connection errors
+are logged but not fatal (see above).
 
 ## Sandbox access
 

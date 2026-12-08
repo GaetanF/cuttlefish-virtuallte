@@ -26,18 +26,23 @@
 #include <poll.h>
 #include <stdlib.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
 #include <array>
 #include <chrono>
 #include <cstring>
+#include <fstream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "absl/log/log_sink.h"
+#include "absl/log/log_sink_registry.h"
 #include "cuttlefish/host/commands/modem_simulator/call_audio_notifier.h"
 #include "cuttlefish/host/commands/modem_simulator/mbim_backend.h"
 #include "cuttlefish/host/libs/modem_call_audio/call_audio_state.h"
@@ -57,6 +62,54 @@ std::vector<MbimBackend::VoiceCall> ActiveCall() {
   call.state = MbimBackend::CallStateActive;
   return {call};
 }
+
+// The production timings the contract documents (docs/call-audio-state.md).
+static_assert(CallAudioNotifier::kBackoffStart == 100ms);
+static_assert(CallAudioNotifier::kBackoffCap == 1s);
+static_assert(modem_call_audio::kHeartbeat == 1s);
+
+// Collects the lines logged at |min| or above while it exists, from any
+// thread.
+class LogCapture : public absl::LogSink {
+ public:
+  explicit LogCapture(absl::LogSeverity min) : min_(min) {
+    absl::AddLogSink(this);
+  }
+  ~LogCapture() override { absl::RemoveLogSink(this); }
+  void Send(const absl::LogEntry& entry) override {
+    if (entry.log_severity() < min_) {
+      return;
+    }
+    std::lock_guard lock(mutex_);
+    lines_.emplace_back(entry.text_message());
+  }
+  // How many lines contain |text|.
+  int Count(const std::string& text) {
+    std::lock_guard lock(mutex_);
+    int count = 0;
+    for (const auto& line : lines_) {
+      count += line.find(text) != std::string::npos ? 1 : 0;
+    }
+    return count;
+  }
+  // Waits until a line contains |text|.
+  bool WaitFor(const std::string& text,
+               std::chrono::milliseconds timeout = kDeadline) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (Count(text) == 0) {
+      if (std::chrono::steady_clock::now() > deadline) {
+        return false;
+      }
+      std::this_thread::sleep_for(10ms);
+    }
+    return true;
+  }
+
+ private:
+  const absl::LogSeverity min_;
+  std::mutex mutex_;
+  std::vector<std::string> lines_;
+};
 
 // A file descriptor closed on destruction.
 class Fd {
@@ -108,8 +161,8 @@ class CallAudioSocketTest : public ::testing::Test {
   void Listen() { Bind(/*listen=*/true); }
 
   // Binds the path; without |listen|, leaves a socket file nobody listens on.
-  void Bind(bool listen) {
-    listener_ = Fd(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
+  void Bind(bool listen, int type = SOCK_SEQPACKET) {
+    listener_ = Fd(socket(AF_UNIX, type | SOCK_CLOEXEC, 0));
     ASSERT_GE(listener_.get(), 0) << std::strerror(errno);
     sockaddr_un address{};
     address.sun_family = AF_UNIX;
@@ -158,8 +211,12 @@ class CallAudioSocketTest : public ::testing::Test {
 
   std::unique_ptr<CallAudioNotifier> Notifier(
       std::chrono::milliseconds heartbeat) {
+    return Notifier(path_, heartbeat);
+  }
+  std::unique_ptr<CallAudioNotifier> Notifier(
+      const std::string& path, std::chrono::milliseconds heartbeat) {
     return std::make_unique<CallAudioNotifier>(
-        CallAudioNotifier::SocketPath{path_}, heartbeat,
+        CallAudioNotifier::SocketPath{path}, heartbeat,
         /*backoff_start=*/10ms, /*backoff_cap=*/100ms);
   }
 
@@ -179,6 +236,7 @@ TEST_F(CallAudioSocketTest, ListenBeforeConnect) {
 }
 
 TEST_F(CallAudioSocketTest, ConnectBeforeListen) {
+  LogCapture errors(absl::LogSeverity::kError);
   auto notifier = Notifier(kNoHeartbeat);
   notifier->OnCalls(ActiveCall());
   // Several failed attempts on a missing path, then a stale socket file with
@@ -190,6 +248,42 @@ TEST_F(CallAudioSocketTest, ConnectBeforeListen) {
   Listen();
   ASSERT_TRUE(Accept());
   EXPECT_EQ(Next(), true);
+  // A frontend that is not there yet is not an error.
+  EXPECT_EQ(errors.Count(path_), 0);
+}
+
+TEST_F(CallAudioSocketTest, OtherConnectErrorsAreReportedOncePerError) {
+  LogCapture errors(absl::LogSeverity::kError);
+  // A parent of the path is a regular file: ENOTDIR.
+  const std::string parent = dir_ + "/run";
+  const std::string path = parent + "/state";
+  std::ofstream(parent).put('x');
+  auto notifier = Notifier(path, kNoHeartbeat);
+  notifier->OnCalls(ActiveCall());
+  const std::string not_a_directory = std::strerror(ENOTDIR);
+  ASSERT_TRUE(errors.WaitFor(not_a_directory));
+  std::this_thread::sleep_for(300ms);  // several more attempts
+  EXPECT_EQ(errors.Count(path), 1);
+  EXPECT_EQ(errors.Count(not_a_directory), 1);
+
+  // Then a listener of another socket type: EPROTOTYPE, a new error.
+  ASSERT_EQ(unlink(parent.c_str()), 0);
+  ASSERT_EQ(mkdir(parent.c_str(), 0700), 0);
+  path_ = path;
+  Bind(/*listen=*/true, SOCK_STREAM);
+  const std::string wrong_type = std::strerror(EPROTOTYPE);
+  ASSERT_TRUE(errors.WaitFor(wrong_type));
+  std::this_thread::sleep_for(300ms);
+  EXPECT_EQ(errors.Count(path), 2);
+  EXPECT_EQ(errors.Count(wrong_type), 1);
+
+  // The modem kept trying: a right listener gets the state.
+  StopListening();
+  Listen();
+  ASSERT_TRUE(Accept());
+  EXPECT_EQ(Next(), true);
+  StopListening();
+  rmdir(parent.c_str());
 }
 
 TEST_F(CallAudioSocketTest, ListenerRestartResends) {
@@ -267,15 +361,30 @@ TEST_F(CallAudioSocketTest, ModemRestartSendsItsStateAtOnce) {
 }
 
 TEST_F(CallAudioSocketTest, NeverBlocksOnAFrontendThatDoesNotRead) {
+  LogCapture warnings(absl::LogSeverity::kWarning);
   Listen();
-  // Connected but never accepted, then never read: sends are dropped.
+  // Connected but not accepted, and not read: the socket fills up.
   auto notifier = Notifier(/*heartbeat=*/1ms);
   for (int i = 0; i < 2000; ++i) {
     notifier->OnCalls(i % 2 ? ActiveCall()
                             : std::vector<MbimBackend::VoiceCall>{});
   }
+  ASSERT_TRUE(warnings.WaitFor("Failed to send the call audio state"));
+
+  // A full socket drops messages but keeps the connection: the frontend
+  // finds the same connection, and the latest state keeps coming on it.
   ASSERT_TRUE(Accept());
-  notifier.reset();  // destruction does not hang either
+  std::array<uint8_t, 16> buffer{};
+  while (recv(connection_.get(), buffer.data(), buffer.size(),
+              MSG_DONTWAIT) > 0) {
+  }
+  EXPECT_EQ(Next(), true);
+  EXPECT_FALSE(Readable(listener_.get(), 200ms));  // no new connection
+  EXPECT_EQ(warnings.Count("Disconnected"), 0);
+
+  const auto start = std::chrono::steady_clock::now();
+  notifier.reset();
+  EXPECT_LT(std::chrono::steady_clock::now() - start, 5s);
 }
 
 TEST_F(CallAudioSocketTest, DestroyedWithoutAFrontend) {

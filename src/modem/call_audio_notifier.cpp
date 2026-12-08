@@ -169,22 +169,50 @@ void CallAudioNotifier::Connect() {
   // looper: the connection then fails with EAGAIN and is tried again.
   SharedFD fd = SharedFD::Socket(
       AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-  if (fd->IsOpen()) {
-    sockaddr_un address{};
-    address.sun_family = AF_UNIX;
-    // The path fits: CallAudioStateSocketError() checked it at startup.
-    socket_path_.copy(address.sun_path, sizeof(address.sun_path) - 1);
-    if (fd->Connect(reinterpret_cast<const sockaddr*>(&address),
-                    sizeof(address)) == 0) {
-      fd_ = std::move(fd);
-      delivered_ = false;
-      send_failure_logged_ = false;
-      LOG(INFO) << "Connected to the call audio state socket " << socket_path_;
-      Send();  // the current state, at once
-      return;
-    }
+  if (!fd->IsOpen()) {
+    ConnectFailed("socket()", fd->GetErrno());
+    return;
   }
-  // No listener yet, or a listener that went away: no log for each attempt.
+  sockaddr_un address{};
+  address.sun_family = AF_UNIX;
+  // The path fits: CallAudioStateSocketError() checked it at startup.
+  socket_path_.copy(address.sun_path, sizeof(address.sun_path) - 1);
+  if (fd->Connect(reinterpret_cast<const sockaddr*>(&address),
+                  sizeof(address)) != 0) {
+    ConnectFailed("connect()", fd->GetErrno());
+    return;
+  }
+  fd_ = std::move(fd);
+  delivered_ = false;
+  send_failure_logged_ = false;
+  connect_error_ = 0;
+  LOG(INFO) << "Connected to the call audio state socket " << socket_path_;
+  Send();  // the current state, at once
+}
+
+bool CallAudioNotifier::ListenerAbsent(int error) {
+  // No socket file yet, a file nobody listens on, or a full backlog.
+  return error == ENOENT || error == ECONNREFUSED || error == EAGAIN ||
+         error == EWOULDBLOCK;
+}
+
+void CallAudioNotifier::ConnectFailed(const char* call, int error) {
+  // A frontend that does not listen yet is normal and is not logged on each
+  // attempt. Any other error (permissions, sandbox, a socket of another type,
+  // no descriptors left) is logged when it first appears and whenever it
+  // changes; the frontend may still fix it, so it is retried all the same.
+  if (error != connect_error_) {
+    if (!ListenerAbsent(error)) {
+      LOG(ERROR) << "Cannot connect to the call audio state socket "
+                 << socket_path_ << ": " << call << " failed: "
+                 << std::strerror(error) << "; retrying";
+    } else if (!ListenerAbsent(connect_error_) && connect_error_ != 0) {
+      LOG(INFO) << "The call audio state socket " << socket_path_
+                << " has no listener now (" << std::strerror(error)
+                << "); retrying";
+    }
+    connect_error_ = error;
+  }
   looper_.Post([this] { Connect(); }, backoff_);
   backoff_ = std::min(backoff_ * 2, backoff_cap_);
 }

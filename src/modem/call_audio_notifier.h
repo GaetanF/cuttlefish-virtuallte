@@ -40,6 +40,8 @@ class CallAudioNotifier {
                                      modem_call_audio::kHeartbeat);
 
   static constexpr std::chrono::milliseconds kBackoffStart{100};
+  static constexpr std::chrono::milliseconds kBackoffCap =
+      modem_call_audio::kHeartbeat;
 
   // Connects to the frontend's listening SOCK_SEQPACKET socket at
   // |socket_path| (docs/call-audio-state.md). While there is no connection,
@@ -54,7 +56,7 @@ class CallAudioNotifier {
       SocketPath socket_path,
       std::chrono::milliseconds heartbeat = modem_call_audio::kHeartbeat,
       std::chrono::milliseconds backoff_start = kBackoffStart,
-      std::chrono::milliseconds backoff_cap = modem_call_audio::kHeartbeat);
+      std::chrono::milliseconds backoff_cap = kBackoffCap);
   ~CallAudioNotifier();
 
   CallAudioNotifier(const CallAudioNotifier&) = delete;
@@ -76,7 +78,10 @@ class CallAudioNotifier {
   void Heartbeat();
   // Socket path mode only, on the looper.
   void Connect();
+  void ConnectFailed(const char* call, int error);
   void Disconnect(const std::string& reason);
+  // Whether a connect() error means only that nobody listens yet.
+  static bool ListenerAbsent(int error);
 
   // In socket path mode, the current connection: closed while there is none.
   SharedFD fd_;
@@ -87,6 +92,9 @@ class CallAudioNotifier {
   std::chrono::milliseconds backoff_{};  // looper only
   // Whether the current connection delivered a message. Looper only.
   bool delivered_ = false;
+  // The errno of the last failed connection attempt, 0 after a connection.
+  // Looper only.
+  int connect_error_ = 0;
   std::mutex mutex_;
   bool audio_required_ = false;       // guarded by mutex_
   bool send_failure_logged_ = false;  // looper only
