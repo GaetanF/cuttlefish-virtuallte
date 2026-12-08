@@ -207,10 +207,24 @@ only add entries.
 
 ### Runtime dependencies
 
-`ldd` of the patched `webRTC`, against the official `cuttlefish-base`
-1.57.15 binary, is in the T6 report; the difference is **`libasound2`**
-(`libasound.so.2`), from the ALSA bridge. The add-on package (T10) must
-depend on it.
+`NEEDED` entries (`readelf -d`) of `webRTC` on arm64, with the official
+binary extracted from `cuttlefish-base_1.57.15_arm64.deb` (`dpkg-deb -x`)
+and this recipe's build of unpatched v1.57.15 as a control:
+
+| Binary | NEEDED |
+|---|---|
+| official `cuttlefish-base` 1.57.15 | `libm.so.6`, `libopus.so.0`, `libc.so.6`, `ld-linux-aarch64.so.1` |
+| this recipe, unpatched | the same |
+| this recipe, patched | the same plus **`libasound.so.2`** (symbol version `ALSA_0.9`) |
+
+The recipe adds no dependency of its own; the patch adds libasound, from the
+ALSA bridge. Neither has an RPATH, and both need glibc 2.34 at most. The
+add-on package must depend on the package that provides `libasound.so.2`:
+`libasound2` on bookworm, `libasound2t64` on trixie (the 64-bit `time_t`
+rename); `dpkg-shlibdeps` finds the right one when the package is built on
+each release. The official package strips `webRTC` (`dh_strip`); this
+recipe's binary keeps its symbol table (37 MB against 25 MB), so the
+packaging should strip it, or ship the symbols apart, in the same way.
 
 ## Porting to a new upstream line
 
