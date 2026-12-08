@@ -35,11 +35,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <chrono>
+#include <cstddef>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "sandbox/modem_sandbox.h"
@@ -311,6 +314,56 @@ TEST_P(SandboxApplyTest, ForbiddenSyscallsKillTheProcess) {
   ExpectKilledBySeccomp(RunProbe(
       Args({"read-only-truncate", (root_ / "config.json").string()})));
   EXPECT_EQ(fs::file_size(root_ / "config.json"), 2u);
+}
+
+// The remote-call paths between two modems, over abstract sockets. The real
+// modems never reach each other (sandbox_modem_test,
+// CallAndSmsBetweenSandboxedModems), so the probe runs both sides here.
+TEST_P(SandboxApplyTest, RemoteCallClientPath) {
+  const std::string name =
+      "cfvl-sbx-remote-client-" + std::to_string(getpid());
+  int listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  std::memcpy(addr.sun_path + 1, name.data(), name.size());
+  const socklen_t length =
+      static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + name.size());
+  ASSERT_EQ(bind(listener, reinterpret_cast<sockaddr*>(&addr), length), 0);
+  ASSERT_EQ(listen(listener, 4), 0);
+  ExpectOk(RunProbe(Args({"remote-client", name})));
+  int conn = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
+  ASSERT_GE(conn, 0);
+  char buffer[64] = {};
+  EXPECT_GT(recv(conn, buffer, sizeof(buffer) - 1, MSG_DONTWAIT), 0);
+  EXPECT_EQ(std::string(buffer).substr(0, 18), "REM0AT+REMOTECALL=");
+  close(conn);
+  close(listener);
+}
+
+TEST_P(SandboxApplyTest, RemoteCallPeerPath) {
+  const std::string name = "cfvl-sbx-remote-peer-" + std::to_string(getpid());
+  std::thread client([&name] {
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path + 1, name.data(), name.size());
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) !=
+               0 &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    EXPECT_EQ(write(fd, "REM0", 4), 4);
+    char answer[8] = {};
+    EXPECT_EQ(read(fd, answer, sizeof(answer)), 3);
+    EXPECT_STREQ(answer, "OK\r");
+    close(fd);
+  });
+  auto outcome = RunProbe(Args({"remote-peer", name}));
+  client.join();
+  EXPECT_EQ(outcome.exit_status, 0) << ExitDescription(outcome);
+  EXPECT_EQ(outcome.output, "listening\nok\n") << ExitDescription(outcome);
 }
 
 TEST_P(SandboxApplyTest, GlibLogsWarningsAndCriticals) {

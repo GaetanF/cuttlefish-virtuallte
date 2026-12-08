@@ -33,6 +33,7 @@
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -40,6 +41,7 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -81,6 +83,77 @@ int ConnectUnix(const std::string& path) {
   }
   const char message[8] = {1, 0, 0, 0, 0, 0, 0, 0};
   return static_cast<int>(send(fd, message, sizeof(message), MSG_NOSIGNAL));
+}
+
+// The remote-call client, as ModemService::ConnectToRemoteCvd reaches
+// another modem (Fd::SocketLocalClient and Fd::ConnectWithTimeout): an
+// abstract name of strlen(name) bytes, a non-blocking connect, then select
+// and SO_ERROR, which the modem takes when the connect does not complete at
+// once and which are run here whatever the connect returned.
+int RemoteClient(const std::string& name) {
+  int fd = socket(PF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) {
+    return -1;
+  }
+  sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  std::memcpy(addr.sun_path + 1, name.data(), name.size());
+  const socklen_t length =
+      static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + name.size());
+  const int flags = fcntl(fd, F_GETFL, 0);
+  if (flags == -1 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1) {
+    return -1;
+  }
+  if (connect(fd, reinterpret_cast<sockaddr*>(&addr), length) != 0 &&
+      errno != EAGAIN && errno != EINPROGRESS) {
+    return -1;
+  }
+  fd_set writable;
+  FD_ZERO(&writable);
+  FD_SET(fd, &writable);
+  timeval timeout = {5, 0};
+  if (select(fd + 1, nullptr, &writable, nullptr, &timeout) != 1) {
+    return -1;
+  }
+  int error = 0;
+  socklen_t error_length = sizeof(error);
+  if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &error_length) != 0 ||
+      error != 0 || fcntl(fd, F_SETFL, flags) == -1) {
+    errno = error ? error : errno;
+    return -1;
+  }
+  const std::string command = "REM0AT+REMOTECALL=4,0,0,\"6526\",129\r";
+  return static_cast<int>(write(fd, command.data(), command.size()));
+}
+
+// The other modem's side: its monitor socket (Fd::SocketLocalServer binds
+// the abstract name padded to the whole sun_path), then a remote client
+// accepted, read and answered, as ChannelMonitor does.
+int RemotePeer(const std::string& name) {
+  int server = socket(PF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (server < 0) {
+    return -1;
+  }
+  int on = 1;
+  sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  std::memcpy(addr.sun_path + 1, name.data(), name.size());
+  if (setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) != 0 ||
+      bind(server, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
+      listen(server, 4) != 0) {
+    return -1;
+  }
+  std::printf("listening\n");
+  std::fflush(stdout);
+  int client = accept(server, nullptr, nullptr);
+  if (client < 0) {
+    return -1;
+  }
+  char buffer[64];
+  if (read(client, buffer, sizeof(buffer)) <= 0) {
+    return -1;
+  }
+  return static_cast<int>(write(client, "OK\r", 3));
 }
 
 // A GObject-style precondition, failing: logs a critical and returns.
@@ -207,6 +280,12 @@ int main(int argc, char** argv) {
     g_message("sandbox probe message");
     g_warning("sandbox probe warning");
     return Report(CheckedHalf(3) == -1 ? 0 : -1);
+  }
+  if (action == "remote-client") {
+    return Report(RemoteClient(target));
+  }
+  if (action == "remote-peer") {
+    return Report(RemotePeer(target));
   }
   if (action == "getcwd") {
     // As realpath(".") of a relative root_dir.
