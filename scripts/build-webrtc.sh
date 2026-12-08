@@ -149,7 +149,8 @@ end=$(date +%s)
   echo "upstream: $upstream"
   echo "upstream tag: $UPSTREAM_TAG"
   echo "upstream commit: $UPSTREAM_COMMIT"
-  echo "cuttlefish-virtuallte commit: $(git -C "$repo" rev-parse HEAD)$(git -C "$repo" diff --quiet HEAD -- patches build scripts src || echo ' (modified)')"
+  dirty=$(git -C "$repo" status --porcelain -- patches build scripts src)
+  echo "cuttlefish-virtuallte commit: $(git -C "$repo" rev-parse HEAD)${dirty:+ (with uncommitted changes)}"
   echo "patches:"
   (cd "$repo" && sha256sum patches/webrtc/*.patch | sed 's/^/  /')
   echo "call_audio_state.h: $(sha256sum "$repo/src/cuttlefish/host/libs/modem_call_audio/call_audio_state.h" | cut -d' ' -f1)"
