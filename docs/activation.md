@@ -133,12 +133,19 @@ In this order; the first failure is reported and nothing is executed.
 4. The instance configuration (`$CUTTLEFISH_CONFIG_FILE`, else
    `$HOME/.cuttlefish_config.json`, as upstream) parses, has every key the
    manifest lists for this program and for the dispatcher with its type,
-   and `instances.<N>.enable_audio` is true. The webRTC patch refuses
-   `MODEM_*` without audio (`docs/webrtc-patch.md`); the modem dispatcher
-   checks it too, so the instance fails on its first process.
-5. Modem: `-server_fds` names exactly one descriptor (the modem refuses an
-   MBIM device for more than one simulated modem); `mbim_device` resolves to
-   a character device outside `/proc` and `/sys`.
+   and:
+   - `instances.<N>.enable_audio` is true. The webRTC patch refuses
+     `MODEM_*` without audio (`docs/webrtc-patch.md`); the modem dispatcher
+     checks it too, so the instance fails on its first process;
+   - `instances.<N>.enable_modem_simulator` is true. Without it run_cvd
+     starts no modem at all (v1.57.15 `launch/modem.cpp`), so only webRTC
+     would take VirtualLTE's side; the webRTC dispatcher refuses it;
+   - `instances.<N>.modem_simulator_instance_number` is 1: one external
+     MBIM modem backs exactly one simulated modem.
+5. Modem: `-server_fds` names exactly one descriptor (an empty
+   `-server_fds=`, run_cvd's argument for `--modem_simulator_count=0`, names
+   none); `mbim_device` resolves to a character device outside `/proc` and
+   `/sys`.
    webRTC: `audio_device`'s card exists (`/proc/asound`); an
    `audio_socket` is not looked up (VirtualLTE may create it later; webRTC
    retries).
@@ -257,7 +264,9 @@ cuttlefish-virtuallte <program> dispatcher: WARNING: the official host tools und
 | argument not a known flag (`-call_audio_state_fd`, `-modem_call_audio_state_fd` included) | the argument, its position, the known flags, the cuttlefish-base range the package was built against |
 | config file unreadable or invalid JSON; key missing or of the wrong type | the file, the key, the reader |
 | `enable_audio` false | the key, `--enable_audio=true` |
-| modem: more than one `-server_fds` descriptor | the count, `--modem_simulator_count=1` |
+| `enable_modem_simulator` false | the key, `--enable_modem_simulator=true` |
+| `modem_simulator_instance_number` not 1 | the key, the count, `--modem_simulator_count=1` |
+| modem: `-server_fds` with no descriptor or more than one | the count, `--modem_simulator_count=1` |
 | modem: `mbim_device` does not resolve, or not to a character device | the path and its target |
 | webRTC: `audio_device`'s card not in `/proc/asound` | the device, the card |
 | unqualified host without `allow_unqualified_host=true` | the four SHA-256, the farm fingerprint, the key to set |

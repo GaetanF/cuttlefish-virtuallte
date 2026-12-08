@@ -59,7 +59,11 @@ The keys our code reads, with the type it needs:
   `ril_ipaddr`, `ril_prefixlen`, `ril_gateway`, `ril_dns`
   ([instance-config-keys.md](instance-config-keys.md));
 - `webRTC` (the patch's addition): `instances.<id>.enable_audio`;
-- `dispatcher`: `instances.<id>.enable_audio`.
+- `dispatcher`: `instances.<id>.enable_audio`,
+  `instances.<id>.enable_modem_simulator` (boolean) and
+  `instances.<id>.modem_simulator_instance_number` (integer), which the
+  dispatchers require to be true, true and 1 (docs/activation.md). assemble_cvd
+  v1.57.15 sets both for every instance (`flags.cc:1030-1035`).
 
 ## Checks at dispatch
 

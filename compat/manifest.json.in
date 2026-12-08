@@ -35,7 +35,9 @@
       {"key": "instances.<id>.enable_audio", "type": "boolean"}
     ],
     "dispatcher": [
-      {"key": "instances.<id>.enable_audio", "type": "boolean"}
+      {"key": "instances.<id>.enable_audio", "type": "boolean"},
+      {"key": "instances.<id>.enable_modem_simulator", "type": "boolean"},
+      {"key": "instances.<id>.modem_simulator_instance_number", "type": "integer"}
     ]
   }
 }

@@ -213,6 +213,35 @@ tl::expected<ExecPlan, std::string> PlanDispatch(Role role, const Host& host,
         "): VirtualLTE call audio needs it. Fix: create the instance with "
         "--enable_audio=true, or remove " + a.path);
   }
+  // Both programs check what run_cvd does with the modem: with the modem
+  // simulator disabled it starts no modem at all, so only webRTC would run
+  // VirtualLTE's side and the instance would have no MBIM modem.
+  const json::Value* modem_enabled =
+      FindKey(*config, "instances.<id>.enable_modem_simulator", *instance);
+  if (modem_enabled == nullptr || !modem_enabled->is_bool() ||
+      !modem_enabled->as_bool()) {
+    return tl::unexpected(
+        a.path + " activates instance " + n + ", but the instance's modem "
+        "simulator is disabled (instances." + n + ".enable_modem_simulator "
+        "in " + config_path + "), so run_cvd starts no modem for the MBIM "
+        "device. Fix: create the instance with --enable_modem_simulator=true "
+        "(and without --enable_minimal_mode or a netsim modem), or remove " +
+        a.path);
+  }
+  const json::Value* modem_count = FindKey(
+      *config, "instances.<id>.modem_simulator_instance_number", *instance);
+  if (modem_count == nullptr || !modem_count->is_integer() ||
+      modem_count->as_integer() != 1) {
+    return tl::unexpected(
+        a.path + " activates instance " + n + ", but the instance has " +
+        (modem_count != nullptr && modem_count->is_integer()
+             ? std::to_string(modem_count->as_integer())
+             : std::string("an unknown number of")) +
+        " simulated modems (instances." + n +
+        ".modem_simulator_instance_number in " + config_path +
+        "); an external MBIM modem backs exactly one. Fix: create the "
+        "instance with --modem_simulator_count=1");
+  }
 
   // What this program uses.
   std::string lock_instance = "instance-" + n + ".modem";
@@ -221,8 +250,9 @@ tl::expected<ExecPlan, std::string> PlanDispatch(Role role, const Host& host,
   std::string what_resource;
   if (role == Role::kModem) {
     if (const char* fds = FlagValue(argc, argv, "server_fds")) {
+      // "-server_fds=" with nothing after it: no descriptor.
       const size_t count =
-          1 + std::count(fds, fds + std::strlen(fds), ',');
+          *fds == '\0' ? 0 : 1 + std::count(fds, fds + std::strlen(fds), ',');
       if (count != 1) {
         return tl::unexpected(
             a.path + " activates instance " + n + ", but run_cvd asks for " +

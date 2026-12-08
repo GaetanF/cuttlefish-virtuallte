@@ -98,6 +98,8 @@ TEST(ConfigCrossCheck, JsoncppOutputPassesTheManifestKeys) {
   instance["ril_gateway"] = "192.168.97.9";
   instance["ril_dns"] = "8.8.8.8";
   instance["enable_audio"] = true;
+  instance["enable_modem_simulator"] = true;
+  instance["modem_simulator_instance_number"] = 1;
   instance["display_configs"] = Json::Value(Json::arrayValue);
   instance["unicode"] = "caf\xc3\xa9 \"q\"";
   for (bool styled : {true, false}) {

@@ -96,7 +96,10 @@ inline std::string ConfigJson(int n, bool enable_audio = true,
                          ", \"ril_ipaddr\": \"192.168.97.2\", "
                          "\"ril_prefixlen\": 30, "
                          "\"ril_gateway\": \"192.168.97.1\", "
-                         "\"ril_dns\": \"8.8.8.8\", \"enable_audio\": " +
+                         "\"ril_dns\": \"8.8.8.8\", "
+                         "\"enable_modem_simulator\": true, "
+                         "\"modem_simulator_instance_number\": 1, "
+                         "\"enable_audio\": " +
                          std::string(enable_audio ? "true" : "false");
   if (!drop_key.empty()) {
     const std::string needle = "\"" + drop_key + "\": ";

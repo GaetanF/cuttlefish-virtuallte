@@ -699,6 +699,57 @@ TEST_F(DispatchExecTest, AudioDisabled) {
   }
 }
 
+// ConfigJson(1) with `from` replaced by `to`.
+std::string ConfigWith(const std::string& from, const std::string& to) {
+  std::string config = ConfigJson(1);
+  const size_t at = config.find(from);
+  if (at == std::string::npos) {
+    throw std::runtime_error("no " + from + " in the test configuration");
+  }
+  return config.replace(at, from.size(), to);
+}
+
+TEST_F(DispatchExecTest, ModemSimulatorDisabled) {
+  Activate(1, SocketActivation());
+  WriteFile(Config(1), ConfigWith("\"enable_modem_simulator\": true",
+                                  "\"enable_modem_simulator\": false"));
+  // run_cvd starts no modem then: webRTC must refuse alone.
+  for (bool modem : {true, false}) {
+    ExpectError(Run(modem ? ModemArgv() : WebRtcArgv(), Env(1, "t")),
+                {"instances.1.enable_modem_simulator", "starts no modem",
+                 "--enable_modem_simulator=true"},
+                "t");
+  }
+}
+
+TEST_F(DispatchExecTest, ModemSimulatorCountNotOne) {
+  Activate(1, SocketActivation());
+  for (const char* count : {"0", "2"}) {
+    WriteFile(Config(1),
+              ConfigWith("\"modem_simulator_instance_number\": 1",
+                         std::string("\"modem_simulator_instance_number\": ") +
+                             count));
+    for (bool modem : {true, false}) {
+      ExpectError(Run(modem ? ModemArgv() : WebRtcArgv(), Env(1, "t")),
+                  {std::string("has ") + count + " simulated modems",
+                   "modem_simulator_instance_number",
+                   "--modem_simulator_count=1"},
+                  "t");
+    }
+  }
+}
+
+TEST_F(DispatchExecTest, NoServerDescriptor) {
+  Activate(1, SocketActivation());
+  // What run_cvd passes with --modem_simulator_count=0: an empty list.
+  ExpectError(Run({Farm() + "/bin/modem_simulator", "-sim_type=1",
+                   "-server_fds="},
+                  Env(1, "t")),
+              {"asks for 0 simulated modems", "(-server_fds=)",
+               "--modem_simulator_count=1"},
+              "t");
+}
+
 TEST_F(DispatchExecTest, MissingConfigKey) {
   Activate(1, SocketActivation());
   WriteFile(Config(1), ConfigJson(1, true, "ril_dns"));
@@ -707,6 +758,14 @@ TEST_F(DispatchExecTest, MissingConfigKey) {
   WriteFile(Config(1), ConfigJson(1, true, "enable_audio"));
   ExpectError(Run(WebRtcArgv(), Env(1, "t")),
               {"instances.1.enable_audio", "is missing"}, "t");
+  for (const char* key :
+       {"enable_modem_simulator", "modem_simulator_instance_number"}) {
+    WriteFile(Config(1), ConfigJson(1, true, key));
+    for (bool modem : {true, false}) {
+      ExpectError(Run(modem ? ModemArgv() : WebRtcArgv(), Env(1, "t")),
+                  {std::string("instances.1.") + key, "is missing"}, "t");
+    }
+  }
 }
 
 TEST_F(DispatchExecTest, UnreadableConfig) {
