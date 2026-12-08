@@ -71,7 +71,9 @@ cmake --build out/build --target modem-mbim
 - Like the upstream Debian packages (`base/debian/rules`): `-O2 -DNDEBUG` (Bazel
   `-c opt`), the `dpkg-buildflags` defaults (`-D_FORTIFY_SOURCE=2`,
   `-fstack-protector-strong`, `-Wformat -Werror=format-security`, relro, debug
-  information…) and `-Wl,--build-id=sha1`.
+  information…), `-gdwarf-4` and `-Wl,--build-id=sha1`.
+- `-ffile-prefix-map` maps the source and build directories to `.` and
+  `build`, so the binary does not depend on where the tree is checked out.
 
 ## Dependencies
 

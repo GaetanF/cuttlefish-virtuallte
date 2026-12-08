@@ -17,6 +17,15 @@ endif()
 set(CMAKE_C_FLAGS_RELEASE "-O2 -DNDEBUG")
 set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG")
 
+# Debug information as in the upstream Debian packages (base/debian/rules):
+# DWARF 4, which debhelper's debug-symbol handling expects. Source and build
+# directories are mapped to relative names, so the binary does not depend on
+# where the tree is checked out. This also covers Abseil, extracted in the
+# build directory.
+add_compile_options(-gdwarf-4
+  -ffile-prefix-map=${CMAKE_SOURCE_DIR}=.
+  -ffile-prefix-map=${CMAKE_BINARY_DIR}=build)
+
 # --- Abseil: pinned release, built from the tarball in the repository and
 # linked statically. The hash is also recorded in UPSTREAM.md.
 include(FetchContent)
