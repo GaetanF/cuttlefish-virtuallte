@@ -22,12 +22,15 @@
 #include <optional>
 
 // Call state for the call audio of an external modem, from modem_simulator
-// to the WebRTC frontend. run_cvd creates a SOCK_SEQPACKET socket pair and
-// gives one end to each process.
+// to the WebRTC frontend. The frontend listens on a SOCK_SEQPACKET socket at
+// the path MODEM_CALL_AUDIO_STATE_SOCKET gives, and modem_simulator connects
+// to it (docs/call-audio-state.md in cuttlefish-virtuallte).
 //
-// modem_simulator sends one message on every change and every kHeartbeat.
-// The frontend treats call audio as down when it hears nothing for kTimeout,
-// so a modem_simulator that is gone never keeps the microphone.
+// modem_simulator sends its state at once on every connection, then one
+// message on every change and every kHeartbeat. The frontend treats call
+// audio as down until the first message of a connection, and when it hears
+// nothing for kTimeout, so a modem_simulator that is gone never keeps the
+// microphone.
 //
 // Message: two little-endian UINT32, Version (1) then Flags.
 namespace cuttlefish::modem_call_audio {
