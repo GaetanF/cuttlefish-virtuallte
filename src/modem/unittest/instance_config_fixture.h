@@ -34,9 +34,9 @@ namespace testing {
 inline constexpr char kTestRilDns[] = "8.8.8.8";
 
 // Writes the instance configuration of a test modem and points the modem at
-// it, as the tests' former CuttlefishConfig setup did: the config holds
-// root_dir = <tmp_dir>/cuttlefish and, for the current instance, ril_dns. No
-// other key is set, so every other value reads as missing (empty string or
+// it. The file holds what a default CuttlefishConfig saves once root_dir and
+// the current instance's ril_dns are set: root_dir = <tmp_dir>/cuttlefish and
+// that ril_dns. No other key is set, so every other value reads as missing (empty string or
 // 0). The file is <tmp_dir>/.cuttlefish_config.json, with a copy at
 // <instance_dir>/cuttlefish_config.json, and CUTTLEFISH_CONFIG_FILE names it.
 //

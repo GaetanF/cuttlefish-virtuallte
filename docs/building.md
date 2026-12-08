@@ -52,7 +52,7 @@ number of CPUs). Under emulation, `CFVL_TEST_JOBS=1` keeps the timing of the
 tests that wait for MBIM answers closer to a native run.
 
 Each `src/modem/unittest/*_test.cpp` is one test binary and one ctest test,
-as each was one `cf_cc_test` under Bazel, so the cases of a binary share one
+as upstream's Bazel build makes each one `cf_cc_test`, so the cases of a binary share one
 process and its per-suite setup. ctest runs them with a clean environment:
 `HOME` is an empty directory, and `ANDROID_HOST_OUT`, `CUTTLEFISH_CONFIG_FILE`,
 `CUTTLEFISH_INSTANCE` and `USER` are unset. The tests that need an instance

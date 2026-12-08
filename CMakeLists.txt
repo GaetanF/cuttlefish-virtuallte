@@ -197,8 +197,8 @@ target_link_libraries(modem-mbim PRIVATE cfvl_copts modem_core PkgConfig::GFLAGS
 cfvl_warnings_strict(modem-mbim)
 
 # --- Unit tests (src/modem/unittest), run with ctest. One test binary per
-# *_test.cpp, as the cf_cc_test rules of the former BUILD.bazel. Tests get the
-# compile options of upstream's cf_cc_test (the shared COPTS, no -Werror).
+# *_test.cpp, as upstream's cf_cc_test rules build them. Tests get the compile
+# options of upstream's cf_cc_test (the shared COPTS, no -Werror).
 option(BUILD_TESTING "Build the unit tests" ON)
 if(BUILD_TESTING)
   enable_testing()
