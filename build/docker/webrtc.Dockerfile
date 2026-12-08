@@ -15,8 +15,16 @@
 # Bazel's own toolchain (LLVM 19.1.7) and the C++ dependencies are fetched by
 # Bazel during the build, at the versions MODULE.bazel.lock pins.
 #
-# The apt packages are not pinned (upstream runs apt upgrade too): each build
-# records their versions in out/webrtc/<arch>/packages.txt.
+# The apt packages come from snapshot.debian.org at one fixed time,
+# DEBIAN_SNAPSHOT (the day v1.57.15 was tagged), for bookworm,
+# bookworm-updates and bookworm-security: the image's sources are replaced,
+# so the live mirrors are never read, and the same base image and snapshot
+# give the same package versions on every host and at any later date. A
+# snapshot's Release files are past their Valid-Until date, which apt is told
+# to accept; their signatures are still checked. Nothing is upgraded: the
+# packages of the base image stay as they are unless an install needs a newer
+# version from the snapshot. Each build records the versions in
+# out/webrtc/<arch>/packages.txt.
 FROM mirror.gcr.io/library/debian:bookworm-20250811@sha256:731dd1380d6a8d170a695dbeb17fe0eade0e1c29f654cf0a3a07f372191c3f4b
 
 ARG BAZELISK_VERSION=v1.29.0
@@ -26,13 +34,26 @@ ARG BAZEL_VERSION=8.5.1
 ARG BAZEL_SHA256_amd64=61d89402f0368e64b6c827be5de79d8e65382e8124c3cbb97325611a1851392e
 ARG BAZEL_SHA256_arm64=b7f2a85595e8a87d54843bc656c1e379fd9b8c1b5f783dc41717c1d7eb7cc49f
 
+ARG DEBIAN_SNAPSHOT=20261117T000000Z
+
 ENV DEBIAN_FRONTEND=noninteractive
 # Bazel binaries downloaded by bazelisk live in the image, not in the cache
 # volume.
 ENV BAZELISK_HOME=/opt/bazelisk
 
-RUN apt-get update \
- && apt-get upgrade -y \
+# http: the base image has no CA certificates; apt checks the signatures.
+RUN rm -f /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list \
+ && printf '%s\n' \
+      "deb http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT} bookworm main" \
+      "deb http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT} bookworm-updates main" \
+      "deb http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT} bookworm-security main" \
+      > /etc/apt/sources.list \
+ && printf '%s\n' \
+      'Acquire::Check-Valid-Until "false";' \
+      'Acquire::Retries "5";' \
+      > /etc/apt/apt.conf.d/99cfvl-snapshot \
+ && echo "${DEBIAN_SNAPSHOT}" > /opt/debian-snapshot.txt \
+ && apt-get update \
  && apt-get install -y --no-install-recommends \
       build-essential ca-certificates devscripts file sudo unzip wget zip \
       cmake config-package-dev debhelper dh-exec git libaom-dev libc6-dev \

@@ -24,9 +24,20 @@
 # Output, out/webrtc/<arch>/: webRTC, SHA256SUMS, build-info.txt, the test
 # reports (testlogs/), ldd.txt, packages.txt and the build and test logs.
 #
-# Network: this is the one build of the project that needs it. Bazel fetches
-# its toolchain and the C++ dependencies that MODULE.bazel and the lockfile
-# pin. Fetched files are kept in the Docker volume cfvl-webrtc-bazel-cache.
+# Network: this is the one build of the project that needs it, for three
+# things, each pinned:
+# - the upstream source, cloned with git from --upstream (by default GitHub)
+#   unless it names a local checkout: the commit check pins it;
+# - the build image, built at every run (a no-op when Docker's cache holds
+#   it): the base image by digest, apt packages from snapshot.debian.org at
+#   a fixed time, bazelisk and Bazel by SHA256;
+# - Bazel's toolchain and C++ dependencies, which MODULE.bazel and the
+#   lockfile pin. Fetched files are kept in the Docker volume
+#   cfvl-webrtc-bazel-cache.
+#
+# The cache volume is emptied (bazel clean --expunge) whenever the build
+# image differs from the one it was last used with: system headers and
+# libraries are not inputs Bazel tracks.
 #
 # Run it natively: a container of another architecture runs under emulation,
 # where this build does not complete. CFVL_WEBRTC_ALLOW_EMULATION=1 lifts the
@@ -126,6 +137,8 @@ if [[ -n "$old_image" && "$old_image" != "$image" ]]; then
     "image $old_image" >&2
 fi
 base_image=$(sed -n 's/^FROM //p' "$repo/build/docker/webrtc.Dockerfile" | head -n 1)
+debian_snapshot=$(docker run --rm --name "cfvl-webrtc-snapshot-$arch" \
+  --platform "linux/$arch" "$IMAGE" cat /opt/debian-snapshot.txt)
 
 docker volume create "$CACHE_VOLUME" > /dev/null
 
@@ -138,6 +151,7 @@ docker run --rm --name "cfvl-webrtc-build-$arch" --platform "linux/$arch" \
   -e CFVL_UPSTREAM_COMMIT="$UPSTREAM_COMMIT" \
   -e CFVL_WEBRTC_TESTS=1 \
   -e CFVL_LOCKFILE_MODE="$lockfile_mode" \
+  -e CFVL_BUILD_IMAGE="$image" \
   -e CFVL_HOST_UID="$(id -u)" -e CFVL_HOST_GID="$(id -g)" \
   -v "$CACHE_VOLUME:/root/.cache" \
   -v "$src:/src:ro" -v "$repo:/cfvl:ro" -v "$out:/out" \
@@ -157,6 +171,8 @@ end=$(date +%s)
   echo "bazel: $(cat "$out/bazel-version.txt" 2>/dev/null || echo unknown)"
   echo "build image: $IMAGE $image"
   echo "base image: $base_image"
+  echo "debian snapshot: $debian_snapshot"
+  echo "bazel cache: $(cat "$out/cache-status.txt" 2>/dev/null || echo unknown)"
   echo "lockfile: $lockfile_mode, $(head -n 1 "$out/lockfile-status.txt" 2>/dev/null || echo unknown)"
   if [[ -f "$out/MODULE.bazel.lock" ]]; then
     echo "MODULE.bazel.lock: $(sha256sum "$out/MODULE.bazel.lock" | cut -d' ' -f1)"

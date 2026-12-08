@@ -10,7 +10,8 @@
 # Environment: CFVL_UPSTREAM_COMMIT (the stamp), CFVL_WEBRTC_TESTS (1: run
 # the tests, the default), CFVL_LOCKFILE_MODE (pinned, the default: resolve
 # exactly to /cfvl/build/webrtc/MODULE.bazel.lock; update: let Bazel update
-# it), CFVL_HOST_UID and CFVL_HOST_GID (owner of /out).
+# it), CFVL_BUILD_IMAGE (the image ID: the cache is emptied when it
+# changes), CFVL_HOST_UID and CFVL_HOST_GID (owner of /out).
 set -euo pipefail
 
 : "${CFVL_UPSTREAM_COMMIT:?}"
@@ -45,6 +46,17 @@ esac
 # that bazelisk installed in the image instead (the same version, from
 # .bazelversion).
 export DISABLE_BAZEL_WRAPPER=1
+
+# Bazel does not track the image's system headers and libraries: a build in
+# another image must not reuse what the cache holds from this one.
+image_stamp=/root/.cache/cfvl-build-image
+if [[ -n "${CFVL_BUILD_IMAGE:-}" && "$(cat "$image_stamp" 2>/dev/null)" != "$CFVL_BUILD_IMAGE" ]]; then
+  (cd "$work/base/cvd" && bazel clean --expunge) > /out/clean.log 2>&1
+  echo "emptied: the build image changed" > /out/cache-status.txt
+  echo "$CFVL_BUILD_IMAGE" > "$image_stamp"
+else
+  echo "reused: same build image" > /out/cache-status.txt
+fi
 
 # The flags of upstream's cuttlefish-base build (base/debian/rules at
 # v1.57.15, run by debuild from base/):
