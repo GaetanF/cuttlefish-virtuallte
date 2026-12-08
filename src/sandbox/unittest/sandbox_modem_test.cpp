@@ -532,7 +532,8 @@ TEST_F(SandboxModemTest, SharedCallAudioStateDirectoryIsRefused) {
   const std::string output = modem.Output();
   ASSERT_TRUE(status && WIFEXITED(*status)) << Describe(status) << output;
   EXPECT_EQ(WEXITSTATUS(*status), 2) << output;
-  EXPECT_NE(output.find("dedicated to the instance"), std::string::npos)
+  EXPECT_NE(output.find("MODEM_CALL_AUDIO_STATE_SOCKET must be"),
+            std::string::npos)
       << output;
 }
 

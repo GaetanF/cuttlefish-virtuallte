@@ -63,6 +63,8 @@ class SandboxPolicyTest : public ::testing::Test {
     ASSERT_NE(mkdtemp(dir), nullptr);
     root_ = fs::canonical(dir);
     fs::create_directories(root_ / "instance" / "logs");
+    fs::create_directories(root_ / "run");
+    fs::permissions(root_ / "run", fs::perms(0755));
     std::ofstream(root_ / "config.json") << "{}";
     inputs_.config_file = root_ / "config.json";
     inputs_.instance_dir = root_ / "instance";
@@ -126,6 +128,34 @@ TEST_F(SandboxPolicyTest, CallAudioStateSocketMustBeInADirectoryOfItsOwn) {
     EXPECT_NE(error->find("MODEM_CALL_AUDIO_STATE_SOCKET"), std::string::npos)
         << *error;
   }
+}
+
+TEST_F(SandboxPolicyTest, CallAudioStateDirectoryMustBeOwnedAndPrivate) {
+  // World-writable, even with the sticky bit.
+  fs::create_directories(root_ / "open");
+  fs::permissions(root_ / "open", fs::perms(01777));
+  // A link to a directory that would pass.
+  fs::create_directory_symlink(root_ / "run", root_ / "link");
+  std::vector<std::string> refused = {
+      (root_ / "open" / "state.sock").string(),
+      (root_ / "link" / "state.sock").string(),
+      (root_ / "missing" / "state.sock").string(),
+      (root_ / "config.json" / "state.sock").string(),
+  };
+  if (geteuid() != 0) {
+    refused.push_back("/usr/state.sock");  // owned by root
+  }
+  for (const auto& socket : refused) {
+    inputs_.call_audio_state_socket = socket;
+    auto error = ValidateInputs(inputs_);
+    ASSERT_TRUE(error.has_value()) << socket;
+    EXPECT_NE(error->find("owned by the modem's user"), std::string::npos)
+        << *error;
+  }
+  // Group-writable is the owner's choice.
+  fs::permissions(root_ / "run", fs::perms(0770));
+  inputs_.call_audio_state_socket = (root_ / "run" / "state.sock").string();
+  EXPECT_EQ(ValidateInputs(inputs_), std::nullopt);
 }
 
 TEST_F(SandboxPolicyTest, InstanceDirectoryMustExistAndNotBeShared) {

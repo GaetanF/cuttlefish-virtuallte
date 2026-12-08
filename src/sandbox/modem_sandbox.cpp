@@ -299,10 +299,22 @@ std::optional<std::string> ValidateInputs(const Inputs& inputs) {
         StartsWith(socket, "/sys/") || StartsWith(socket, "/dev/") ||
         IsSharedDir(dir)) {
       return fmt::format(
-          "MODEM_CALL_AUDIO_STATE_SOCKET must be a canonical absolute path in "
-          "a directory dedicated to the instance (not /, /tmp, /run, "
-          "/var/run, /var/tmp, /dev/shm, /dev, /proc or /sys): {}",
+          "MODEM_CALL_AUDIO_STATE_SOCKET must be a canonical absolute path, "
+          "not directly in /, /tmp, /run, /var/run, /var/tmp, /dev/shm, "
+          "/dev, /proc or /sys: {}",
           socket);
+    }
+    // Whoever can create entries in the directory can put a listener of
+    // their own at the socket's path, which the modem would trust.
+    const fs::path resolved = fs::canonical(dir, ec);
+    if (ec || resolved.string() != dir || stat(dir.c_str(), &st) != 0 ||
+        !S_ISDIR(st.st_mode) || st.st_uid != geteuid() ||
+        (st.st_mode & S_IWOTH) != 0) {
+      return fmt::format(
+          "MODEM_CALL_AUDIO_STATE_SOCKET must be in an existing directory, "
+          "not a symbolic link, owned by the modem's user (uid {}) and not "
+          "writable by others: {}",
+          geteuid(), socket);
     }
   }
   return std::nullopt;

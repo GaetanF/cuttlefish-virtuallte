@@ -105,9 +105,13 @@ startup when:
   of `sun_path` minus its terminating NUL);
 - both `MODEM_CALL_AUDIO_STATE_SOCKET` and `-call_audio_state_fd` are given;
 - with the modem's sandbox enabled (`docs/sandbox.md`), the path is not
-  canonical (`//`, `.` or `..`), is under `/proc`, `/sys` or `/dev`, or its
-  directory is a shared one (`/`, `/tmp`, `/run`, `/var/run`, `/var/tmp`,
-  `/dev/shm`). The socket itself need not exist yet.
+  canonical (`//`, `.` or `..`), is under `/proc`, `/sys` or `/dev`, or is
+  directly in a shared directory (`/`, `/tmp`, `/run`, `/var/run`,
+  `/var/tmp`, `/dev/shm`); or its directory does not exist, is a symbolic
+  link, is owned by another user than the modem's, or is writable by others.
+  The socket itself need not exist yet, but its directory must: the launcher
+  creates one per instance, owned by the modem's user, before it starts the
+  modem.
 
 A missing or refused listener is not an error, and other connection errors
 are logged but not fatal (see above).
