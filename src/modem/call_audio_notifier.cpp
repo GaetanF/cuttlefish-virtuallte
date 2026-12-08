@@ -18,6 +18,7 @@
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -43,11 +44,19 @@ CallAudioNotifier::CallAudioNotifier(SharedFD fd,
 CallAudioNotifier::CallAudioNotifier(SocketPath socket_path,
                                      std::chrono::milliseconds heartbeat,
                                      std::chrono::milliseconds backoff_start,
-                                     std::chrono::milliseconds backoff_cap)
+                                     std::chrono::milliseconds backoff_cap,
+                                     SocketFactory socket_factory)
     : heartbeat_(heartbeat),
       socket_path_(std::move(socket_path.path)),
       backoff_start_(backoff_start),
       backoff_cap_(std::max(backoff_start, backoff_cap)),
+      socket_factory_(socket_factory ? std::move(socket_factory)
+                                     : SocketFactory([] {
+        // Non-blocking, so that a frontend with a full backlog cannot stall
+        // the looper: the connection then fails with EAGAIN and is retried.
+        return ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC,
+                        0);
+      })),
       backoff_(backoff_start) {
   // A frontend that does not listen yet is normal: it may start later.
   LOG(INFO) << "Sending the call audio state to " << socket_path_
@@ -165,12 +174,19 @@ void CallAudioNotifier::Heartbeat() {
 }
 
 void CallAudioNotifier::Connect() {
-  // Non-blocking, so that a frontend with a full backlog cannot stall the
-  // looper: the connection then fails with EAGAIN and is tried again.
-  SharedFD fd = SharedFD::Socket(
-      AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  errno = 0;
+  const int raw_fd = socket_factory_();
+  if (raw_fd < 0) {
+    // errno is read at once: nothing in between may change it. A factory
+    // that sets no errno still gets its failure logged.
+    ConnectFailed("socket()", errno != 0 ? errno : kUnknownError);
+    return;
+  }
+  SharedFD fd = SharedFD::Dup(raw_fd);
+  close(raw_fd);
   if (!fd->IsOpen()) {
-    ConnectFailed("socket()", fd->GetErrno());
+    ConnectFailed("dup()", fd->GetErrno() != 0 ? fd->GetErrno()
+                                               : kUnknownError);
     return;
   }
   sockaddr_un address{};
@@ -197,6 +213,9 @@ bool CallAudioNotifier::ListenerAbsent(int error) {
 }
 
 void CallAudioNotifier::ConnectFailed(const char* call, int error) {
+  if (error == 0) {
+    error = kUnknownError;  // a failure is never taken for "no error"
+  }
   // A frontend that does not listen yet is normal and is not logged on each
   // attempt. Any other error (permissions, sandbox, a socket of another type,
   // no descriptors left) is logged when it first appears and whenever it
@@ -205,7 +224,9 @@ void CallAudioNotifier::ConnectFailed(const char* call, int error) {
     if (!ListenerAbsent(error)) {
       LOG(ERROR) << "Cannot connect to the call audio state socket "
                  << socket_path_ << ": " << call << " failed: "
-                 << std::strerror(error) << "; retrying";
+                 << (error == kUnknownError ? std::string("unknown error")
+                                            : std::strerror(error))
+                 << "; retrying";
     } else if (!ListenerAbsent(connect_error_) && connect_error_ != 0) {
       LOG(INFO) << "The call audio state socket " << socket_path_
                 << " has no listener now (" << std::strerror(error)

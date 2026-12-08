@@ -31,6 +31,8 @@
 #include <unistd.h>
 
 #include <array>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -284,6 +286,50 @@ TEST_F(CallAudioSocketTest, OtherConnectErrorsAreReportedOncePerError) {
   EXPECT_EQ(Next(), true);
   StopListening();
   rmdir(parent.c_str());
+}
+
+// The socket of each attempt comes from |factory| instead of socket(): it
+// fails |failures| times with |error| (0: without setting errno), then makes
+// real sockets.
+CallAudioNotifier::SocketFactory FailingSocketFactory(
+    int failures, int error, std::shared_ptr<std::atomic<int>> calls) {
+  return [failures, error, calls]() -> int {
+    if (calls->fetch_add(1) < failures) {
+      errno = error;
+      return -1;
+    }
+    return socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  };
+}
+
+TEST_F(CallAudioSocketTest, SocketFailureIsReportedWithItsErrno) {
+  LogCapture errors(absl::LogSeverity::kError);
+  Listen();
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  CallAudioNotifier notifier(CallAudioNotifier::SocketPath{path_}, kNoHeartbeat,
+                             /*backoff_start=*/10ms, /*backoff_cap=*/50ms,
+                             FailingSocketFactory(5, EMFILE, calls));
+  notifier.OnCalls(ActiveCall());
+  // Reported once for the five failures, then the modem connects.
+  ASSERT_TRUE(Accept());
+  EXPECT_EQ(Next(), true);
+  EXPECT_GE(calls->load(), 6);
+  const std::string expected =
+      "socket() failed: " + std::string(std::strerror(EMFILE));
+  EXPECT_EQ(errors.Count(expected), 1);
+  EXPECT_EQ(errors.Count(path_), 1);
+}
+
+TEST_F(CallAudioSocketTest, SocketFailureWithoutErrnoIsStillReported) {
+  LogCapture errors(absl::LogSeverity::kError);
+  Listen();
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  CallAudioNotifier notifier(CallAudioNotifier::SocketPath{path_}, kNoHeartbeat,
+                             /*backoff_start=*/10ms, /*backoff_cap=*/50ms,
+                             FailingSocketFactory(3, 0, calls));
+  ASSERT_TRUE(Accept());
+  EXPECT_EQ(Next(), false);
+  EXPECT_EQ(errors.Count("socket() failed: unknown error"), 1);
 }
 
 TEST_F(CallAudioSocketTest, ListenerRestartResends) {

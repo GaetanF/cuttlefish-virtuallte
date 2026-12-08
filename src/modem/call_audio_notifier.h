@@ -16,6 +16,7 @@
 #pragma once
 
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -52,11 +53,16 @@ class CallAudioNotifier {
   struct SocketPath {
     std::string path;
   };
+  // Creates the socket of each connection attempt: a new non-blocking
+  // AF_UNIX SOCK_SEQPACKET descriptor, or -1 with errno set. Tests replace
+  // it; by default it calls socket().
+  using SocketFactory = std::function<int()>;
   CallAudioNotifier(
       SocketPath socket_path,
       std::chrono::milliseconds heartbeat = modem_call_audio::kHeartbeat,
       std::chrono::milliseconds backoff_start = kBackoffStart,
-      std::chrono::milliseconds backoff_cap = kBackoffCap);
+      std::chrono::milliseconds backoff_cap = kBackoffCap,
+      SocketFactory socket_factory = nullptr);
   ~CallAudioNotifier();
 
   CallAudioNotifier(const CallAudioNotifier&) = delete;
@@ -80,6 +86,8 @@ class CallAudioNotifier {
   void Connect();
   void ConnectFailed(const char* call, int error);
   void Disconnect(const std::string& reason);
+  // Stands for a failure that reported no errno.
+  static constexpr int kUnknownError = -1;
   // Whether a connect() error means only that nobody listens yet.
   static bool ListenerAbsent(int error);
 
@@ -89,6 +97,7 @@ class CallAudioNotifier {
   const std::string socket_path_;  // empty: fd_ was given
   const std::chrono::milliseconds backoff_start_{};
   const std::chrono::milliseconds backoff_cap_{};
+  const SocketFactory socket_factory_;  // socket path mode only
   std::chrono::milliseconds backoff_{};  // looper only
   // Whether the current connection delivered a message. Looper only.
   bool delivered_ = false;
