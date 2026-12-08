@@ -29,10 +29,11 @@ the fork (`patches/reference/webrtc.diff`), with their tests and assertions
 unchanged. What differs from the reference is where the call state comes
 from: the reference received a socket pair end from a modified `run_cvd`
 (`-modem_call_audio_state_fd`); here `webRTC` listens on a socket path of its
-own, since the official `run_cvd` passes nothing. The flag is gone: no
-official `run_cvd` can pass it, and gflags rejects it as an unknown flag
-(`ERROR: unknown command line flag 'modem_call_audio_state_fd'`, exit
-status 1).
+own, since the official `run_cvd` passes nothing. No official `run_cvd`
+can pass the flag, so its descriptor path is gone. The flag itself stays
+defined only to be refused: this `webRTC` ignores flags it does not define
+(upstream's too), so a dropped definition would let a modified `run_cvd`'s
+flag pass silently. Any value of it is an error (below).
 
 ### Native mode
 
@@ -68,7 +69,13 @@ thread:
   `MODEM_AUDIO_SOCKET` (the socket transport carries its own START and STOP);
 - any of them with the instance's audio disabled (`enable_audio` false);
 - a call state socket that cannot be bound (see the listener below);
-- `-modem_call_audio_state_fd` on the command line (gflags: unknown flag).
+- `-modem_call_audio_state_fd` on the command line, alone or with
+  `MODEM_CALL_AUDIO_STATE_SOCKET`.
+
+These were checked on the built binary, with a minimal instance
+configuration: each case logs its message and exits with status 1, and with
+no `MODEM_*` variable the binary goes on exactly as the unpatched one (to
+the same failure on the descriptors the test did not pass).
 
 Errors found later are not fatal, as in the reference: a missing modem
 socket or ALSA device is retried every second, and logged once per failure
