@@ -152,11 +152,11 @@ conflict with the official file. The dispatcher runs it by that path.
 
 | Release | Arch | libmbim | Built | Tested | Qualified |
 |---|---|---|---|---|---|
-| bookworm | arm64 | 1.28.2 | yes | unit tests (20 binaries, 376 cases), start-up smoke test | no |
-| bookworm | amd64 | 1.28.2 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time), start-up smoke test | no |
-| trixie | arm64 | 1.32.0 | yes | unit tests (20 binaries, 376 cases), start-up smoke test | no |
-| trixie | amd64 | 1.32.0 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time), start-up smoke test | no |
-| trixie + libmbim 1.31.2 (Ubuntu build) | arm64 | 1.31.2 | yes | unit tests (20 binaries, 376 cases) | no |
+| bookworm | arm64 | 1.28.2 | yes | unit tests (22 binaries, 395 cases), start-up smoke test | no |
+| bookworm | amd64 | 1.28.2 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time; run before the call audio state socket tests were added, not re-run since), start-up smoke test | no |
+| trixie | arm64 | 1.32.0 | yes | unit tests (22 binaries, 395 cases), start-up smoke test | no |
+| trixie | amd64 | 1.32.0 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time; run before the call audio state socket tests were added, not re-run since), start-up smoke test | no |
+| trixie + libmbim 1.31.2 (Ubuntu build) | arm64 | 1.31.2 | yes | unit tests (22 binaries, 395 cases) | no |
 
 The unit tests replace no device test: the MBIM device is a fake transport.
 The smoke test starts the binary with a config file and one listening socket.
