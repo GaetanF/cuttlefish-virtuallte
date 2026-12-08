@@ -47,7 +47,11 @@ MbimBackend::VoiceCall Call(uint32_t id, int state, bool early_media = false) {
 MbimBackend::Result Calls(std::vector<MbimBackend::VoiceCall> calls) {
   MbimBackend::Result result;
   result.kind = MbimBackend::Kind::kVoice;
-  result.voice.emplace();
+  // Not emplace(): with clang and libstdc++ 14, optional<VoiceResult>'s
+  // emplace() sees VoiceResult as not default-constructible, because
+  // optional<VoiceResult> is instantiated inside MbimBackend before
+  // VoiceResult's default member initializers are complete.
+  result.voice = MbimBackend::VoiceResult();
   result.voice->op = MbimBackend::VoiceOp::kCallStateIndication;
   result.voice->calls = std::move(calls);
   return result;
