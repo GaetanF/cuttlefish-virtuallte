@@ -250,4 +250,9 @@ if(BUILD_TESTING)
     cfvl_modem_test(${test})
   endforeach()
   cfvl_modem_test(service_test PkgConfig::GFLAGS)
+
+  # The XML files installed with the modem, parsed with the system tinyxml2.
+  cfvl_modem_test(shipped_files_test)
+  target_compile_definitions(shipped_files_test PRIVATE
+    CFVL_MODEM_ETC_FILES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src/modem/etc/files")
 endif()

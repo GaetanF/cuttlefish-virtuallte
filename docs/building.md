@@ -53,6 +53,8 @@ process and its per-suite setup. ctest runs them with a clean environment:
 `HOME` is an empty directory, and `ANDROID_HOST_OUT`, `CUTTLEFISH_CONFIG_FILE`,
 `CUTTLEFISH_INSTANCE` and `USER` are unset. The tests that need an instance
 configuration write one (`unittest/instance_config_fixture.h`).
+`shipped_files_test` parses the files of `src/modem/etc/files` with the
+system tinyxml2, directly and through the modem's SIM and network services.
 
 Configure with `-DBUILD_TESTING=OFF` to build without googletest;
 `scripts/container-build.sh` does.
@@ -146,9 +148,9 @@ conflict with the official file. The dispatcher runs it by that path.
 
 | Release | Arch | libmbim | Built | Tested | Qualified |
 |---|---|---|---|---|---|
-| bookworm | arm64 | 1.28.2 | yes | unit tests (19 binaries, 372 cases), start-up smoke test | no |
+| bookworm | arm64 | 1.28.2 | yes | unit tests (20 binaries, 376 cases), start-up smoke test | no |
 | bookworm | amd64 | 1.28.2 | yes (emulated) | start-up smoke test only | no |
-| trixie | arm64 | 1.32.0 | yes | unit tests (19 binaries, 372 cases), start-up smoke test | no |
+| trixie | arm64 | 1.32.0 | yes | unit tests (20 binaries, 376 cases), start-up smoke test | no |
 | trixie | amd64 | 1.32.0 | yes (emulated) | start-up smoke test only | no |
 
 The unit tests replace no device test: the MBIM device is a fake transport.
