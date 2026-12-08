@@ -6,6 +6,9 @@
 #   trixie    cfvl-build:trixie    (clang 19, libmbim 1.32.0)
 #   mbim131   cfvl-test-mbim131    (trixie with libmbim 1.31.2)
 #
+# It first checks that patches/webrtc carries the modem's call_audio_state.h
+# unchanged (scripts/check-call-audio-state-header.sh).
+#
 # Output: out/test-<distro>-<arch>/ (build tree, ctest log, one gtest XML
 # report per test binary, library versions). CFVL_TEST_JOBS sets the number
 # of tests run at once (default: the number of CPUs).
@@ -32,6 +35,11 @@ case "$arch" in arm64|amd64) ;; *) usage ;; esac
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 out=$repo/out/test-$distro-$arch
+
+# The modem's call_audio_state.h must be the one the webRTC patch series
+# carries: a change to one end alone breaks the call state channel. Checked
+# here, on the host, which has Git (the build images do not).
+"$repo/scripts/check-call-audio-state-header.sh"
 
 docker build --platform "linux/$arch" -t "$image" \
   -f "$repo/build/docker/$dockerfile" "$repo/build/docker"
