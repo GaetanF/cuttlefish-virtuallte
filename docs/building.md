@@ -156,9 +156,9 @@ conflict with the official file. The dispatcher runs it by that path.
 
 | Release | Arch | libmbim | Built | Tested | Qualified |
 |---|---|---|---|---|---|
-| bookworm | arm64 | 1.28.2 | yes | unit tests (25 binaries, 480 cases, sandbox tests included and required, none skipped), start-up smoke test | no |
+| bookworm | arm64 | 1.28.2 | yes | unit tests (25 binaries, 480 cases, sandbox tests included and required, none skipped), start-up smoke test (run before the sandbox, not re-run since; `sandbox_modem_test` starts and stops the sandboxed binary) | no |
 | bookworm | amd64 | 1.28.2 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time; run before the call audio state socket tests were added, not re-run since), start-up smoke test. amd64 sandbox: verified on native amd64 only — pending. | no |
-| trixie | arm64 | 1.32.0 | yes | unit tests (25 binaries, 480 cases, sandbox tests included and required, none skipped), start-up smoke test | no |
+| trixie | arm64 | 1.32.0 | yes | unit tests (25 binaries, 480 cases, sandbox tests included and required, none skipped), start-up smoke test (run before the sandbox, not re-run since; `sandbox_modem_test` starts and stops the sandboxed binary) | no |
 | trixie | amd64 | 1.32.0 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time; run before the call audio state socket tests were added, not re-run since), start-up smoke test. amd64 sandbox: verified on native amd64 only — pending. | no |
 | trixie + libmbim 1.31.2 (Ubuntu build) | arm64 | 1.31.2 | yes | unit tests (25 binaries, 480 cases, sandbox tests included and required, none skipped) | no |
 
