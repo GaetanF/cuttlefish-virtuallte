@@ -15,27 +15,25 @@
  */
 
 #include "cuttlefish/host/commands/modem_simulator/device_config.h"
-#include "cuttlefish/host/libs/config/cuttlefish_config.h"
+#include "config/instance_config.h"
 
 // this file provide cuttlefish hooks
 namespace cuttlefish {
 namespace modem {
 
 int DeviceConfig::host_id() {
-  if (!cuttlefish::CuttlefishConfig::Get()) {
+  if (!cuttlefish::InstanceConfig::Get()) {
     return 1000;
   }
-  auto config = cuttlefish::CuttlefishConfig::Get();
-  auto instance = config->ForDefaultInstance();
+  const auto& instance = *cuttlefish::InstanceConfig::Get();
   return instance.modem_simulator_host_id();
 }
 
 std::string DeviceConfig::PerInstancePath(const char* file_name) {
-  if (!cuttlefish::CuttlefishConfig::Get()) {
+  if (!cuttlefish::InstanceConfig::Get()) {
     return "";
   }
-  auto config = cuttlefish::CuttlefishConfig::Get();
-  auto instance = config->ForDefaultInstance();
+  const auto& instance = *cuttlefish::InstanceConfig::Get();
   return instance.PerInstancePath(file_name);
 }
 
@@ -44,20 +42,17 @@ std::string DeviceConfig::DefaultHostArtifactsPath(const std::string& file) {
 }
 
 std::string DeviceConfig::ril_address_and_prefix() {
-  auto config = cuttlefish::CuttlefishConfig::Get();
-  auto instance = config->ForDefaultInstance();
+  const auto& instance = *cuttlefish::InstanceConfig::Get();
   return instance.ril_ipaddr() + "/" + std::to_string(instance.ril_prefixlen());
 };
 
 std::string DeviceConfig::ril_gateway() {
-  auto config = cuttlefish::CuttlefishConfig::Get();
-  auto instance = config->ForDefaultInstance();
+  const auto& instance = *cuttlefish::InstanceConfig::Get();
   return instance.ril_gateway();
 }
 
 std::string DeviceConfig::ril_dns() {
-  auto config = cuttlefish::CuttlefishConfig::Get();
-  auto instance = config->ForDefaultInstance();
+  const auto& instance = *cuttlefish::InstanceConfig::Get();
   return instance.ril_dns();
 }
 

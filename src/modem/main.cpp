@@ -35,8 +35,8 @@
 #include "cuttlefish/host/commands/modem_simulator/external_modem_config.h"
 #include "cuttlefish/host/commands/modem_simulator/mbim_radio.h"
 #include "cuttlefish/host/commands/modem_simulator/modem_simulator.h"
-#include "cuttlefish/host/libs/config/cuttlefish_config.h"
 #include "cuttlefish/host/libs/log_names/log_names.h"
+#include "config/instance_config.h"
 
 // we can start multiple modems simultaneously; each modem
 // will listen to one server fd for incoming sms/phone call
@@ -77,8 +77,8 @@ int ModemSimulatorMain(int argc, char** argv) {
   google::ParseCommandLineFlags(&argc, &argv, false);
 
   // Modem simulator log saved in cuttlefish_runtime
-  auto config = CuttlefishConfig::Get();
-  auto instance = config->ForDefaultInstance();
+  auto config = InstanceConfig::Get();
+  const InstanceConfig& instance = config ? *config : InstanceConfig::Exit();
 
   auto modem_log_path = instance.PerInstanceLogPath(kLogNameModemSimulator);
 

@@ -8,6 +8,9 @@ repository: Apache-2.0 (see `LICENSE`).
 |---|---|---|---|
 | `src/modem/` | `base/cvd/cuttlefish/host/commands/modem_simulator/` (89 files, with `unittest/`, `doc/`, `etc/`) | Cuttlefish v1.57.15 + our changes, source commit `041a675` of github.com/google/android-cuttlefish fork branch `feat/mbim-sim` | Apache-2.0 (upstream files); our added files are Apache-2.0. **Ours (added, 41 files):** sources at_redact.cpp, at_redact.h, call_audio_notifier.cpp, call_audio_notifier.h, external_modem_config.cpp, external_modem_config.h, mbim_backend.cpp, mbim_backend.h, mbim_bounded_answers.h, mbim_radio.cpp, mbim_radio.h, mbim_sim_identity.cpp, mbim_sim_identity.h, mbim_sim_session.cpp, mbim_sim_session.h, mbim_system.bzl, mbim_task_queue.h, mbim_voice_codec.cpp, mbim_voice_codec.h; 18 files under `unittest/`; 4 files under `doc/` and `etc/`. **Upstream files we modified (20):** BUILD.bazel, call_service.cpp, call_service.h, channel_monitor.cpp, channel_monitor.h, client.cc, client.h, data_service.cpp, data_service.h, main.cpp, modem_service.h, modem_simulator.cpp, modem_simulator.h, network_service.cpp, network_service.h, sim_service.cpp, sim_service.h, sms_service.cpp, sms_service.h, unittest/service_test.cpp. Every other file under `src/modem/` is unmodified upstream v1.57.15. `BUILD.bazel`, `mbim_system.bzl` and `unittest/iccfile.h` carry no licence header; they are kept byte-identical to the source commit. |
 | `src/cuttlefish/host/libs/modem_call_audio/call_audio_state.h` | `base/cvd/cuttlefish/host/libs/modem_call_audio/call_audio_state.h` (absent from v1.57.15; our file) | commit `041a675` of the same fork branch | Apache-2.0 |
+| `src/config/instance_config.{h,cpp}` | none (our file) | — | Apache-2.0. Reads the instance configuration in place of `CuttlefishConfig`. Each function reproduces the upstream v1.57.15 function named in its comment (`host/libs/config/config_utils.cpp`, `cuttlefish_config.cpp`, `cuttlefish_config_instance.cpp`); the bodies of the instance-number and path functions are copied from them. Keys: `docs/instance-config-keys.md`. |
+| `src/seam/files_subset.cpp` | `FileHasContent`, `AbsolutePath` and `FileSize` of `base/cvd/cuttlefish/common/libs/utils/files.cpp` | v1.57.15 (de4c8b9), function bodies copied unchanged into a new file | Apache-2.0 |
+| `src/seam/proc_file_utils_subset.cpp` | `GetExecutablePath` of `base/cvd/cuttlefish/process/proc_file_utils.cc` | v1.57.15 (de4c8b9), function body copied unchanged into a new file | Apache-2.0 |
 | `third_party/cuttlefish/cuttlefish/ansi_codes/ansi_codes.cc` | `base/cvd/cuttlefish/ansi_codes/ansi_codes.cc` | v1.57.15 (de4c8b9) | Apache-2.0 |
 | `third_party/cuttlefish/cuttlefish/ansi_codes/ansi_codes.h` | `base/cvd/cuttlefish/ansi_codes/ansi_codes.h` | v1.57.15 (de4c8b9) | Apache-2.0 |
 | `third_party/cuttlefish/cuttlefish/ansi_codes/should_color.cc` | `base/cvd/cuttlefish/ansi_codes/should_color.cc` | v1.57.15 (de4c8b9) | Apache-2.0 |
@@ -88,3 +91,13 @@ vendored: their closure brings protobuf and most of the host configuration
 library. Files are byte-identical to the tag.
 
 | `patches/reference/*.diff` | `base/cvd/cuttlefish/host/{frontend/webrtc,libs/modem_call_audio,commands/run_cvd,commands/process_sandboxer}` | `git diff v1.57.15 041a675` of the fork branch `feat/mbim-sim`, one file per area; derived from upstream | Apache-2.0 |
+
+## Local modifications
+
+Edits made in this repository to files of upstream origin, on top of the
+revisions above. Everything else is unchanged.
+
+| File | Change | Reason |
+|---|---|---|
+| `src/modem/main.cpp` | Includes `config/instance_config.h` instead of `cuttlefish_config.h`, and gets the instance from `InstanceConfig::Get()` instead of `CuttlefishConfig::Get()->ForDefaultInstance()`. Same line count, so the `file:line` of every log message is unchanged. When the config file cannot be read, it logs `Unable to read the Cuttlefish config file <path>` and exits with status 1; upstream dereferences a null config. | Replaces the `CuttlefishConfig` dependency (protobuf and most of the host configuration library). |
+| `src/modem/cf_device_config.cpp` | `DeviceConfig` reads through `InstanceConfig`. Same values, and the same fallbacks without a config (host id 1000, empty instance path). | Same. |
