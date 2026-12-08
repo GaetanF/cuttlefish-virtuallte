@@ -19,19 +19,19 @@ valid message; a closed connection means no call audio until modem_simulator
 connects again.
 ---
  .../host/frontend/webrtc/BUILD.bazel          |  32 ++
- .../frontend/webrtc/modem_alsa_bridge.cpp     | 363 ++++++++++++++++++
+ .../frontend/webrtc/modem_alsa_bridge.cpp     | 363 +++++++++++++++++
  .../host/frontend/webrtc/modem_alsa_bridge.h  | 123 ++++++
- .../webrtc/modem_alsa_bridge_test.cpp         | 355 +++++++++++++++++
- 4 files changed, 873 insertions(+)
+ .../webrtc/modem_alsa_bridge_test.cpp         | 384 ++++++++++++++++++
+ 4 files changed, 902 insertions(+)
  create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.cpp
  create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.h
  create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge_test.cpp
 
 diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel b/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel
-index 8daa86d..ca46690 100644
+index 21874ce..1a4d591 100644
 --- a/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel
 +++ b/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel
-@@ -131,6 +131,38 @@ cf_cc_library(
+@@ -133,6 +133,38 @@ cf_cc_library(
      ],
  )
  
@@ -570,10 +570,10 @@ index 0000000..66a0e83
 +}  // namespace cuttlefish
 diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge_test.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge_test.cpp
 new file mode 100644
-index 0000000..cac06ab
+index 0000000..0bd0b03
 --- /dev/null
 +++ b/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge_test.cpp
-@@ -0,0 +1,355 @@
+@@ -0,0 +1,384 @@
 +//
 +// Copyright (C) 2026 The Android Open Source Project
 +//
@@ -816,8 +816,10 @@ index 0000000..cac06ab
 +  }
 +
 +  void Start(ModemAlsaBridge::Options options = {.retry_delay = 50ms,
-+                                                 .state_timeout = 10s}) {
-+    auto listener = CallAudioStateListener::Listen(path_);
++                                                 .state_timeout = 10s},
++             CallAudioStateListener::PeerUidReader peer_uid =
++                 CallAudioStateListener::SocketPeerUid) {
++    auto listener = CallAudioStateListener::Listen(path_, std::move(peer_uid));
 +    ASSERT_TRUE(listener.has_value()) << listener.error().FormatForEnv();
 +    bridge_ = std::make_unique<ModemAlsaBridge>("null", std::move(*listener),
 +                                                endpoint_, options);
@@ -902,6 +904,33 @@ index 0000000..cac06ab
 +  EXPECT_EQ(Started(), 1);
 +  SendState(newer, true);
 +  EXPECT_TRUE(Active());
++}
++
++TEST_F(ModemAlsaBridgeListenerTest, AConnectionOfAnotherUserChangesNothing) {
++  // The second connection accepted has another user's credentials.
++  Start({.retry_delay = 50ms, .state_timeout = 10s},
++        [accepted = 0](int connection) mutable -> Result<uid_t> {
++          Result<uid_t> uid = CallAudioStateListener::SocketPeerUid(connection);
++          if (uid.has_value() && ++accepted == 2) {
++            return *uid + 4242;
++          }
++          return uid;
++        });
++  SharedFD modem = Connect();
++  SendState(modem, true);
++  ASSERT_TRUE(Active());
++  SharedFD foreign = Connect();
++  auto message = modem_call_audio::Encode(false);
++  (void)foreign->Send(message.data(), message.size(), MSG_NOSIGNAL);
++  std::this_thread::sleep_for(200ms);
++  // Still the modem's connection, and still its call.
++  {
++    std::lock_guard lock(endpoint_.mutex_);
++    EXPECT_TRUE(endpoint_.active_);
++  }
++  EXPECT_EQ(Started(), 1);
++  SendState(modem, false);
++  EXPECT_TRUE(Idle());
 +}
 +
 +TEST_F(ModemAlsaBridgeListenerTest, AStaleStateReleasesTheMicrophone) {

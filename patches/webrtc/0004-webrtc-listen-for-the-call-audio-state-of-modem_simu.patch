@@ -9,26 +9,36 @@ which modem_simulator connects to, again after each restart. It replaces a
 socket file an earlier frontend left at the path; anything else there (a
 file, a directory, a symbolic link) is an error, and so is a directory that
 is not private: not canonical, a symbolic link in its path, another owner,
-or writable by its group or others. The socket is non-blocking; the newest
-waiting connection is the modem's current one and the others are closed.
-After an accept() failure that would repeat at once, the socket is not
-watched for 100 ms. The listener removes its socket file when destroyed,
-unless another listener has replaced it.
+or writable by its group or others.
+
+Only the frontend's own user may connect: the socket file gets mode 0600
+before it listens, whatever the umask, and a connection whose peer
+(SO_PEERCRED) is another user, or an unknown one, is closed when accepted,
+with one error logged per user. Such a connection never replaces the
+current one. The peer's user is read through an injectable function, so
+that tests can present another user without root.
+
+The socket is non-blocking; the newest waiting connection of the
+frontend's user is the modem's current one and the others are closed.
+After an accept() failure that would repeat at once, or a connection that
+cannot be kept for want of a descriptor, the socket is not watched for
+100 ms, and the error is logged. The listener removes its socket file when
+destroyed, unless another listener has replaced it.
 ---
- .../host/frontend/webrtc/BUILD.bazel          |  29 ++
- .../webrtc/call_audio_state_listener.cpp      | 235 ++++++++++++++++
- .../webrtc/call_audio_state_listener.h        |  95 +++++++
- .../webrtc/call_audio_state_listener_test.cpp | 259 ++++++++++++++++++
- 4 files changed, 618 insertions(+)
+ .../host/frontend/webrtc/BUILD.bazel          |  31 ++
+ .../webrtc/call_audio_state_listener.cpp      | 308 +++++++++++++
+ .../webrtc/call_audio_state_listener.h        | 121 +++++
+ .../webrtc/call_audio_state_listener_test.cpp | 425 ++++++++++++++++++
+ 4 files changed, 885 insertions(+)
  create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener.cpp
  create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener.h
  create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener_test.cpp
 
 diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel b/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel
-index 8eb001f..8daa86d 100644
+index 8eb001f..21874ce 100644
 --- a/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel
 +++ b/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel
-@@ -89,6 +89,35 @@ cf_cc_library(
+@@ -89,6 +89,37 @@ cf_cc_library(
      ],
  )
  
@@ -58,6 +68,8 @@ index 8eb001f..8daa86d 100644
 +        "//cuttlefish/host/libs/modem_call_audio:call_audio_state",
 +        "//cuttlefish/result",
 +        "//cuttlefish/result:result_matchers",
++        "@abseil-cpp//absl/base:log_severity",
++        "@abseil-cpp//absl/log:scoped_mock_log",
 +    ],
 +)
 +
@@ -66,10 +78,10 @@ index 8eb001f..8daa86d 100644
      srcs = ["modem_audio_bridge.cpp"],
 diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener.cpp
 new file mode 100644
-index 0000000..fde1c85
+index 0000000..2db9053
 --- /dev/null
 +++ b/base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener.cpp
-@@ -0,0 +1,235 @@
+@@ -0,0 +1,308 @@
 +//
 +// Copyright (C) 2026 The Android Open Source Project
 +//
@@ -105,6 +117,7 @@ index 0000000..fde1c85
 +namespace {
 +
 +constexpr int kBacklog = 8;
++constexpr mode_t kSocketMode = 0600;
 +
 +std::string ErrnoText(int error) { return strerror(error); }
 +
@@ -114,37 +127,44 @@ index 0000000..fde1c85
 +Result<void> CheckDirectory(const std::string& path) {
 +  const std::string dir = path.substr(0, path.rfind('/'));
 +  if (dir.empty()) {
-+    return CF_ERRF("'{}' is directly in /, which is not a private directory",
-+                   path);
++    return CF_ERRF(
++        "'{}' is directly in /, which is not a private directory: put the "
++        "socket in a directory of its own",
++        path);
 +  }
 +  char resolved[PATH_MAX];
 +  if (realpath(dir.c_str(), resolved) == nullptr) {
-+    return CF_ERRF("Directory '{}' of '{}': {}", dir, path, ErrnoText(errno));
++    return CF_ERRF(
++        "Directory '{}' of '{}': {}: create it before the frontend starts, "
++        "owned by uid {} with mode 0700",
++        dir, path, ErrnoText(errno), geteuid());
 +  }
 +  if (dir != resolved) {
 +    return CF_ERRF(
 +        "Directory '{}' of '{}' is not canonical or contains a symbolic link "
-+        "(it resolves to '{}')",
-+        dir, path, resolved);
++        "(it resolves to '{}'): give the path as '{}'",
++        dir, path, resolved, resolved);
 +  }
 +  struct stat st{};
 +  if (lstat(dir.c_str(), &st) != 0) {
 +    return CF_ERRF("Directory '{}' of '{}': {}", dir, path, ErrnoText(errno));
 +  }
 +  if (!S_ISDIR(st.st_mode)) {
-+    return CF_ERRF("'{}' (the directory of '{}') is not a directory", dir,
-+                   path);
++    return CF_ERRF(
++        "'{}' (the directory of '{}') is not a directory: create it, owned "
++        "by uid {} with mode 0700",
++        dir, path, geteuid());
 +  }
 +  if (st.st_uid != geteuid()) {
 +    return CF_ERRF(
 +        "Directory '{}' of '{}' is owned by uid {}, not by this process's "
-+        "user (uid {})",
++        "user: it must be owned by uid {}",
 +        dir, path, st.st_uid, geteuid());
 +  }
 +  if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
 +    return CF_ERRF(
 +        "Directory '{}' of '{}' is writable by its group or by others (mode "
-+        "{:o})",
++        "{:o}): remove group and other write access (mode 0700)",
 +        dir, path, st.st_mode & 07777);
 +  }
 +  return {};
@@ -152,8 +172,18 @@ index 0000000..fde1c85
 +
 +}  // namespace
 +
++Result<uid_t> CallAudioStateListener::SocketPeerUid(int connection) {
++  ucred credentials{};
++  socklen_t size = sizeof(credentials);
++  if (getsockopt(connection, SOL_SOCKET, SO_PEERCRED, &credentials, &size) !=
++      0) {
++    return CF_ERRF("getsockopt(SO_PEERCRED) failed: {}", ErrnoText(errno));
++  }
++  return credentials.uid;
++}
++
 +Result<std::unique_ptr<CallAudioStateListener>> CallAudioStateListener::Listen(
-+    const std::string& path) {
++    const std::string& path, PeerUidReader peer_uid) {
 +  if (path.empty()) {
 +    return CF_ERR("The call audio state socket path is empty");
 +  }
@@ -179,7 +209,7 @@ index 0000000..fde1c85
 +    if (!S_ISSOCK(st.st_mode)) {
 +      return CF_ERRF(
 +          "'{}' exists and is not a socket: refusing to replace it with the "
-+          "call audio state socket",
++          "call audio state socket; remove it, or choose another path",
 +          path);
 +    }
 +    if (unlink(path.c_str()) != 0) {
@@ -206,7 +236,22 @@ index 0000000..fde1c85
 +    return CF_ERRF("Cannot bind the call audio state socket '{}': {}", path,
 +                   ErrnoText(error));
 +  }
-+  if (listen(fd, kBacklog) != 0 || lstat(path.c_str(), &st) != 0) {
++  // Before listen(): no connection is possible while the file still has the
++  // mode the umask gave it. fchmod() on a socket does not change its file.
++  if (chmod(path.c_str(), kSocketMode) != 0 || lstat(path.c_str(), &st) != 0) {
++    const int error = errno;
++    close(fd);
++    unlink(path.c_str());
++    return CF_ERRF("Cannot restrict the call audio state socket '{}': {}", path,
++                   ErrnoText(error));
++  }
++  if ((st.st_mode & 07777) != kSocketMode) {
++    close(fd);
++    unlink(path.c_str());
++    return CF_ERRF("The call audio state socket '{}' has mode {:o}, not {:o}",
++                   path, st.st_mode & 07777, kSocketMode);
++  }
++  if (listen(fd, kBacklog) != 0) {
 +    const int error = errno;
 +    close(fd);
 +    unlink(path.c_str());
@@ -222,18 +267,21 @@ index 0000000..fde1c85
 +  }
 +  LOG(INFO) << "Listening for the call audio state of modem_simulator on "
 +            << path;
-+  return std::unique_ptr<CallAudioStateListener>(new CallAudioStateListener(
-+      path, fd, std::move(select_fd), st.st_dev, st.st_ino));
++  return std::unique_ptr<CallAudioStateListener>(
++      new CallAudioStateListener(path, fd, std::move(select_fd), st.st_dev,
++                                 st.st_ino, std::move(peer_uid)));
 +}
 +
 +CallAudioStateListener::CallAudioStateListener(std::string path, int fd,
 +                                               SharedFD select_fd, dev_t dev,
-+                                               ino_t ino)
++                                               ino_t ino,
++                                               PeerUidReader peer_uid)
 +    : path_(std::move(path)),
 +      fd_(fd),
 +      select_fd_(std::move(select_fd)),
 +      dev_(dev),
-+      ino_(ino) {}
++      ino_(ino),
++      peer_uid_(std::move(peer_uid)) {}
 +
 +CallAudioStateListener::~CallAudioStateListener() {
 +  select_fd_->Close();
@@ -263,6 +311,36 @@ index 0000000..fde1c85
 +  return std::nullopt;
 +}
 +
++bool CallAudioStateListener::IsOwnUser(int connection) {
++  Result<uid_t> uid = peer_uid_(connection);
++  if (!uid.has_value()) {
++    const std::string error = uid.error().Message();
++    if (error != last_peer_uid_error_) {
++      LOG(ERROR) << "Closed a call audio state connection on " << path_
++                 << " from an unknown user: " << error;
++      last_peer_uid_error_ = error;
++    }
++    return false;
++  }
++  if (*uid == geteuid()) {
++    return true;
++  }
++  if (rejected_uids_.insert(*uid).second) {
++    LOG(ERROR) << "Closed a call audio state connection on " << path_
++               << " from uid " << *uid << ": only uid " << geteuid()
++               << ", this frontend's user, may connect";
++  }
++  return false;
++}
++
++void CallAudioStateListener::Pause(int error, const std::string& what) {
++  if (error != last_accept_error_) {
++    LOG(ERROR) << what << " on " << path_ << ": " << ErrnoText(error);
++  }
++  last_accept_error_ = error;
++  resume_time_ = Clock::now() + kAcceptRetryDelay;
++}
++
 +SharedFD CallAudioStateListener::AcceptNewest() {
 +  SharedFD newest;
 +  if (ResumeTime()) {
@@ -276,26 +354,33 @@ index 0000000..fde1c85
 +      if (error == EINTR || error == ECONNABORTED) {
 +        continue;
 +      }
-+      if (error != EAGAIN && error != EWOULDBLOCK) {
++      if (error == EAGAIN || error == EWOULDBLOCK) {
++        last_accept_error_ = 0;
++      } else {
 +        // A waiting connection would fail the same way at once: stop
 +        // watching the socket for a while rather than spin on it.
-+        if (error != last_accept_error_) {
-+          LOG(ERROR) << "Cannot accept a call audio state connection on "
-+                     << path_ << ": " << ErrnoText(error);
-+        }
-+        last_accept_error_ = error;
-+        resume_time_ = Clock::now() + kAcceptRetryDelay;
-+      } else {
-+        last_accept_error_ = 0;
++        Pause(error, "Cannot accept a call audio state connection");
 +      }
++      break;
++    }
++    if (!IsOwnUser(fd)) {
++      close(fd);
++      continue;
++    }
++    SharedFD connection = SharedFD::Dup(fd);
++    const int error = errno;
++    close(fd);
++    if (!connection->IsOpen()) {
++      // Out of descriptors, most likely: the connection is lost, and the
++      // modem connects again after its next send fails.
++      Pause(error, "Cannot keep a call audio state connection");
 +      break;
 +    }
 +    if (newest->IsOpen()) {
 +      newest->Close();
 +      ++dropped;
 +    }
-+    newest = SharedFD::Dup(fd);
-+    close(fd);
++    newest = std::move(connection);
 +  }
 +  if (dropped > 0) {
 +    LOG(INFO) << "Dropped " << dropped
@@ -307,10 +392,10 @@ index 0000000..fde1c85
 +}  // namespace cuttlefish
 diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener.h b/base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener.h
 new file mode 100644
-index 0000000..5782c1e
+index 0000000..f06f1fb
 --- /dev/null
 +++ b/base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener.h
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,121 @@
 +//
 +// Copyright (C) 2026 The Android Open Source Project
 +//
@@ -332,8 +417,10 @@ index 0000000..5782c1e
 +
 +#include <chrono>
 +#include <cstddef>
++#include <functional>
 +#include <memory>
 +#include <optional>
++#include <set>
 +#include <string>
 +
 +#include "cuttlefish/common/libs/fs/shared_fd.h"
@@ -352,6 +439,10 @@ index 0000000..5782c1e
 +// directory must exist and be private: a canonical path without symbolic
 +// links, owned by this process's user and writable by no one else.
 +//
++// Only this process's user may connect. The socket file has mode 0600
++// whatever the umask, and a connection from a process of another user is
++// closed as soon as it is accepted: it never replaces the current one.
++//
 +// The socket is non-blocking: no call waits. After Listen(), every call
 +// must come from one thread.
 +class CallAudioStateListener {
@@ -365,8 +456,16 @@ index 0000000..5782c1e
 +  // long.
 +  static constexpr std::chrono::milliseconds kAcceptRetryDelay{100};
 +
++  // Returns the user of the process at the other end of |connection|, a
++  // connected socket.
++  using PeerUidReader = std::function<Result<uid_t>(int connection)>;
++  // The user the kernel recorded when the peer connected (SO_PEERCRED).
++  static Result<uid_t> SocketPeerUid(int connection);
++
++  // |peer_uid| decides whose connections are kept: those whose user is
++  // this process's effective user.
 +  static Result<std::unique_ptr<CallAudioStateListener>> Listen(
-+      const std::string& path);
++      const std::string& path, PeerUidReader peer_uid = SocketPeerUid);
 +  // Closes the socket, and removes its file unless another socket has
 +  // replaced it.
 +  ~CallAudioStateListener();
@@ -383,14 +482,22 @@ index 0000000..5782c1e
 +  // When accepting resumes after a failure, if it is paused.
 +  std::optional<Clock::time_point> ResumeTime() const;
 +
-+  // Accepts every waiting connection and returns the newest one, closing
-+  // the others: the newest connection is the modem's current one. Returns a
-+  // closed SharedFD when no connection is waiting.
++  // Accepts every waiting connection and returns the newest one of this
++  // process's user, closing the others: that connection is the modem's
++  // current one. Returns a closed SharedFD when no such connection is
++  // waiting.
 +  SharedFD AcceptNewest();
 +
 + private:
 +  CallAudioStateListener(std::string path, int fd, SharedFD select_fd,
-+                         dev_t dev, ino_t ino);
++                         dev_t dev, ino_t ino, PeerUidReader peer_uid);
++
++  // Whether the peer of |connection| is this process's user. Logs a
++  // rejection once per user, and once per reason the user is unknown.
++  bool IsOwnUser(int connection);
++  // Stops watching the socket for kAcceptRetryDelay, logging |error| unless
++  // it is the one logged last.
++  void Pause(int error, const std::string& what);
 +
 +  const std::string path_;
 +  // The listening socket. accept4() needs the descriptor itself;
@@ -401,17 +508,21 @@ index 0000000..5782c1e
 +  const dev_t dev_;
 +  const ino_t ino_;
 +
++  const PeerUidReader peer_uid_;
++
 +  std::optional<Clock::time_point> resume_time_;
 +  int last_accept_error_ = 0;
++  std::set<uid_t> rejected_uids_;
++  std::string last_peer_uid_error_;
 +};
 +
 +}  // namespace cuttlefish
 diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener_test.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener_test.cpp
 new file mode 100644
-index 0000000..e730dea
+index 0000000..e742982
 --- /dev/null
 +++ b/base/cvd/cuttlefish/host/frontend/webrtc/call_audio_state_listener_test.cpp
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,425 @@
 +//
 +// Copyright (C) 2026 The Android Open Source Project
 +//
@@ -433,18 +544,25 @@ index 0000000..e730dea
 +#include "cuttlefish/host/frontend/webrtc/call_audio_state_listener.h"
 +
 +#include <fcntl.h>
++#include <gmock/gmock.h>
 +#include <gtest/gtest.h>
 +#include <sys/socket.h>
 +#include <sys/stat.h>
 +#include <sys/time.h>
 +#include <sys/un.h>
++#include <sys/wait.h>
 +#include <unistd.h>
 +
++#include <cerrno>
 +#include <chrono>
 +#include <cstring>
 +#include <memory>
 +#include <optional>
 +#include <string>
++#include <vector>
++
++#include "absl/base/log_severity.h"
++#include "absl/log/scoped_mock_log.h"
 +
 +#include "cuttlefish/common/libs/fs/shared_fd.h"
 +#include "cuttlefish/common/libs/fs/shared_select.h"
@@ -455,6 +573,37 @@ index 0000000..e730dea
 +namespace {
 +
 +using namespace std::chrono_literals;
++using ::testing::_;
++using ::testing::HasSubstr;
++
++// The kernel's peer credentials, with the user of chosen connections, by
++// order of acceptance, replaced by another: a stand-in for a process of
++// another user where the test cannot switch users.
++class ForeignPeers {
++ public:
++  explicit ForeignPeers(std::vector<bool> foreign)
++      : foreign_(std::move(foreign)) {}
++
++  CallAudioStateListener::PeerUidReader Reader() {
++    return [this](int connection) -> Result<uid_t> {
++      Result<uid_t> uid = CallAudioStateListener::SocketPeerUid(connection);
++      if (!uid.has_value()) {
++        return uid;
++      }
++      const size_t index = accepted_++;
++      if (index < foreign_.size() && foreign_[index]) {
++        return *uid + kOffset;
++      }
++      return *uid;
++    };
++  }
++
++  static constexpr uid_t kOffset = 4242;
++
++ private:
++  std::vector<bool> foreign_;
++  size_t accepted_ = 0;
++};
 +
 +class CallAudioStateListenerTest : public ::testing::Test {
 + protected:
@@ -520,6 +669,134 @@ index 0000000..e730dea
 +  SharedFD connection = Accept(**listener);
 +  ASSERT_TRUE(connection->IsOpen());
 +  EXPECT_EQ(Receive(connection), true);
++}
++
++TEST_F(CallAudioStateListenerTest, TheSocketIsPrivateWhateverTheUmask) {
++  const mode_t umask_before = umask(0);
++  auto listener = CallAudioStateListener::Listen(path_);
++  umask(umask_before);
++  ASSERT_THAT(listener, IsOk());
++  struct stat st{};
++  ASSERT_EQ(lstat(path_.c_str(), &st), 0);
++  EXPECT_EQ(st.st_mode & 07777, 0600u);
++}
++
++TEST_F(CallAudioStateListenerTest, AConnectionOfAnotherUserIsClosed) {
++  ForeignPeers peers({true});
++  auto listener = CallAudioStateListener::Listen(path_, peers.Reader());
++  ASSERT_THAT(listener, IsOk());
++  SharedFD foreign = Connect();
++  ASSERT_TRUE(foreign->IsOpen()) << foreign->StrError();
++  Send(foreign, true);
++  EXPECT_FALSE(Accept(**listener)->IsOpen());
++  uint8_t byte;
++  EXPECT_LE(foreign->Recv(&byte, 1, 0), 0);  // closed: EOF or ECONNRESET
++}
++
++TEST_F(CallAudioStateListenerTest, AConnectionOfAnotherUserNeverWins) {
++  ForeignPeers peers({false, true});
++  auto listener = CallAudioStateListener::Listen(path_, peers.Reader());
++  ASSERT_THAT(listener, IsOk());
++  SharedFD modem = Connect();
++  SharedFD foreign = Connect();  // newer, but of another user
++  ASSERT_TRUE(modem->IsOpen());
++  ASSERT_TRUE(foreign->IsOpen());
++  Send(modem, true);
++  Send(foreign, false);
++  SharedFD connection = Accept(**listener);
++  ASSERT_TRUE(connection->IsOpen());
++  EXPECT_EQ(Receive(connection), true);
++}
++
++TEST_F(CallAudioStateListenerTest, ARejectedUserIsLoggedOnce) {
++  ForeignPeers peers({true, true, false});
++  auto listener = CallAudioStateListener::Listen(path_, peers.Reader());
++  ASSERT_THAT(listener, IsOk());
++  const std::string uid = std::to_string(geteuid() + ForeignPeers::kOffset);
++  absl::ScopedMockLog log;
++  EXPECT_CALL(log, Log(absl::LogSeverity::kError, _,
++                       HasSubstr("from uid " + uid + ":")))
++      .Times(1);
++  log.StartCapturingLogs();
++  SharedFD first = Connect();
++  EXPECT_FALSE(Accept(**listener)->IsOpen());
++  SharedFD second = Connect();
++  EXPECT_FALSE(Accept(**listener)->IsOpen());
++  SharedFD modem = Connect();
++  EXPECT_TRUE(Accept(**listener)->IsOpen());
++}
++
++TEST_F(CallAudioStateListenerTest, AnUnknownPeerIsClosed) {
++  auto listener = CallAudioStateListener::Listen(
++      path_, [](int) -> Result<uid_t> { return CF_ERR("no credentials"); });
++  ASSERT_THAT(listener, IsOk());
++  SharedFD peer = Connect();
++  ASSERT_TRUE(peer->IsOpen());
++  EXPECT_FALSE(Accept(**listener)->IsOpen());
++}
++
++// A process of another user connecting, for real: the test switches user,
++// which needs root.
++TEST_F(CallAudioStateListenerTest, AnotherUserCannotConnectOrIsClosed) {
++  if (geteuid() != 0) {
++    GTEST_SKIP() << "switching to another user needs root";
++  }
++  constexpr uid_t kOtherUid = 65534;  // nobody
++  auto listener = CallAudioStateListener::Listen(path_);
++  ASSERT_THAT(listener, IsOk());
++  ASSERT_EQ(chmod(dir_.c_str(), 0711), 0);  // the other user may search it
++
++  // Connects as kOtherUid. Returns 100 if the listener kept the
++  // connection; otherwise the child's status: 0 once the listener closed
++  // the connection, 2 if the socket file refused it, 1 or 3 on other
++  // failures.
++  auto connect_as_other = [this, &listener]() {
++    int result[2];
++    if (pipe(result) != 0) {
++      return -1;
++    }
++    const pid_t pid = fork();
++    if (pid == 0) {
++      close(result[0]);
++      if (setgid(kOtherUid) != 0 || setuid(kOtherUid) != 0) {
++        _exit(1);
++      }
++      const int fd = socket(AF_UNIX, SOCK_SEQPACKET, 0);
++      sockaddr_un addr{};
++      addr.sun_family = AF_UNIX;
++      memcpy(addr.sun_path, path_.data(), path_.size());
++      const bool connected =
++          connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) ==
++          0;
++      const int error = errno;
++      const char byte = connected ? 'c' : 'x';
++      (void)write(result[1], &byte, 1);
++      if (!connected) {
++        _exit(error == EACCES ? 2 : 1);
++      }
++      char buffer[16];
++      _exit(recv(fd, buffer, sizeof(buffer), 0) == 0 ? 0 : 3);
++    }
++    close(result[1]);
++    char byte = 0;
++    const bool connected = read(result[0], &byte, 1) == 1 && byte == 'c';
++    close(result[0]);
++    bool accepted = false;
++    if (connected) {
++      accepted = Accept(**listener)->IsOpen();
++    }
++    int status = 0;
++    if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) {
++      return -1;
++    }
++    return accepted ? 100 : WEXITSTATUS(status);
++  };
++
++  // The socket file's mode keeps the other user out.
++  EXPECT_EQ(connect_as_other(), 2);
++  // With the mode loosened, the connection is made, and closed.
++  ASSERT_EQ(chmod(path_.c_str(), 0666), 0);
++  EXPECT_EQ(connect_as_other(), 0);
 +}
 +
 +TEST_F(CallAudioStateListenerTest, AcceptNeverWaits) {
