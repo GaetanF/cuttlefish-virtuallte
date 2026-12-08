@@ -36,10 +36,24 @@ out=$repo/out/test-$distro-$arch
 docker build --platform "linux/$arch" -t "$image" \
   -f "$repo/build/docker/$dockerfile" "$repo/build/docker"
 
+# A container of the daemon's own architecture runs on its kernel, where the
+# sandbox tests must run: they fail, not skip, when Landlock or seccomp is
+# missing. Under emulation (qemu-user, Rosetta) seccomp does not apply
+# faithfully to the emulated system calls: there the tests may skip, and a
+# pass proves nothing about the sandbox (docs/sandbox.md).
+case "$(docker info --format '{{.Architecture}}')" in
+  aarch64|arm64) native=arm64 ;;
+  x86_64|amd64) native=amd64 ;;
+  *) native= ;;
+esac
+sandbox_required=0
+[[ "$arch" == "$native" ]] && sandbox_required=1
+
 mkdir -p "$out"
 docker run --rm --name "cfvl-test-$distro-$arch" \
   --platform "linux/$arch" --network none \
   --user "$(id -u):$(id -g)" \
   -e CFVL_TEST_JOBS="${CFVL_TEST_JOBS:-}" \
+  -e CFVL_SANDBOX_TESTS_REQUIRED="$sandbox_required" \
   -v "$repo:/src:ro" -v "$out:/out" \
   -w /src "$image" /src/scripts/container-test.sh

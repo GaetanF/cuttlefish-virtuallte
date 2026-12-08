@@ -21,7 +21,7 @@
 // tests report.
 //
 // Skipped, with the reason, when the kernel has no Landlock or this process
-// cannot load a seccomp filter.
+// cannot load a seccomp filter, unless CFVL_SANDBOX_TESTS_REQUIRED=1.
 
 #include <fcntl.h>
 #include <gtest/gtest.h>
@@ -58,6 +58,22 @@ namespace fs = std::filesystem;
 using namespace std::chrono_literals;
 
 constexpr auto kTimeout = 20s;
+
+// scripts/test.sh sets CFVL_SANDBOX_TESTS_REQUIRED=1 when the container
+// runs natively: there a kernel without the sandbox is a failure, not a
+// reason to skip.
+bool SandboxRequired() {
+  const char* required = std::getenv("CFVL_SANDBOX_TESTS_REQUIRED");
+  return required && std::string(required) == "1";
+}
+
+#define SKIP_UNLESS_REQUIRED(reason)                                     \
+  do {                                                                   \
+    if (SandboxRequired()) {                                             \
+      FAIL() << (reason) << " (CFVL_SANDBOX_TESTS_REQUIRED=1)";          \
+    }                                                                    \
+    GTEST_SKIP() << (reason);                                            \
+  } while (0)
 
 std::optional<std::string> SandboxUnavailable() {
   const int abi = LandlockAbi();
@@ -376,7 +392,7 @@ class SandboxModemTest : public ::testing::Test {
 
 TEST_F(SandboxModemTest, RunsSandboxedFromStartToStop) {
   if (auto reason = SandboxUnavailable()) {
-    GTEST_SKIP() << *reason;
+    SKIP_UNLESS_REQUIRED(*reason);
   }
   ModemProcess modem(Args(), Env());
   ExpectCallAudioState();
@@ -403,7 +419,7 @@ TEST_F(SandboxModemTest, RunsSandboxedFromStartToStop) {
 
 TEST_F(SandboxModemTest, OpensTheMbimDeviceSandboxed) {
   if (auto reason = SandboxUnavailable()) {
-    GTEST_SKIP() << *reason;
+    SKIP_UNLESS_REQUIRED(*reason);
   }
   // A pseudo-terminal stands in for the cdc-wdm node: a character device
   // that does not know IOCTL_WDM_MAX_COMMAND, so libmbim falls back to its
@@ -445,7 +461,7 @@ TEST_F(SandboxModemTest, OpensTheMbimDeviceSandboxed) {
 
 TEST_F(SandboxModemTest, KeepsRunningThroughTimeoutsAndReconnects) {
   if (auto reason = SandboxUnavailable()) {
-    GTEST_SKIP() << *reason;
+    SKIP_UNLESS_REQUIRED(*reason);
   }
   // An MBIM node that never answers: libmbim's open times out after the
   // backend's 10 s, on GLib's threads, under the sandbox.

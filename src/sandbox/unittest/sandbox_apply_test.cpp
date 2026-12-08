@@ -20,7 +20,8 @@
 // modem supports (Debian 12's 6.1 has ABI 2, Debian 13's 6.12 has ABI 6).
 //
 // The cases are skipped, with the reason, when the kernel has no Landlock or
-// does not let this process load a seccomp filter (some container runtimes).
+// does not let this process load a seccomp filter (some container runtimes),
+// unless CFVL_SANDBOX_TESTS_REQUIRED=1, where they fail.
 
 #include <fcntl.h>
 #include <gtest/gtest.h>
@@ -131,16 +132,33 @@ std::string ExitDescription(const Outcome& outcome) {
 // kernels supported, when this kernel is at least as new.
 constexpr int kKernelAbi = 1 << 30;
 
+// scripts/test.sh sets CFVL_SANDBOX_TESTS_REQUIRED=1 when the container
+// runs natively: there a kernel without the sandbox is a failure, not a
+// reason to skip.
+bool SandboxRequired() {
+  const char* required = std::getenv("CFVL_SANDBOX_TESTS_REQUIRED");
+  return required && std::string(required) == "1";
+}
+
+#define SKIP_UNLESS_REQUIRED(reason)                                     \
+  do {                                                                   \
+    if (SandboxRequired()) {                                             \
+      FAIL() << (reason) << " (CFVL_SANDBOX_TESTS_REQUIRED=1)";          \
+    }                                                                    \
+    GTEST_SKIP() << (reason);                                            \
+  } while (0)
+
 class SandboxApplyTest : public ::testing::TestWithParam<int> {
  protected:
   void SetUp() override {
     const int abi = LandlockAbi();
     if (abi < kMinLandlockAbi) {
-      GTEST_SKIP() << "Landlock is unavailable on this kernel (" << abi
-                   << ": " << std::strerror(-abi) << ")";
+      SKIP_UNLESS_REQUIRED("Landlock is unavailable on this kernel (" +
+                           std::to_string(abi) + ": " +
+                           std::strerror(-abi) + ")");
     }
     if (auto reason = SeccompUnavailable()) {
-      GTEST_SKIP() << *reason;
+      SKIP_UNLESS_REQUIRED(*reason);
     }
     if (GetParam() != kKernelAbi && GetParam() > abi) {
       GTEST_SKIP() << "the kernel's Landlock ABI is " << abi << ", below "
