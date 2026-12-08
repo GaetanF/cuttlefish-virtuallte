@@ -16,8 +16,12 @@
 #include "cuttlefish/host/commands/modem_simulator/call_audio_notifier.h"
 
 #include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 
 #include <algorithm>
+#include <cerrno>
+#include <cstring>
 #include <utility>
 
 #include "absl/log/log.h"
@@ -36,11 +40,32 @@ CallAudioNotifier::CallAudioNotifier(SharedFD fd,
   looper_.Post([this] { Heartbeat(); });
 }
 
+CallAudioNotifier::CallAudioNotifier(SocketPath socket_path,
+                                     std::chrono::milliseconds heartbeat,
+                                     std::chrono::milliseconds backoff_start,
+                                     std::chrono::milliseconds backoff_cap)
+    : heartbeat_(heartbeat),
+      socket_path_(std::move(socket_path.path)),
+      backoff_start_(backoff_start),
+      backoff_cap_(std::max(backoff_start, backoff_cap)),
+      backoff_(backoff_start) {
+  // A frontend that does not listen yet is normal: it may start later.
+  LOG(INFO) << "Sending the call audio state to " << socket_path_
+            << " whenever the WebRTC frontend listens there";
+  looper_.Post([this] { Connect(); });
+  looper_.Post([this] { Heartbeat(); }, heartbeat_);
+}
+
 CallAudioNotifier::~CallAudioNotifier() {
   looper_.Stop();
   // Release the call audio now rather than after the frontend's timeout.
   const auto message = modem_call_audio::Encode(false);
-  (void)fd_->Write(message.data(), message.size());
+  if (socket_path_.empty()) {
+    (void)fd_->Write(message.data(), message.size());
+  } else if (fd_->IsOpen()) {
+    (void)fd_->Send(message.data(), message.size(),
+                    MSG_NOSIGNAL | MSG_DONTWAIT);
+  }
 }
 
 bool CallAudioNotifier::AudioRequired(
@@ -96,6 +121,31 @@ void CallAudioNotifier::Send() {
     audio_required = audio_required_;
   }
   const auto message = modem_call_audio::Encode(audio_required);
+  if (!socket_path_.empty()) {
+    if (!fd_->IsOpen()) {
+      return;  // sent on the next connection
+    }
+    const ssize_t sent = fd_->Send(message.data(), message.size(),
+                                   MSG_NOSIGNAL | MSG_DONTWAIT);
+    if (sent == static_cast<ssize_t>(message.size())) {
+      send_failure_logged_ = false;
+      delivered_ = true;
+      backoff_ = backoff_start_;
+      return;
+    }
+    const int error = sent < 0 ? fd_->GetErrno() : EMSGSIZE;
+    if (error == EAGAIN || error == EWOULDBLOCK) {
+      // The frontend is not reading: dropped, the next heartbeat tries again.
+      if (!send_failure_logged_) {
+        LOG(WARNING) << "Failed to send the call audio state: "
+                     << std::strerror(error);
+        send_failure_logged_ = true;
+      }
+      return;
+    }
+    Disconnect(std::strerror(error));
+    return;
+  }
   if (!fd_->Write(message.data(), message.size()).has_value()) {
     // EAGAIN: the frontend is not reading. Anything else: it is gone. Either
     // way the next heartbeat tries again.
@@ -112,6 +162,48 @@ void CallAudioNotifier::Send() {
 void CallAudioNotifier::Heartbeat() {
   Send();
   looper_.Post([this] { Heartbeat(); }, heartbeat_);
+}
+
+void CallAudioNotifier::Connect() {
+  // Non-blocking, so that a frontend with a full backlog cannot stall the
+  // looper: the connection then fails with EAGAIN and is tried again.
+  SharedFD fd = SharedFD::Socket(
+      AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  if (fd->IsOpen()) {
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    // The path fits: CallAudioStateSocketError() checked it at startup.
+    socket_path_.copy(address.sun_path, sizeof(address.sun_path) - 1);
+    if (fd->Connect(reinterpret_cast<const sockaddr*>(&address),
+                    sizeof(address)) == 0) {
+      fd_ = std::move(fd);
+      delivered_ = false;
+      send_failure_logged_ = false;
+      LOG(INFO) << "Connected to the call audio state socket " << socket_path_;
+      Send();  // the current state, at once
+      return;
+    }
+  }
+  // No listener yet, or a listener that went away: no log for each attempt.
+  looper_.Post([this] { Connect(); }, backoff_);
+  backoff_ = std::min(backoff_ * 2, backoff_cap_);
+}
+
+void CallAudioNotifier::Disconnect(const std::string& reason) {
+  LOG(WARNING) << "Disconnected from the call audio state socket "
+               << socket_path_ << ": " << reason;
+  fd_->Close();
+  fd_ = SharedFD();
+  // A frontend that restarted may already listen again: after a connection
+  // that delivered a message, try at once. A connection that delivered
+  // nothing backs off, so that a listener that drops every connection cannot
+  // make this loop.
+  auto delay = std::chrono::milliseconds(0);
+  if (!delivered_) {
+    delay = backoff_;
+    backoff_ = std::min(backoff_ * 2, backoff_cap_);
+  }
+  looper_.Post([this] { Connect(); }, delay);
 }
 
 }  // namespace cuttlefish

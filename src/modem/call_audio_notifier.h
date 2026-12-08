@@ -17,6 +17,7 @@
 
 #include <chrono>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include "cuttlefish/common/libs/fs/shared_fd.h"
@@ -34,8 +35,26 @@ namespace cuttlefish {
 // heartbeat.
 class CallAudioNotifier {
  public:
+  // Sends on |fd|, a connected SOCK_SEQPACKET socket.
   CallAudioNotifier(SharedFD fd, std::chrono::milliseconds heartbeat =
                                      modem_call_audio::kHeartbeat);
+
+  static constexpr std::chrono::milliseconds kBackoffStart{100};
+
+  // Connects to the frontend's listening SOCK_SEQPACKET socket at
+  // |socket_path| (docs/call-audio-state.md). While there is no connection,
+  // it tries again after |backoff_start|, doubling the delay up to
+  // |backoff_cap|. On every connection it sends the current state at once.
+  // When a send fails other than for a full socket, it drops the connection
+  // and connects again, at once if the connection had delivered a message.
+  struct SocketPath {
+    std::string path;
+  };
+  CallAudioNotifier(
+      SocketPath socket_path,
+      std::chrono::milliseconds heartbeat = modem_call_audio::kHeartbeat,
+      std::chrono::milliseconds backoff_start = kBackoffStart,
+      std::chrono::milliseconds backoff_cap = modem_call_audio::kHeartbeat);
   ~CallAudioNotifier();
 
   CallAudioNotifier(const CallAudioNotifier&) = delete;
@@ -55,9 +74,19 @@ class CallAudioNotifier {
   void Set(bool audio_required);
   void Send();
   void Heartbeat();
+  // Socket path mode only, on the looper.
+  void Connect();
+  void Disconnect(const std::string& reason);
 
+  // In socket path mode, the current connection: closed while there is none.
   SharedFD fd_;
   const std::chrono::milliseconds heartbeat_;
+  const std::string socket_path_;  // empty: fd_ was given
+  const std::chrono::milliseconds backoff_start_{};
+  const std::chrono::milliseconds backoff_cap_{};
+  std::chrono::milliseconds backoff_{};  // looper only
+  // Whether the current connection delivered a message. Looper only.
+  bool delivered_ = false;
   std::mutex mutex_;
   bool audio_required_ = false;       // guarded by mutex_
   bool send_failure_logged_ = false;  // looper only

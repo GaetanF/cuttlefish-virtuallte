@@ -230,6 +230,7 @@ if(BUILD_TESTING)
   set(CFVL_MODEM_TESTS
     at_redact_test
     call_audio_notifier_test
+    call_audio_socket_test
     command_parser_test
     external_modem_config_test
     mbim_at_test
