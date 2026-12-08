@@ -219,6 +219,73 @@ target_link_libraries(modem-mbim
   PRIVATE cfvl_copts modem_core cfvl_sandbox PkgConfig::GFLAGS)
 cfvl_warnings_strict(modem-mbim)
 
+# --- Dispatchers (docs/activation.md): the farm's bin/modem_simulator and
+# bin/webRTC. Our code, the C++ standard library (linked statically, as
+# libgcc) and glibc: nothing else, so that a dispatcher starts fast and
+# depends on no library version.
+set(CFVL_PREFIX "/usr/lib/cuttlefish-virtuallte" CACHE STRING
+  "Installation directory of cuttlefish-virtuallte (bin/, dispatch/, compat/)")
+add_library(cfvl_dispatch STATIC
+  src/dispatch/activation.cpp
+  src/dispatch/alsa.cpp
+  src/dispatch/compat.cpp
+  src/dispatch/dispatcher.cpp
+  src/dispatch/farm.cpp
+  src/dispatch/files.cpp
+  src/dispatch/host.cpp
+  src/dispatch/json.cpp
+  src/dispatch/runtime.cpp
+  src/dispatch/sha256.cpp)
+target_include_directories(cfvl_dispatch
+  PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(cfvl_dispatch
+  SYSTEM PUBLIC ${TL_EXPECTED_INCLUDE_DIR})
+target_compile_definitions(cfvl_dispatch PUBLIC CFVL_PREFIX="${CFVL_PREFIX}")
+target_link_libraries(cfvl_dispatch
+  PRIVATE cfvl_copts
+  PUBLIC cfvl_instance_env)
+cfvl_warnings_strict(cfvl_dispatch)
+
+# cfvl_dispatcher(<target> <role> <output dir> [definitions...]): one
+# dispatcher binary, named as the program it stands for.
+function(cfvl_dispatcher target role name dir)
+  add_executable(${target} src/dispatch/main.cpp)
+  set_target_properties(${target} PROPERTIES
+    OUTPUT_NAME ${name}
+    RUNTIME_OUTPUT_DIRECTORY ${dir})
+  target_compile_definitions(${target} PRIVATE CFVL_DISPATCH_ROLE=${role}
+    ${ARGN})
+  target_link_libraries(${target} PRIVATE cfvl_copts cfvl_dispatch)
+  target_link_options(${target} PRIVATE -static-libstdc++ -static-libgcc)
+  cfvl_warnings_strict(${target})
+endfunction()
+# Role values: cuttlefish::dispatch::Role (0: modem, 1: webRTC).
+cfvl_dispatcher(dispatch-modem 0 modem_simulator
+  ${CMAKE_CURRENT_BINARY_DIR}/dispatch)
+cfvl_dispatcher(dispatch-webrtc 1 webRTC
+  ${CMAKE_CURRENT_BINARY_DIR}/dispatch)
+
+# The compatibility manifest (docs/compatibility.md), generated from the
+# vendored run_cvd v1.57.15 sources.
+set(CFVL_RUN_CVD_LAUNCH
+  ${CF_DIR}/cuttlefish/host/commands/run_cvd/launch)
+add_custom_command(
+  OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/compat/manifest.json
+  COMMAND ${CMAKE_COMMAND}
+    -DTEMPLATE=${CMAKE_CURRENT_SOURCE_DIR}/compat/manifest.json.in
+    -DMODEM_SRC=${CFVL_RUN_CVD_LAUNCH}/modem.cpp
+    -DSTREAMER_SRC=${CFVL_RUN_CVD_LAUNCH}/streamer.cpp
+    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/compat/manifest.json
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/generate-compat-manifest.cmake
+  DEPENDS
+    ${CMAKE_CURRENT_SOURCE_DIR}/compat/manifest.json.in
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/generate-compat-manifest.cmake
+    ${CFVL_RUN_CVD_LAUNCH}/modem.cpp
+    ${CFVL_RUN_CVD_LAUNCH}/streamer.cpp
+  COMMENT "Generating the compatibility manifest")
+add_custom_target(compat-manifest ALL
+  DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/compat/manifest.json)
+
 # --- Unit tests (src/modem/unittest), run with ctest. One test binary per
 # *_test.cpp, as upstream's cf_cc_test rules build them. Tests get the compile
 # options of upstream's cf_cc_test (the shared COPTS, no -Werror).

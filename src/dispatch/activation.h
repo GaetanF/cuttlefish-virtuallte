@@ -1,0 +1,86 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+
+#include <sys/types.h>
+
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "dispatch/host.h"
+#include "tl/expected.hpp"
+
+// The activation file of a Cuttlefish instance,
+// <etc_dir>/instance-<N>.conf: its format and its checks
+// (docs/activation.md).
+namespace cuttlefish::dispatch {
+
+enum class AudioTransport { kSocket, kDevice };
+
+struct Activation {
+  std::string path;
+  int instance = 0;
+  std::string user;
+  std::string mbim_device;  // as written
+  AudioTransport transport = AudioTransport::kSocket;
+  std::string audio;  // audio_socket or audio_device, as written
+  bool sandbox = true;
+  bool allow_unqualified_host = false;
+};
+
+inline constexpr size_t kMaxSocketPathLength = 107;  // sun_path minus NUL
+
+std::string ActivationPath(const Host& host, int instance);
+
+// Parses the contents of an activation file. Syntax and values only: the
+// files, devices and users it names are not looked up.
+tl::expected<Activation, std::string> ParseActivation(const Host& host,
+                                                      const std::string& path,
+                                                      std::string_view text,
+                                                      int instance);
+
+// The activation of `instance`: nullopt when its file does not exist (the
+// instance is native). Any other condition, including a file that cannot be
+// read, is an error: a regular file, not a symbolic link, owned by
+// host.etc_owner and writable by nobody else.
+tl::expected<std::optional<Activation>, std::string> LoadActivation(
+    const Host& host, int instance);
+
+// The MBIM device of an activation: the character device its path resolves
+// to.
+struct MbimDevice {
+  std::string canonical;
+  dev_t rdev = 0;
+};
+tl::expected<MbimDevice, std::string> ResolveMbimDevice(const Activation& a);
+
+// The canonical path of an audio socket: its directory resolved when it
+// exists (the socket itself may not exist yet), else the path as written,
+// which ParseActivation has checked has no ".", ".." or empty component.
+std::string CanonicalSocketPath(const std::string& path);
+
+// Checks every activation file under host.etc_dir together, for the
+// management CLI: each file must load; its user must exist and have the
+// cuttlefish-virtuallte group; no two may name the same MBIM device (by
+// device number when it exists, by path otherwise), the same sound card, or
+// the same audio socket. Returns one message per problem, empty when all is
+// well.
+std::vector<std::string> ValidateActivations(const Host& host);
+
+}  // namespace cuttlefish::dispatch

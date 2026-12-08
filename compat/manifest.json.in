@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "comment": "Generated at build time by cmake/generate-compat-manifest.cmake from compat/manifest.json.in and the vendored run_cvd sources. docs/compatibility.md describes every field.",
+  "upstream": {
+    "repository": "https://github.com/google/android-cuttlefish",
+    "tag": "v1.57.15",
+    "commit": "de4c8b977427d96cb387876232f8492e1a765960"
+  },
+  "cuttlefish_base": {
+    "min_version": "1.57.15~",
+    "below_version": "1.58~"
+  },
+  "qualified_hosts_status": "to fill at qualification: no host build is qualified yet",
+  "qualified_hosts": [],
+  "argv_flags": {
+    "modem_simulator": {
+      "source": "@MODEM_SOURCE@",
+      "flags": [@MODEM_FLAGS@]
+    },
+    "webRTC": {
+      "source": "@STREAMER_SOURCE@",
+      "flags": [@WEBRTC_FLAGS@]
+    }
+  },
+  "config_keys": {
+    "modem_simulator": [
+      {"key": "root_dir", "type": "string"},
+      {"key": "instances.<id>.modem_simulator_host_id", "type": "integer"},
+      {"key": "instances.<id>.ril_ipaddr", "type": "string"},
+      {"key": "instances.<id>.ril_prefixlen", "type": "unsigned"},
+      {"key": "instances.<id>.ril_gateway", "type": "string"},
+      {"key": "instances.<id>.ril_dns", "type": "string"}
+    ],
+    "webRTC": [
+      {"key": "instances.<id>.enable_audio", "type": "boolean"}
+    ],
+    "dispatcher": [
+      {"key": "instances.<id>.enable_audio", "type": "boolean"}
+    ]
+  }
+}
