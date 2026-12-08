@@ -20,6 +20,7 @@ real LTE modem exposed through MBIM, instead of the simulated modem.
 | `src/cuttlefish/` | our own headers that the modem includes under upstream paths |
 | `src/config/` | reader of the Cuttlefish instance configuration used by the modem |
 | `src/seam/` | the few upstream library functions the modem calls, copied from v1.57.15 |
+| `src/sandbox/` | the modem's own sandbox: Landlock, seccomp, no_new_privs (`docs/sandbox.md`) |
 | `third_party/cuttlefish/` | Cuttlefish library subset, vendored at v1.57.15 (local fixes listed in `UPSTREAM.md`) |
 | `third_party/abseil-cpp/` | pinned Abseil release tarball |
 | `build/docker/` | build images, one per Debian release |

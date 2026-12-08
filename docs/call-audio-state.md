@@ -103,7 +103,11 @@ startup when:
 - it is not an absolute path;
 - it is longer than a UNIX socket address holds (107 bytes on Linux, the size
   of `sun_path` minus its terminating NUL);
-- both `MODEM_CALL_AUDIO_STATE_SOCKET` and `-call_audio_state_fd` are given.
+- both `MODEM_CALL_AUDIO_STATE_SOCKET` and `-call_audio_state_fd` are given;
+- with the modem's sandbox enabled (`docs/sandbox.md`), the path is not
+  canonical (`//`, `.` or `..`), is under `/proc`, `/sys` or `/dev`, or its
+  directory is a shared one (`/`, `/tmp`, `/run`, `/var/run`, `/var/tmp`,
+  `/dev/shm`). The socket itself need not exist yet.
 
 A missing or refused listener is not an error, and other connection errors
 are logged but not fatal (see above).
@@ -118,5 +122,9 @@ needed for the whole life of the process, not only at startup:
 - write permission on the socket file, which `connect` requires;
 - in a sandbox that restricts connecting to pathname UNIX sockets, the right
   to connect to this path.
+
+The modem's own sandbox (`docs/sandbox.md`) allows the system calls. Its
+Landlock rules need no entry for the socket: Landlock, up to ABI 6, does not
+mediate `connect()` to a pathname socket.
 
 Nothing is created or removed by the modem: the frontend owns the socket file.

@@ -123,6 +123,7 @@ cmake --build out/build --target modem-mbim
 | gflags | Debian (`libgflags-dev`) | shared |
 | fmt | Debian (`libfmt-dev`: 9.1 on bookworm, 10.1 on trixie) | shared |
 | tinyxml2 | Debian (`libtinyxml2-dev`) | shared |
+| libseccomp | Debian (`libseccomp-dev`: 2.5.4 on bookworm, 2.6.0 on trixie); runtime package `libseccomp2` | shared |
 | tl-expected | Debian (`libexpected-dev`), header only | — |
 | googletest | Debian (`libgtest-dev`: 1.12.1 on bookworm, 1.16.0 on trixie), tests only | static |
 
@@ -132,11 +133,14 @@ both releases its `absl::string_view` is not `std::string_view`.
 CMake targets:
 - `cfvl_libbase`, `cfvl_cuttlefish`: the vendored code;
 - `cfvl_config`: the instance configuration reader;
+- `cfvl_sandbox`: the modem's sandbox (`docs/sandbox.md`). Landlock is
+  used through its system calls and the kernel uapi header, with no library;
 - `modem_core`: static library with everything of the modem except `main()`;
   tests link it;
 - `modem-mbim`: the binary. Its file is named `modem_simulator`;
 - one target per test binary, named after its source file (`service_test`,
-  `mbim_sim_test`, ...), when `BUILD_TESTING` is on.
+  `mbim_sim_test`, `sandbox_apply_test`, ...), when `BUILD_TESTING` is on,
+  and `sandbox_probe`, a helper that `sandbox_apply_test` runs.
 
 ## Why the file is named modem_simulator
 
@@ -152,11 +156,19 @@ conflict with the official file. The dispatcher runs it by that path.
 
 | Release | Arch | libmbim | Built | Tested | Qualified |
 |---|---|---|---|---|---|
-| bookworm | arm64 | 1.28.2 | yes | unit tests (22 binaries, 397 cases), start-up smoke test | no |
+| bookworm | arm64 | 1.28.2 | yes | unit tests (25 binaries, 460 cases, sandbox tests included, none skipped), start-up smoke test | no |
 | bookworm | amd64 | 1.28.2 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time; run before the call audio state socket tests were added, not re-run since), start-up smoke test | no |
-| trixie | arm64 | 1.32.0 | yes | unit tests (22 binaries, 397 cases), start-up smoke test | no |
+| trixie | arm64 | 1.32.0 | yes | unit tests (25 binaries, 460 cases, sandbox tests included, none skipped), start-up smoke test | no |
 | trixie | amd64 | 1.32.0 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time; run before the call audio state socket tests were added, not re-run since), start-up smoke test | no |
-| trixie + libmbim 1.31.2 (Ubuntu build) | arm64 | 1.31.2 | yes | unit tests (22 binaries, 397 cases) | no |
+| trixie + libmbim 1.31.2 (Ubuntu build) | arm64 | 1.31.2 | yes | unit tests (25 binaries, 460 cases, sandbox tests included, none skipped) | no |
+
+The arm64 runs used Docker on an OrbStack Linux 7.2 kernel (Landlock ABI
+10, nested seccomp allowed), with the default container seccomp profile and
+no `--privileged`. `sandbox_apply_test` also runs at Landlock ABIs 6 and 2,
+those of Debian 13's and Debian 12's kernels, on that newer kernel. No run
+on a real 6.1 or 6.12 kernel yet. The sandbox tests skip, with the reason,
+on a kernel without Landlock or where seccomp cannot be loaded. The amd64
+rows predate the sandbox, and its tests were not run emulated.
 
 The unit tests replace no device test: the MBIM device is a fake transport.
 The smoke test starts the binary with a config file and one listening socket.
