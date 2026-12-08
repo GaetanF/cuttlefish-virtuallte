@@ -55,22 +55,44 @@ anyway; this only matters if the patched binary runs for one.
 | `MODEM_AUDIO_DEVICE` | ALSA PCM name (for example `hw:2,0`, `plughw:CARD=Modem`). Selects `ModemAlsaBridge`. |
 | `MODEM_CALL_AUDIO_STATE_SOCKET` | Absolute path `webRTC` listens on for the modem's call state. Required with, and only with, `MODEM_AUDIO_DEVICE`. |
 
-A variable counts as set when it is in the environment, even empty. Each of
-these is an error: `webRTC` logs `Invalid modem call audio setting: <why>`
-(or the listener's error) and exits with status 1, before it starts any
-thread:
+A variable counts as set when it is in the environment, even empty. With
+none set, nothing changes (native mode, above); with exactly one complete
+transport, call audio runs. Every other setting is fatal (below).
 
-- a variable set but empty;
-- `MODEM_AUDIO_SOCKET` or `MODEM_CALL_AUDIO_STATE_SOCKET` not absolute, or
-  longer than 107 bytes (a UNIX socket address);
-- `MODEM_AUDIO_SOCKET` and `MODEM_AUDIO_DEVICE` both set;
-- `MODEM_AUDIO_DEVICE` without `MODEM_CALL_AUDIO_STATE_SOCKET`;
-- `MODEM_CALL_AUDIO_STATE_SOCKET` without `MODEM_AUDIO_DEVICE`, alone or with
-  `MODEM_AUDIO_SOCKET` (the socket transport carries its own START and STOP);
-- any of them with the instance's audio disabled (`enable_audio` false);
-- a call state socket that cannot be bound (see the listener below);
-- `-modem_call_audio_state_fd` on the command line, alone or with
-  `MODEM_CALL_AUDIO_STATE_SOCKET`.
+### Configuration errors
+
+Each of these makes `webRTC` log one line and exit with status 1, at startup
+and before it starts any thread:
+
+```
+Invalid modem call audio setting: <what is wrong>: <how to correct it>
+```
+
+Every message names the variable (or flag) at fault and says how to correct
+it. The second column is what the validated build (the fork,
+`patches/reference/webrtc.diff`, with its modified `run_cvd`) did with the
+same input. In the validated build, `run_cvd` checked part of the setting
+before `webRTC` ran; `webRTC` itself logged and went on without modem call
+audio. Here there is no modified `run_cvd`, and an invalid setting is never
+a silent fallback: the instance does not start its frontend, rather than run
+without the call audio it was configured for.
+
+| Condition | Validated build | Now | How to correct it |
+|---|---|---|---|
+| `MODEM_AUDIO_SOCKET`, `MODEM_AUDIO_DEVICE` or `MODEM_CALL_AUDIO_STATE_SOCKET` set but empty | treated as unset | fatal | unset it, or give it a value |
+| any of the three set while the instance's audio is disabled (`enable_audio` false) | warning; `webRTC`, display included, ran without call audio | fatal: the instance has no frontend | create the instance with `enable_audio`, or unset the variables |
+| `MODEM_AUDIO_SOCKET` and `MODEM_AUDIO_DEVICE` both set | `run_cvd` refused it; `webRTC` alone logged and went on | fatal | set only one transport |
+| `MODEM_AUDIO_DEVICE` without `MODEM_CALL_AUDIO_STATE_SOCKET` | `webRTC` logged and went on without call audio | fatal | set `MODEM_CALL_AUDIO_STATE_SOCKET` |
+| `MODEM_CALL_AUDIO_STATE_SOCKET` without `MODEM_AUDIO_DEVICE` (alone or with `MODEM_AUDIO_SOCKET`) | the state descriptor was dropped: the socket transport has no state channel | fatal | set `MODEM_AUDIO_DEVICE` too, or unset `MODEM_CALL_AUDIO_STATE_SOCKET` |
+| `MODEM_AUDIO_SOCKET` or `MODEM_CALL_AUDIO_STATE_SOCKET` relative, or longer than 107 bytes (a UNIX socket address) | the audio socket was retried and failed at each connect; the state path did not exist | fatal | give an absolute path of at most 107 bytes |
+| `MODEM_CALL_AUDIO_STATE_SOCKET` that cannot be bound: its directory missing, not canonical, owned by another user or writable by group or others; something other than a socket at the path; `bind` failing | did not exist (`run_cvd` made a socket pair) | fatal; the message gives the variable, its value and the listener's reason | create the directory before `webRTC` starts, owned by `webRTC`'s user with mode 0700, and leave nothing but a stale socket at the path |
+| `-modem_call_audio_state_fd` on the command line, alone or with `MODEM_CALL_AUDIO_STATE_SOCKET` | how the modified `run_cvd` passed the state | fatal | drop the flag; set `MODEM_CALL_AUDIO_STATE_SOCKET` |
+
+The validated path, audio enabled and one complete transport, behaves as in
+the validated build. The dispatcher (T7) validates the same conditions up
+front, before it starts anything (audio enabled, values not empty, exactly
+one complete transport, the path rules and the per-instance directory), so
+these errors are a second line that a correct launch never reaches.
 
 These were checked on the built binary, with a minimal instance
 configuration: each case logs its message and exits with status 1, and with
