@@ -121,12 +121,16 @@ set -e
 if [[ $status -eq 0 ]]; then
   install -m 0755 bazel-bin/cuttlefish/host/frontend/webrtc/webRTC /out/webRTC
   ldd /out/webRTC > /out/ldd.txt
+  # What identifies the binary once stripped.
+  readelf -n /out/webRTC | sed -n 's/^ *Build ID: //p' > /out/build-id.txt
 fi
 
 if [[ $status -eq 0 && "$tests" == 1 ]]; then
-  # Every test of the webRTC package: upstream's and the call audio ones.
+  # Every test of the webRTC package: upstream's and the call audio ones,
+  # run again even when Bazel holds a result for them.
   set +e
-  bazel test "${bazel_flags[@]}" //cuttlefish/host/frontend/webrtc/... \
+  bazel test "${bazel_flags[@]}" --nocache_test_results \
+    //cuttlefish/host/frontend/webrtc/... \
     2>&1 | tee /out/test.log
   status=${PIPESTATUS[0]}
   set -e

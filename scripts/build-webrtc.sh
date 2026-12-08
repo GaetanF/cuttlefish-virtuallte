@@ -190,6 +190,8 @@ end=$(date +%s)
   echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "build and test time: $((end - start)) s"
   echo "status: $status"
+  echo "webRTC build id: $(cat "$out/build-id.txt" 2>/dev/null || echo unknown)"
+  echo "tests: $(grep -E '^Executed [0-9]+ out of [0-9]+ tests?' "$out/test.log" 2>/dev/null | tail -n 1 || echo unknown)"
   echo "bazel flags:"
   sed 's/^/  /' "$out/bazel-flags.txt" 2>/dev/null || true
 } > "$out/build-info.txt"
