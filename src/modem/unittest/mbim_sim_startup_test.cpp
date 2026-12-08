@@ -498,7 +498,7 @@ TEST_F(MbimSimStartupTest, SimRejectedThenRadio) {
   ExpectFinalState(RunHalPass());
 }
 
-// Documents the accepted hot-swap limit (doc/external_modem.md §7): a SIM
+// Documents the accepted hot-swap limit (doc/external_modem.md §5): a SIM
 // answer that comes after Android settled on "absent" is not announced while
 // the radio stays on. Only a real radio transition makes Android read the SIM
 // again.

@@ -7,8 +7,7 @@ serves or through a standard ALSA sound device.
 
 VirtualLTE is one such modem. `virtuallte_voice_contract.md` is the contract it
 implements. That contract is a vendor extension and is frozen (v1). This note
-is not specific to it. Building and installing the Debian package of this
-branch is described in `debian_package.md`.
+is not specific to it.
 
 ## 1. Configuration
 
@@ -63,7 +62,7 @@ The modem's answer is logged once, for example "MBIM modem voice service:
 call control, DTMF, mute". A call indication also proves call control, so
 answering or hanging up that call needs no query. It does not prove DTMF or
 mute, which still wait for the capability answer. `ATA`, `ATH`, `AT+CHLD` and
-`AT+VTS` never make the AT answer wait (§8): they are answered `OK` at once,
+`AT+VTS` never make the AT answer wait (§6): they are answered `OK` at once,
 or `+CME ERROR: 4` when the modem is already known not to support them, and
 the request is sent once the capabilities are known (dropped with a warning
 if they do not allow it).
@@ -199,147 +198,9 @@ The frontend then sees, and only when the variable is set:
 
 `modem_simulator` needs nothing new: it writes to an inherited socket.
 
-**Dependencies.** `webRTC` links the system's libasound, found through
-`pkg-config` (`@system_alsa`, `cuttlefish/host/frontend/webrtc/alsa_system.bzl`).
-`libasound2-dev` is declared in `base/debian/control` and in the CI actions.
-The runtime dependency comes from `${shlibs:Depends}`.
+**Dependencies.** `webRTC` links the system's libasound (alsa-lib, found through `pkg-config`).
 
-## 5. Validated
-
-Run on Linux, without a device and without the sandbox, with Bazel 8.5.1, on
-2026-12-05. These are the default CI settings (dynamic mode) with the format,
-clang-tidy and DWYU checks enabled.
-
-**T7 tree, x86_64 (Ubuntu 24.04 container, libmbim 1.31.2).** These results
-predate T8.
-`//cuttlefish/host/frontend/webrtc:all`,
-`//cuttlefish/host/commands/modem_simulator/...`,
-`//cuttlefish/host/commands/process_sandboxer/...` and
-`//cuttlefish/host/commands/run_cvd/...` all pass, 262 test targets in all.
-
-| Suite | Result |
-|---|---|
-| `modem_audio_bridge_test` | 14/14 |
-| `modem_audio_router_test` | 5/5 |
-| `mbim_registration_test`, `mbim_backend_test`, `mbim_sms_backend_test`, `mbim_radio_test`, `mbim_at_test` | 10, 16, 13, 7, 3: all pass |
-| `mbim_data_test` (T5) | 19/19 |
-| `mbim_sms_test` (T6) | 13/13 |
-| `mbim_call_test` (T7) | 14/14 |
-| `service_test`, `command_parser_test`, `pdu_parser_test` (non-regression of the existing AT modem) | 52, 9, 5: all pass |
-| Build of `webRTC`, `modem_simulator`, `process_sandboxer`, `run_cvd` | OK |
-| `bazel build --nobuild //cuttlefish/package:cvd` | OK |
-
-**aarch64 (Debian bookworm container, libmbim 1.28.2).**
-`//cuttlefish/host/commands/modem_simulator/...` builds, and its 53 test
-targets pass. This includes all MBIM suites, format, clang-tidy and DWYU.
-
-**T8 (generic external modem and ALSA), aarch64 (Debian bookworm container,
-libmbim 1.28.2, alsa-lib 1.2.8).** The tables above are the T7 results; the
-T8 changes were checked on this platform only:
-
-| Suite | Result |
-|---|---|
-| `//cuttlefish/host/commands/modem_simulator/...` with the T8 changes, including `mbim_call_test` (new capability cases) and `call_audio_notifier_test` | 58 test targets pass |
-| `modem_alsa_bridge_test` (null PCM), `call_audio_notifier_test` | pass, 10 runs each without a flake |
-| Native subset after the ALSA commit, format, clang-tidy and DWYU included | 61/61 |
-| `alsa_device_test` and the `alsa_device` format and clang-tidy checks | pass |
-
-Not built for T8, so their format, clang-tidy and DWYU checks never ran
-either: webRTC `main.cpp`, `run_cvd` (`launch/streamer.cpp`, `launch/modem.cpp`,
-`modem_call_audio_socket_pair`, `main.cc`), and `process_sandboxer`'s
-`sandbox_manager.cpp` and `policies/webrtc.cpp`. They need `libunwind`, which
-does not build on aarch64, and Bazel under amd64 emulation did not finish.
-They must be built and tested on an x86_64 host before merging (§6, item 13).
-
-### libmbim
-
-- `modem_simulator` always links the system's libmbim-glib, found through
-  `pkg-config`, and this is part of the `cvd` package. The build dependency is
-  declared:
-  - `libmbim-glib-dev (>= 1.28)` in `base/debian/control`;
-  - `libmbim-glib-dev` and `pkg-config` in the `run-cvd-unit-tests` and
-    `bazel-9-readiness` CI actions.
-  
-  The runtime dependency comes from `${shlibs:Depends}`.
-- Supported: libmbim 1.28 and later. Every libmbim symbol the code uses exists
-  in the 1.28.0 headers (Ubuntu 22.04, as in CI) except
-  `MBIM_DATA_CLASS_NONE`, which is replaced by the value 0. Builds against
-  1.28.2 (bookworm) and 1.31.2 were verified. Older versions were not tried.
-
-### Remaining limitations
-
-- `modem_audio_router_test` is linked statically (`linkstatic = True`, on this
-  test only). It reaches libwebrtc, and through it libvpx, through
-  `libdevice:audio_frame_buffer`. The shared library built from the `@libvpx`
-  rule leaves `vp8_six_tap_x86` undefined, so the dynamic link fails. That
-  defect is in the libvpx rule and is not fixed here. Any future `cc_test`
-  that depends on libwebrtc will hit it.
-- On aarch64 (Debian bookworm), `libunwind` from the build does not compile
-  with the toolchain there. This was already the case before this work, and
-  the toolchain is left unchanged. As a result, `webRTC` and
-  `process_sandboxer` were not built on aarch64. The audio suites ran on
-  x86_64 only.
-- alsa-lib is found through `pkg-config` (`system_alsa` repository).
-  `libasound2-dev` is declared in `base/debian/control` and in both CI
-  actions; bookworm ships alsa-lib 1.2.8.
-- The CI changes themselves (GitHub-hosted runners) have not been run; only
-  the equivalent containers have.
-
-## 6. Remaining validations under the sandbox
-
-These need a Linux host able to run a device with the process sandboxer and a
-VirtualLTE instance. None of them were run:
-
-1. **Audio connect through the read-only mount.** `webRTC` connects to the
-   socket from inside the sandbox. On Linux, connecting to a UNIX socket
-   on a read-only mount should succeed (only write permission on the socket
-   inode is checked), but this has not been run.
-2. **VirtualLTE restart, audio.** Recreating the socket in the same directory
-   while the device runs: the frontend reconnects and START is resent.
-3. **Refusals.** The sandbox manager refuses launch with a socket in `/tmp`,
-   a missing socket, a relative path, or a non-socket file, and with an MBIM
-   path that is not a character device. The error must reach the user
-   clearly.
-4. **MBIM under the sandbox.** libmbim/GLib inside the `modem_simulator`
-   policy: `IOCTL_WDM_MAX_COMMAND`, `poll` and `eventfd` are allowed. GLib may
-   need syscalls that are not, which would be fatal under seccomp. Run a full
-   MBIM session (registration, data, SMS) under the sandbox.
-5. **Ownership and permissions.** Run with the socket and device owned by
-   VirtualLTE's user and only group access granted to Cuttlefish.
-6. **Several instances.** Run `cvd-1` and `cvd-2`, each with its own device and
-   socket directory, with no access to the other's.
-7. **aarch64.** `webRTC`, `process_sandboxer` and the audio suites have not been built on aarch64 (see §5).
-8. **End to end with VirtualLTE.** VirtualLTE does not implement the voice
-   service or the audio server yet (contract §5). A real call, with START,
-   STOP, downlink, uplink, mute and DTMF, remains to be tested once it does.
-
-ALSA transport (T8). None of these were run either:
-
-9. **ALSA under the sandbox.** alsa-lib inside the `webRTC` policy: config
-   parsing in `/usr/share/alsa` (directory scans of `alsa.conf.d`), the `hw`
-   and `plug` plugins, the status/control page mappings and every PCM ioctl.
-   A syscall the policy lacks is fatal for the whole streamer, not just the
-   call audio. Run a call with `hw:` and `plughw:` under the sandbox, and
-   with `strace -f` first without it to compare.
-10. **A real sound card.** The tests use ALSA's `null` PCM. It never returns
-    `EPIPE`, `ESTRPIPE` or `ENODEV`, so these are untested: overrun and
-    underrun recovery, suspend, an unplugged device and its reopening, and
-    clock drift between the host and the card. Test them with `snd-aloop` and
-    with a USB modem's UAC interface, unplugging it during a call.
-11. **Refusals, ALSA.** Under the sandbox, launching `webRTC` must be refused
-    with `default`, `pulse`, a subdevice, a missing card, or
-    `MODEM_AUDIO_SOCKET` set too. `run_cvd` must refuse both variables
-    together.
-12. **Call state end to end.** With a modem that implements the voice
-    service: the microphone moves to the call when it becomes active and
-    back when it ends. Also check that killing `modem_simulator` releases it
-    within 3 s, and that restarting `webRTC` during a call brings the audio
-    back within 1 s.
-13. **x86_64 build of T8.** Run the suite of §5 (the four T7 target groups and
-    `//cuttlefish/host/libs/modem_call_audio/...`) on x86_64 with
-    `libasound2-dev` installed.
-
-## 7. SIM identity of an MBIM modem
+## 5. SIM identity of an MBIM modem
 
 When `MODEM_MBIM_DEVICE` is set, the SIM identity comes from the modem, not
 from the XML profile. Without it nothing changes: the XML profile still
@@ -646,7 +507,7 @@ The feature needs the VirtualLTE branch `feature/mbim-sim` (see its
 - VirtualLTE has no SIM hot-swap: the identity is read from its configuration
   at start.
 
-## 8. Answer time of the AT commands in MBIM mode
+## 6. Answer time of the AT commands in MBIM mode
 
 The ranchu radio HAL of Android 17 sends one AT command at a time and waits
 3 s for each answer, from the moment it wrote the command
@@ -663,7 +524,7 @@ The answer at the deadline is always a form the HAL filter of that command
 accepts. The MBIM request is not cancelled at the deadline: when it ends
 later, the state it brings is kept (and announced by the usual unsolicited
 lines), but no second answer is sent. Only the backend ends a request, at its
-own timeout (§7). The modem's later answer is never polled for.
+own timeout (§5). The modem's later answer is never polled for.
 
 | Command | Waits for | Answer once the modem answered | Answer at 2000 ms | HAL filter |
 |---|---|---|---|---|
@@ -677,7 +538,7 @@ own timeout (§7). The modem's later answer is never polled for.
 | `AT+CSCA?` | Nothing | — | — (answered at once) | `+CSCA` only (`RadioMessaging.cpp:177-180`) |
 | `AT+CSCA=<sca>,<tosca>` | `SMS_CONFIGURATION` set (SMS lane) | `OK`, refusal included | `OK` | `OK` only (`RadioMessaging.cpp:398-402`) |
 | `AT+CGCONTRDP=<cid>` (data call setup) | `CONNECT` query, then `CONNECT` set | `+CGCONTRDP: …` or a CME error | `+CME ERROR: 100` | `+CGCONTRDP` or CME (`RadioData.cpp:372-378`) |
-| SIM commands, `AT+CFUN?` | See §7 | See §7 | See §7 | See §7 |
+| SIM commands, `AT+CFUN?` | See §5 | See §5 | See §5 | See §5 |
 
 Not bounded: `AT+CGACT=1` and `ATD*99` (data activation) still wait for each
 context's `CONNECT`, up to 10 s each; the Android 17 HAL never sends them.
@@ -694,7 +555,7 @@ has returned by then, so the line is not overwritten
 until that next command, which comes soon, since Android polls the modem.
 A client that sends something else than `AT+CFUN?` after `AT+CFUN=<n>` is not
 the HAL's request, and nothing is corrected for it. A transition confirmed
-later is announced with `+CFUN: <n>` as usual (§7, "Notifying Android").
+later is announced with `+CFUN: <n>` as usual (§5, "Notifying Android").
 
 The cost of this rule: Android shows the requested state until the HAL's next
 command, and a set the modem confirms after the deadline shows a step back.
