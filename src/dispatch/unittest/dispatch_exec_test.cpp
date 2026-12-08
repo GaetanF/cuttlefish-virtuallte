@@ -1,0 +1,913 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// The dispatcher binaries (their test builds), started as run_cvd starts
+// them: as <farm>/bin/<name>, with inherited descriptors. A fake farm, fake
+// official binaries and fake binaries of ours (fake_program: they dump what
+// they were started with), a fake /etc, /run, /dev and /proc, all under a
+// temporary directory.
+
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <filesystem>
+#include <algorithm>
+#include <fstream>
+#include <map>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "dispatch/sha256.h"
+#include "dispatch/unittest/test_util.h"
+
+namespace cuttlefish::dispatch {
+namespace {
+
+using testing::ConfigJson;
+using testing::MakeDir;
+using testing::ReadFile;
+using testing::Symlink;
+using testing::TempDir;
+using testing::WriteFile;
+
+// What fake_program reported.
+struct Dump {
+  std::string exe;
+  std::vector<std::string> argv;
+  std::vector<std::string> env;
+  std::map<int, std::pair<std::string, std::string>> fds;  // target, flag
+};
+
+std::string Unescape(const std::string& s) {
+  std::string out;
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '\\' && i + 1 < s.size()) {
+      const char c = s[++i];
+      out += c == 'n' ? '\n' : c == 't' ? '\t' : c;
+    } else {
+      out += s[i];
+    }
+  }
+  return out;
+}
+
+std::optional<Dump> ReadDump(const std::string& path) {
+  if (!std::filesystem::exists(path)) {
+    return std::nullopt;
+  }
+  Dump dump;
+  std::istringstream in(ReadFile(path));
+  std::string line;
+  while (std::getline(in, line)) {
+    const size_t tab = line.find('\t');
+    const std::string kind = line.substr(0, tab);
+    const std::string rest = line.substr(tab + 1);
+    if (kind == "exe") {
+      dump.exe = rest;
+    } else if (kind == "argv") {
+      dump.argv.push_back(Unescape(rest));
+    } else if (kind == "env") {
+      dump.env.push_back(Unescape(rest));
+    } else if (kind == "fd") {
+      const size_t t1 = rest.find('\t');
+      const size_t t2 = rest.rfind('\t');
+      dump.fds[std::stoi(rest.substr(0, t1))] = {
+          rest.substr(t1 + 1, t2 - t1 - 1), rest.substr(t2 + 1)};
+    }
+  }
+  return dump;
+}
+
+// Replaces the value of `name` in `env`.
+void Set(std::vector<std::string>& env, const std::string& name,
+         const std::string& value) {
+  for (std::string& e : env) {
+    if (e.rfind(name + "=", 0) == 0) {
+      e = name + "=" + value;
+      return;
+    }
+  }
+  env.push_back(name + "=" + value);
+}
+
+struct Child {
+  pid_t pid = -1;
+  int stdin_fd = -1;   // write end of the child's stdin, when kept open
+  int stderr_fd = -1;  // read end of the child's stderr
+};
+
+struct Result {
+  int status = -1;  // exit status, or -1
+  std::string stderr_text;
+};
+
+class DispatchExecTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    root_ = dir_.path();
+    // The official host tools and ours: copies of fake_program, so that
+    // /proc/self/exe tells them apart.
+    for (const char* name :
+         {"modem_simulator", "webRTC", "run_cvd", "assemble_cvd"}) {
+      Copy(CFVL_FAKE_PROGRAM, Official() + "/bin/" + name);
+    }
+    Copy(CFVL_FAKE_PROGRAM, Prefix() + "/bin/modem_simulator");
+    Copy(CFVL_FAKE_PROGRAM, Prefix() + "/bin/webRTC");
+    WriteFile(Prefix() + "/compat/manifest.json",
+              ReadFile(CFVL_COMPAT_MANIFEST));
+
+    Symlink(CFVL_TEST_DISPATCH_MODEM, Farm() + "/bin/modem_simulator");
+    Symlink(CFVL_TEST_DISPATCH_WEBRTC, Farm() + "/bin/webRTC");
+    WriteFile(Farm() + "/.cfvl/farm.json",
+              R"({"schema": 1, "official_root": ")" + Official() +
+                  R"(", "fingerprint": "test-farm"})");
+
+    MakeDir(Etc(), 0755);
+    MakeDir(root_ + "/run", 0755);
+    MakeDir(Run(), 01770);
+    Symlink("/dev/null", Dev() + "/cuttlefish-virtuallte/SER1");
+    Symlink("/dev/null", Dev() + "/cuttlefish-virtuallte/SER1-alias");
+    Symlink("/dev/zero", Dev() + "/cuttlefish-virtuallte/SER2");
+    WriteFile(root_ + "/proc/asound/card2/id", "Modem\n");
+    Symlink("card2", root_ + "/proc/asound/Modem");
+    WriteFile(root_ + "/proc/asound/card3/id", "Other\n");
+    MakeDir(root_ + "/virtuallte", 0755);
+
+    for (int n : {1, 2}) {
+      WriteFile(Config(n), ConfigJson(n));
+    }
+  }
+
+  std::string Official() { return root_ + "/official"; }
+  std::string Prefix() { return root_ + "/prefix"; }
+  std::string Farm() { return root_ + "/farm"; }
+  std::string Etc() { return root_ + "/etc"; }
+  std::string Run() { return root_ + "/run/cuttlefish-virtuallte"; }
+  std::string Dev() { return root_ + "/dev"; }
+  std::string Config(int n) {
+    return root_ + "/home/cuttlefish_config_" + std::to_string(n) + ".json";
+  }
+  std::string DumpPath(const std::string& tag) {
+    return root_ + "/dump-" + tag;
+  }
+  std::string StateSocket(int n) {
+    return Run() + "/instance-" + std::to_string(n) + "/call-state.sock";
+  }
+
+  static void Copy(const std::string& from, const std::string& to) {
+    std::filesystem::create_directories(
+        std::filesystem::path(to).parent_path());
+    std::filesystem::copy_file(from, to);
+    chmod(to.c_str(), 0755);
+  }
+
+  void Activate(int n, const std::string& text) {
+    WriteFile(Etc() + "/instance-" + std::to_string(n) + ".conf", text);
+  }
+
+  std::string Mbim(const char* name = "SER1") {
+    return "mbim_device=" + Dev() + "/cuttlefish-virtuallte/" + name + "\n";
+  }
+
+  std::string SocketActivation() {
+    return "user=tester\n" + Mbim() + "audio_socket=" + root_ +
+           "/virtuallte/audio.sock\nallow_unqualified_host=true\n";
+  }
+  std::string DeviceActivation(const std::string& card = "Modem") {
+    return "user=tester\n" + Mbim() + "audio_device=hw:" + card +
+           ",0\nallow_unqualified_host=true\n";
+  }
+
+  // The environment run_cvd would give, plus the test seams.
+  std::vector<std::string> Env(int n, const std::string& tag) {
+    return {
+        "PATH=/usr/bin:/bin",
+        "HOME=" + root_ + "/home",
+        "CUTTLEFISH_INSTANCE=" + std::to_string(n),
+        "CUTTLEFISH_CONFIG_FILE=" + Config(n),
+        "ANDROID_HOST_OUT=" + Farm(),
+        "CFVL_TEST_ETC_DIR=" + Etc(),
+        "CFVL_TEST_RUN_DIR=" + Run(),
+        "CFVL_TEST_PREFIX=" + Prefix(),
+        "CFVL_TEST_DEV_DIR=" + Dev(),
+        "CFVL_TEST_PROC_DIR=" + root_ + "/proc",
+        "CFVL_TEST_ETC_OWNER=" + std::to_string(geteuid()),
+        "CFVL_TEST_RUN_OWNER=" + std::to_string(geteuid()),
+        "CFVL_TEST_GROUP_GID=" + std::to_string(getegid()),
+        "CFVL_TEST_USER_NAME=tester",
+        "CFVL_DUMP_FILE=" + DumpPath(tag),
+    };
+  }
+
+  std::vector<std::string> ModemArgv() {
+    return {Farm() + "/bin/modem_simulator", "-sim_type=1", "-server_fds=7"};
+  }
+  std::vector<std::string> WebRtcArgv() {
+    return {Farm() + "/bin/webRTC",
+            "--multitouch=true",
+            "-touch_fds=7",
+            "-rotary_fd=7",
+            "-keyboard_fd=7",
+            "-frame_server_fd=7",
+            "--audio_server_fd=7",
+            "--confui_in_fd=7",
+            "--confui_out_fd=7",
+            "-switches_fd=7",
+            "--command_fd=9",
+            "-kernel_log_events_fd=9",
+            "-client_dir=" + Farm() + "/usr/share/webrtc/assets",
+            "-sensors_fd=9"};
+  }
+
+  // Starts argv[0] with `env`, descriptors 7 and 9 inherited (pipes), and a
+  // stdin that stays open (keep_running) or is at EOF.
+  Child Start(const std::vector<std::string>& argv,
+              const std::vector<std::string>& env, bool keep_running = false) {
+    int in[2];
+    int err[2];
+    int extra7[2];
+    int extra9[2];
+    EXPECT_EQ(pipe2(in, O_CLOEXEC), 0);
+    EXPECT_EQ(pipe2(err, O_CLOEXEC), 0);
+    EXPECT_EQ(pipe2(extra7, O_CLOEXEC), 0);
+    EXPECT_EQ(pipe2(extra9, O_CLOEXEC), 0);
+    std::vector<char*> args;
+    std::vector<std::string> argv_copy = argv;
+    for (auto& a : argv_copy) {
+      args.push_back(a.data());
+    }
+    args.push_back(nullptr);
+    std::vector<std::string> env_copy = env;
+    std::vector<char*> envp;
+    for (auto& e : env_copy) {
+      envp.push_back(e.data());
+    }
+    envp.push_back(nullptr);
+    const pid_t pid = fork();
+    if (pid == 0) {
+      dup2(in[0], 0);
+      dup2(err[1], 2);
+      dup2(extra7[0], 7);
+      dup2(extra9[1], 9);
+      // dup2 onto itself keeps close-on-exec: clear it explicitly.
+      fcntl(7, F_SETFD, 0);
+      fcntl(9, F_SETFD, 0);
+      // Exactly 0, 1, 2, 7 and 9: not what the test runner leaves open.
+      for (int fd = 3; fd < 1024; ++fd) {
+        if (fd != 7 && fd != 9) {
+          close(fd);
+        }
+      }
+      execve(args[0], args.data(), envp.data());
+      _exit(127);
+    }
+    close(in[0]);
+    close(err[1]);
+    close(extra7[0]);
+    close(extra7[1]);
+    close(extra9[0]);
+    close(extra9[1]);
+    Child child;
+    child.pid = pid;
+    child.stderr_fd = err[0];
+    if (keep_running) {
+      child.stdin_fd = in[1];
+    } else {
+      close(in[1]);
+    }
+    return child;
+  }
+
+  static Result Wait(Child& child) {
+    if (child.stdin_fd >= 0) {
+      close(child.stdin_fd);
+      child.stdin_fd = -1;
+    }
+    Result result;
+    char buf[4096];
+    ssize_t n;
+    while ((n = read(child.stderr_fd, buf, sizeof(buf))) > 0) {
+      result.stderr_text.append(buf, n);
+    }
+    close(child.stderr_fd);
+    int status = 0;
+    waitpid(child.pid, &status, 0);
+    result.status = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    return result;
+  }
+
+  Result Run(const std::vector<std::string>& argv,
+             const std::vector<std::string>& env) {
+    Child child = Start(argv, env);
+    return Wait(child);
+  }
+
+  // Waits until the program the dispatcher executed has written its dump.
+  std::optional<Dump> AwaitDump(const std::string& tag) {
+    for (int i = 0; i < 500; ++i) {
+      if (auto dump = ReadDump(DumpPath(tag))) {
+        return dump;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return std::nullopt;
+  }
+
+  // Whether another open file description can lock the lock file now.
+  bool LockIsFree(const std::string& name) {
+    const int fd = open((Run() + "/locks/" + name).c_str(),
+                        O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+      ADD_FAILURE() << "no lock file " << name;
+      return false;
+    }
+    const bool free = flock(fd, LOCK_EX | LOCK_NB) == 0;
+    close(fd);
+    return free;
+  }
+
+  void ExpectError(const Result& r, std::initializer_list<std::string> words,
+                   const std::string& tag) {
+    EXPECT_EQ(r.status, 1) << r.stderr_text;
+    EXPECT_EQ(r.stderr_text.find("cuttlefish-virtuallte "), 0u)
+        << r.stderr_text;
+    EXPECT_NE(r.stderr_text.find("dispatcher: ERROR: "), std::string::npos)
+        << r.stderr_text;
+    for (const std::string& word : words) {
+      EXPECT_NE(r.stderr_text.find(word), std::string::npos)
+          << "\"" << word << "\" not in: " << r.stderr_text;
+    }
+    EXPECT_FALSE(ReadDump(DumpPath(tag))) << "a program was executed";
+  }
+
+  // The environment, without `removed` variables, plus `added`.
+  static std::vector<std::string> Expected(
+      std::vector<std::string> env, std::initializer_list<const char*> removed,
+      std::initializer_list<std::string> added) {
+    std::vector<std::string> out;
+    for (const std::string& e : env) {
+      bool keep = true;
+      for (const char* name : removed) {
+        keep = keep && e.rfind(std::string(name) + "=", 0) != 0;
+      }
+      if (keep) {
+        out.push_back(e);
+      }
+    }
+    out.insert(out.end(), added.begin(), added.end());
+    return out;
+  }
+
+  // The activated environment: the MODEM_* run_cvd's caller may have left
+  // are dropped.
+  std::vector<std::string> Inherited(int n, const std::string& tag) {
+    std::vector<std::string> env = Env(n, tag);
+    env.push_back("MODEM_MBIM_DEVICE=/dev/inherited");
+    env.push_back("MODEM_AUDIO_DEVICE=hw:9,9");
+    env.push_back("MODEM_AUDIO_SOCKET=/inherited.sock");
+    env.push_back("MODEM_CALL_AUDIO_STATE_SOCKET=/inherited/state.sock");
+    env.push_back("CFVL_MODEM_SANDBOX=inherited");
+    return env;
+  }
+
+  static constexpr std::initializer_list<const char*> kScrubbed = {
+      "MODEM_MBIM_DEVICE", "MODEM_AUDIO_DEVICE", "MODEM_AUDIO_SOCKET",
+      "MODEM_CALL_AUDIO_STATE_SOCKET", "CFVL_MODEM_SANDBOX"};
+
+  // Descriptors 0, 1, 2, 7 and 9 as started, plus the locks.
+  void ExpectFds(const Dump& dump, std::set<std::string> locks) {
+    std::set<std::string> found_locks;
+    for (const auto& [fd, entry] : dump.fds) {
+      EXPECT_EQ(entry.second, "inherit") << fd << " " << entry.first;
+      if (fd <= 2 || fd == 7 || fd == 9) {
+        continue;
+      }
+      const std::string prefix = Run() + "/locks/";
+      EXPECT_EQ(entry.first.rfind(prefix, 0), 0u)
+          << "unexpected descriptor " << fd << " -> " << entry.first;
+      found_locks.insert(entry.first.substr(prefix.size()));
+    }
+    for (int fd : {0, 1, 2, 7, 9}) {
+      EXPECT_EQ(dump.fds.count(fd), 1u) << fd;
+    }
+    EXPECT_EQ(found_locks, locks);
+  }
+
+  std::string QualifiedManifest() {
+    std::string manifest = ReadFile(CFVL_COMPAT_MANIFEST);
+    std::string entry = R"({"arch": ")" + std::string(Arch()) +
+                        R"(", "cuttlefish_base": "1.57.15", "sha256": {)";
+    bool first = true;
+    for (const char* name :
+         {"assemble_cvd", "modem_simulator", "run_cvd", "webRTC"}) {
+      entry += std::string(first ? "" : ", ") + "\"" + name + "\": \"" +
+               *Sha256File(Official() + "/bin/" + name) + "\"";
+      first = false;
+    }
+    entry += "}}";
+    const std::string empty = "\"qualified_hosts\": []";
+    manifest.replace(manifest.find(empty), empty.size(),
+                     "\"qualified_hosts\": [" + entry + "]");
+    return manifest;
+  }
+
+  static const char* Arch() {
+#if defined(__x86_64__)
+    return "amd64";
+#else
+    return "arm64";
+#endif
+  }
+
+  TempDir dir_;
+  std::string root_;
+};
+
+// ------------------------------------------------------------ Native
+
+TEST_F(DispatchExecTest, NativeModemIsTheOfficialBinaryUnchanged) {
+  // Arguments no check would accept, and MODEM_* variables: a native
+  // instance gets them as they are.
+  std::vector<std::string> argv = ModemArgv();
+  argv.push_back("-unknown_flag=x\ny");
+  argv.push_back("positional");
+  argv.push_back("");
+  std::vector<std::string> env = Inherited(1, "native");
+  env.push_back("WEIRD=a\tb\nc");
+  Result r = Run(argv, env);
+  EXPECT_EQ(r.status, 0) << r.stderr_text;
+  EXPECT_EQ(r.stderr_text, "");
+  auto dump = ReadDump(DumpPath("native"));
+  ASSERT_TRUE(dump);
+  EXPECT_EQ(dump->exe, Official() + "/bin/modem_simulator");
+  EXPECT_EQ(dump->argv, argv);
+  EXPECT_EQ(dump->env, env);
+  std::set<int> fds;
+  for (const auto& [fd, entry] : dump->fds) {
+    fds.insert(fd);
+    EXPECT_EQ(entry.second, "inherit");
+  }
+  EXPECT_EQ(fds, (std::set<int>{0, 1, 2, 7, 9}));
+  EXPECT_FALSE(std::filesystem::exists(Run() + "/instance-1"));
+  EXPECT_FALSE(std::filesystem::exists(Run() + "/locks"));
+}
+
+TEST_F(DispatchExecTest, NativeWebRtcIsTheOfficialBinaryUnchanged) {
+  Activate(2, SocketActivation());  // another instance's activation
+  std::vector<std::string> argv = WebRtcArgv();
+  std::vector<std::string> env = Env(1, "native-webrtc");
+  Result r = Run(argv, env);
+  EXPECT_EQ(r.status, 0) << r.stderr_text;
+  EXPECT_EQ(r.stderr_text, "");
+  auto dump = ReadDump(DumpPath("native-webrtc"));
+  ASSERT_TRUE(dump);
+  EXPECT_EQ(dump->exe, Official() + "/bin/webRTC");
+  EXPECT_EQ(dump->argv, argv);
+  EXPECT_EQ(dump->env, env);
+  EXPECT_EQ(dump->fds.size(), 5u);
+}
+
+TEST_F(DispatchExecTest, NativeNeedsTheFarmJson) {
+  std::filesystem::remove(Farm() + "/.cfvl/farm.json");
+  ExpectError(Run(ModemArgv(), Env(1, "t")), {"farm.json"}, "t");
+}
+
+TEST_F(DispatchExecTest, NativeNeedsTheOfficialBinary) {
+  std::filesystem::remove(Official() + "/bin/webRTC");
+  ExpectError(Run(WebRtcArgv(), Env(1, "t")), {"the official webRTC"}, "t");
+}
+
+TEST_F(DispatchExecTest, UnparsableInstanceNumberIsAnError) {
+  std::vector<std::string> env = Env(1, "t");
+  Set(env, "CUTTLEFISH_INSTANCE", "abc");
+  ExpectError(Run(ModemArgv(), env), {"CUTTLEFISH_INSTANCE=\"abc\""}, "t");
+}
+
+TEST_F(DispatchExecTest, InstanceFromCvdPrefixedValue) {
+  Activate(2, SocketActivation());
+  std::vector<std::string> env = Env(2, "cvd");
+  Set(env, "CUTTLEFISH_INSTANCE", "cvd-2");
+  Result r = Run(ModemArgv(), env);
+  EXPECT_EQ(r.status, 0) << r.stderr_text;
+  auto dump = ReadDump(DumpPath("cvd"));
+  ASSERT_TRUE(dump);
+  EXPECT_EQ(dump->exe, Prefix() + "/bin/modem_simulator");
+}
+
+// ------------------------------------------------------------ Activated
+
+TEST_F(DispatchExecTest, ModemWithAudioSocket) {
+  Activate(1, SocketActivation());
+  const std::vector<std::string> env = Inherited(1, "m");
+  Result r = Run(ModemArgv(), env);
+  EXPECT_EQ(r.status, 0) << r.stderr_text;
+  auto dump = ReadDump(DumpPath("m"));
+  ASSERT_TRUE(dump);
+  EXPECT_EQ(dump->exe, Prefix() + "/bin/modem_simulator");
+  EXPECT_EQ(dump->argv, ModemArgv());
+  EXPECT_EQ(dump->env,
+            Expected(env, kScrubbed, {"MODEM_MBIM_DEVICE=/dev/null"}));
+  ExpectFds(*dump, {"instance-1.modem", "mbim-1:3"});
+  struct stat st {};
+  ASSERT_EQ(lstat((Run() + "/instance-1").c_str(), &st), 0);
+  EXPECT_EQ(st.st_mode & 07777, 0700u);
+}
+
+TEST_F(DispatchExecTest, ModemWithAudioDeviceAndNoSandbox) {
+  Activate(1, DeviceActivation() + "sandbox=off\n");
+  const std::vector<std::string> env = Inherited(1, "m");
+  Result r = Run(ModemArgv(), env);
+  EXPECT_EQ(r.status, 0) << r.stderr_text;
+  auto dump = ReadDump(DumpPath("m"));
+  ASSERT_TRUE(dump);
+  EXPECT_EQ(dump->exe, Prefix() + "/bin/modem_simulator");
+  EXPECT_EQ(dump->env,
+            Expected(env, kScrubbed,
+                     {"MODEM_MBIM_DEVICE=/dev/null",
+                      "MODEM_CALL_AUDIO_STATE_SOCKET=" + StateSocket(1),
+                      "CFVL_MODEM_SANDBOX=off"}));
+  ExpectFds(*dump, {"instance-1.modem", "mbim-1:3"});
+}
+
+TEST_F(DispatchExecTest, WebRtcWithAudioSocket) {
+  Activate(1, SocketActivation());
+  const std::vector<std::string> env = Inherited(1, "w");
+  Result r = Run(WebRtcArgv(), env);
+  EXPECT_EQ(r.status, 0) << r.stderr_text;
+  auto dump = ReadDump(DumpPath("w"));
+  ASSERT_TRUE(dump);
+  EXPECT_EQ(dump->exe, Prefix() + "/bin/webRTC");
+  EXPECT_EQ(dump->argv, WebRtcArgv());
+  const std::string socket = root_ + "/virtuallte/audio.sock";
+  EXPECT_EQ(dump->env,
+            Expected(env, kScrubbed, {"MODEM_AUDIO_SOCKET=" + socket}));
+  ExpectFds(*dump, {"instance-1.webrtc",
+                    "audio-socket-" + Sha256Hex(socket).substr(0, 16)});
+}
+
+TEST_F(DispatchExecTest, WebRtcWithAudioDevice) {
+  Activate(1, DeviceActivation());
+  const std::vector<std::string> env = Inherited(1, "w");
+  Result r = Run(WebRtcArgv(), env);
+  EXPECT_EQ(r.status, 0) << r.stderr_text;
+  auto dump = ReadDump(DumpPath("w"));
+  ASSERT_TRUE(dump);
+  EXPECT_EQ(dump->exe, Prefix() + "/bin/webRTC");
+  EXPECT_EQ(dump->env,
+            Expected(env, kScrubbed,
+                     {"MODEM_AUDIO_DEVICE=hw:Modem,0",
+                      "MODEM_CALL_AUDIO_STATE_SOCKET=" + StateSocket(1)}));
+  ExpectFds(*dump, {"instance-1.webrtc", "alsa-Modem"});
+}
+
+TEST_F(DispatchExecTest, UnqualifiedHostWarnsOnceWhenAllowed) {
+  Activate(1, SocketActivation());
+  Result r = Run(ModemArgv(), Env(1, "m"));
+  EXPECT_EQ(r.status, 0) << r.stderr_text;
+  EXPECT_EQ(r.stderr_text.find("cuttlefish-virtuallte modem_simulator "
+                               "dispatcher: WARNING: "),
+            0u)
+      << r.stderr_text;
+  EXPECT_EQ(std::count(r.stderr_text.begin(), r.stderr_text.end(), '\n'), 1)
+      << r.stderr_text;
+  EXPECT_NE(r.stderr_text.find("run_cvd=" +
+                               *Sha256File(Official() + "/bin/run_cvd")),
+            std::string::npos)
+      << r.stderr_text;
+  EXPECT_NE(r.stderr_text.find("allow_unqualified_host=true"),
+            std::string::npos);
+}
+
+TEST_F(DispatchExecTest, UnqualifiedHostIsAnErrorByDefault) {
+  Activate(1, "user=tester\n" + Mbim() + "audio_device=hw:2\n");
+  ExpectError(Run(ModemArgv(), Env(1, "m")),
+              {"not a qualified host build",
+               "webRTC=" + *Sha256File(Official() + "/bin/webRTC"),
+               "allow_unqualified_host=true"},
+              "m");
+}
+
+TEST_F(DispatchExecTest, QualifiedHostRunsWithoutWarning) {
+  WriteFile(Prefix() + "/compat/manifest.json", QualifiedManifest());
+  Activate(1, "user=tester\n" + Mbim() + "audio_device=hw:2\n");
+  Result r = Run(ModemArgv(), Env(1, "m"));
+  EXPECT_EQ(r.status, 0) << r.stderr_text;
+  EXPECT_EQ(r.stderr_text, "");
+  ASSERT_TRUE(ReadDump(DumpPath("m")));
+}
+
+TEST_F(DispatchExecTest, ChangedOfficialBinaryIsNoLongerQualified) {
+  WriteFile(Prefix() + "/compat/manifest.json", QualifiedManifest());
+  std::ofstream(Official() + "/bin/assemble_cvd", std::ios::app) << "x";
+  Activate(1, "user=tester\n" + Mbim() + "audio_device=hw:2\n");
+  ExpectError(Run(WebRtcArgv(), Env(1, "w")), {"not a qualified host build"},
+              "w");
+}
+
+// ------------------------------------------------------------ Errors
+
+TEST_F(DispatchExecTest, InvalidActivationsAreErrorsNeverNative) {
+  const std::string file = Etc() + "/instance-1.conf";
+  const struct {
+    std::string text;
+    std::string word;
+  } cases[] = {
+      {"", "user is missing"},
+      {SocketActivation() + "colour=blue\n", "unknown key \"colour\""},
+      {SocketActivation() + "user=other\n", "user is given twice"},
+      {"user=tester\naudio_device=hw:2\n", "mbim_device is missing"},
+      {"user=tester\n" + Mbim(), "no call audio transport"},
+      {SocketActivation() + "audio_device=hw:2\n", "are both given"},
+      {"user=tester\n" + Mbim() + "audio_device=default\n", "audio_device"},
+      {"user=tester\n" + Mbim() + "audio_socket=rel.sock\n", "audio_socket"},
+      {"user=tester\nmbim_device=/tmp/x\naudio_device=hw:2\n", "mbim_device"},
+      {SocketActivation() + "sandbox=maybe\n", "sandbox must be on or off"},
+      {"user=tester\n" + Mbim() +
+           "audio_device=hw:2\nallow_unqualified_host=yes\n",
+       "allow_unqualified_host must be"},
+  };
+  for (const auto& c : cases) {
+    Activate(1, c.text);
+    for (bool modem : {true, false}) {
+      SCOPED_TRACE(c.word + (modem ? " (modem)" : " (webRTC)"));
+      ExpectError(Run(modem ? ModemArgv() : WebRtcArgv(), Env(1, "t")),
+                  {file, c.word, "Fix: "}, "t");
+    }
+  }
+}
+
+TEST_F(DispatchExecTest, ActivationFileWritableByOthersIsAnError) {
+  Activate(1, SocketActivation());
+  chmod((Etc() + "/instance-1.conf").c_str(), 0666);
+  ExpectError(Run(ModemArgv(), Env(1, "t")), {"writable by nobody else"},
+              "t");
+}
+
+TEST_F(DispatchExecTest, WrongUser) {
+  Activate(1, SocketActivation());
+  std::vector<std::string> env = Env(1, "t");
+  Set(env, "CFVL_TEST_USER_NAME", "mallory");
+  ExpectError(Run(ModemArgv(), env),
+              {"may be run only by user tester, not by mallory"}, "t");
+  ExpectError(Run(WebRtcArgv(), env), {"only by user tester"}, "t");
+}
+
+TEST_F(DispatchExecTest, UserNotInTheGroup) {
+  Activate(1, SocketActivation());
+  std::vector<std::string> env = Env(1, "t");
+  gid_t other = 60000;
+  while (other == getegid()) {
+    ++other;
+  }
+  Set(env, "CFVL_TEST_GROUP_GID", std::to_string(other));
+  ExpectError(Run(ModemArgv(), env),
+              {"is not in the group cuttlefish-virtuallte", "usermod -aG"},
+              "t");
+}
+
+TEST_F(DispatchExecTest, AudioDisabled) {
+  Activate(1, SocketActivation());
+  WriteFile(Config(1), ConfigJson(1, false));
+  for (bool modem : {true, false}) {
+    ExpectError(Run(modem ? ModemArgv() : WebRtcArgv(), Env(1, "t")),
+                {"enable_audio", "--enable_audio=true"}, "t");
+  }
+}
+
+TEST_F(DispatchExecTest, MissingConfigKey) {
+  Activate(1, SocketActivation());
+  WriteFile(Config(1), ConfigJson(1, true, "ril_dns"));
+  ExpectError(Run(ModemArgv(), Env(1, "t")),
+              {"instances.1.ril_dns", "is missing"}, "t");
+  WriteFile(Config(1), ConfigJson(1, true, "enable_audio"));
+  ExpectError(Run(WebRtcArgv(), Env(1, "t")),
+              {"instances.1.enable_audio", "is missing"}, "t");
+}
+
+TEST_F(DispatchExecTest, UnreadableConfig) {
+  Activate(1, SocketActivation());
+  std::filesystem::remove(Config(1));
+  ExpectError(Run(ModemArgv(), Env(1, "t")),
+              {"instance configuration", "cannot be read"}, "t");
+}
+
+TEST_F(DispatchExecTest, UnknownFlag) {
+  Activate(1, SocketActivation());
+  std::vector<std::string> argv = ModemArgv();
+  argv.push_back("-call_audio_state_fd=5");
+  ExpectError(Run(argv, Env(1, "t")),
+              {"\"-call_audio_state_fd=5\" is not a flag", "v1.57.15"}, "t");
+  argv = WebRtcArgv();
+  argv.push_back("-modem_call_audio_state_fd=5");
+  ExpectError(Run(argv, Env(1, "t")), {"-modem_call_audio_state_fd=5"}, "t");
+}
+
+TEST_F(DispatchExecTest, MoreThanOneSimulatedModem) {
+  Activate(1, SocketActivation());
+  ExpectError(Run({Farm() + "/bin/modem_simulator", "-sim_type=1",
+                   "-server_fds=7,9"},
+                  Env(1, "t")),
+              {"2 simulated modems", "--modem_simulator_count=1"}, "t");
+}
+
+TEST_F(DispatchExecTest, MissingMbimDevice) {
+  Activate(1, "user=tester\n" + Mbim("GONE") +
+                  "audio_device=hw:2\nallow_unqualified_host=true\n");
+  ExpectError(Run(ModemArgv(), Env(1, "t")),
+              {"mbim_device", "GONE", "cannot be resolved"}, "t");
+}
+
+TEST_F(DispatchExecTest, MissingSoundCard) {
+  Activate(1, DeviceActivation("7"));
+  ExpectError(Run(WebRtcArgv(), Env(1, "t")),
+              {"audio_device hw:7,0", "no sound card 7"}, "t");
+}
+
+TEST_F(DispatchExecTest, MissingManifest) {
+  Activate(1, SocketActivation());
+  std::filesystem::remove(Prefix() + "/compat/manifest.json");
+  ExpectError(Run(ModemArgv(), Env(1, "t")), {"compat/manifest.json"}, "t");
+}
+
+TEST_F(DispatchExecTest, MissingOurBinary) {
+  Activate(1, SocketActivation());
+  std::filesystem::remove(Prefix() + "/bin/webRTC");
+  Symlink(CFVL_FAKE_PROGRAM, Prefix() + "/bin/webRTC");  // not a regular file
+  ExpectError(Run(WebRtcArgv(), Env(1, "t")),
+              {Prefix() + "/bin/webRTC", "regular file"}, "t");
+}
+
+// ------------------------------------------------------------ Runtime dir
+
+TEST_F(DispatchExecTest, RunDirMissing) {
+  Activate(1, SocketActivation());
+  std::filesystem::remove(Run());
+  ExpectError(Run(ModemArgv(), Env(1, "t")), {Run(), "tmpfiles"}, "t");
+}
+
+TEST_F(DispatchExecTest, RunDirWithTheWrongMode) {
+  Activate(1, SocketActivation());
+  chmod(Run().c_str(), 0775);
+  ExpectError(Run(ModemArgv(), Env(1, "t")), {"mode 0775", "mode 1770"}, "t");
+}
+
+TEST_F(DispatchExecTest, RunDirOfAnotherOwner) {
+  Activate(1, SocketActivation());
+  std::vector<std::string> env = Env(1, "t");
+  Set(env, "CFVL_TEST_RUN_OWNER", "0");
+  if (geteuid() == 0) {
+    GTEST_SKIP() << "root owns the directory";
+  }
+  ExpectError(Run(ModemArgv(), env), {"expected uid 0"}, "t");
+}
+
+TEST_F(DispatchExecTest, InstanceDirWithTheWrongMode) {
+  Activate(1, SocketActivation());
+  MakeDir(Run() + "/instance-1", 0750);
+  ExpectError(Run(WebRtcArgv(), Env(1, "t")),
+              {Run() + "/instance-1", "mode 0750", "mode 0700"}, "t");
+}
+
+TEST_F(DispatchExecTest, InstanceDirIsALink) {
+  Activate(1, SocketActivation());
+  MakeDir(root_ + "/elsewhere", 0700);
+  Symlink(root_ + "/elsewhere", Run() + "/instance-1");
+  ExpectError(Run(ModemArgv(), Env(1, "t")), {"not a directory"}, "t");
+}
+
+// ------------------------------------------------------------ Locks
+
+TEST_F(DispatchExecTest, LocksAreHeldAcrossExecAndReleasedAtExit) {
+  Activate(1, SocketActivation());
+  Child child = Start(ModemArgv(), Env(1, "held"), /*keep_running=*/true);
+  auto dump = AwaitDump("held");
+  ASSERT_TRUE(dump);
+  EXPECT_EQ(dump->exe, Prefix() + "/bin/modem_simulator");
+  // The dispatcher's pid is the program's: exec keeps it.
+  EXPECT_EQ(ReadFile(Run() + "/locks/instance-1.modem"),
+            std::to_string(child.pid) + "\n");
+  EXPECT_FALSE(LockIsFree("instance-1.modem"));
+  EXPECT_FALSE(LockIsFree("mbim-1:3"));
+  Result r = Wait(child);
+  EXPECT_EQ(r.status, 0) << r.stderr_text;
+  EXPECT_TRUE(LockIsFree("instance-1.modem"));
+  EXPECT_TRUE(LockIsFree("mbim-1:3"));
+}
+
+TEST_F(DispatchExecTest, SameInstanceTwice) {
+  Activate(1, SocketActivation());
+  Child first = Start(ModemArgv(), Env(1, "first"), true);
+  ASSERT_TRUE(AwaitDump("first"));
+  ExpectError(Run(ModemArgv(), Env(1, "second")),
+              {"the modem of instance 1 is already in use by process " +
+                   std::to_string(first.pid),
+               "instance-1.modem"},
+              "second");
+  // webRTC has its own lock: it can run alongside the modem.
+  Result w = Run(WebRtcArgv(), Env(1, "webrtc"));
+  EXPECT_EQ(w.status, 0) << w.stderr_text;
+  Wait(first);
+  Result again = Run(ModemArgv(), Env(1, "again"));
+  EXPECT_EQ(again.status, 0) << again.stderr_text;
+}
+
+TEST_F(DispatchExecTest, SameWebRtcInstanceTwiceCoversTheStateSocket) {
+  Activate(1, DeviceActivation());
+  Child first = Start(WebRtcArgv(), Env(1, "first"), true);
+  ASSERT_TRUE(AwaitDump("first"));
+  ExpectError(Run(WebRtcArgv(), Env(1, "second")),
+              {"the webRTC of instance 1 (and its call state socket " +
+                   StateSocket(1) + ") is already in use by process " +
+                   std::to_string(first.pid)},
+              "second");
+  Wait(first);
+}
+
+TEST_F(DispatchExecTest, SameMbimDeviceThroughTwoLinks) {
+  Activate(1, SocketActivation());
+  Activate(2, "user=tester\n" + Mbim("SER1-alias") + "audio_socket=" + root_ +
+                  "/virtuallte/other.sock\nallow_unqualified_host=true\n");
+  Child first = Start(ModemArgv(), Env(1, "first"), true);
+  ASSERT_TRUE(AwaitDump("first"));
+  ExpectError(Run(ModemArgv(), Env(2, "second")),
+              {"the MBIM device 1:3", "SER1-alias -> /dev/null",
+               "already in use by process " + std::to_string(first.pid)},
+              "second");
+  Wait(first);
+  Result again = Run(ModemArgv(), Env(2, "again"));
+  EXPECT_EQ(again.status, 0) << again.stderr_text;
+}
+
+TEST_F(DispatchExecTest, SameSoundCardUnderTwoNames) {
+  Activate(1, DeviceActivation("2"));
+  Activate(2, "user=tester\n" + Mbim("SER2") +
+                  "audio_device=plughw:CARD=Modem,DEV=1\n"
+                  "allow_unqualified_host=true\n");
+  Child first = Start(WebRtcArgv(), Env(1, "first"), true);
+  ASSERT_TRUE(AwaitDump("first"));
+  ExpectError(Run(WebRtcArgv(), Env(2, "second")),
+              {"the sound card Modem", "already in use by process " +
+                                           std::to_string(first.pid)},
+              "second");
+  Wait(first);
+}
+
+TEST_F(DispatchExecTest, SameAudioSocketThroughALink) {
+  Symlink(root_ + "/virtuallte", root_ + "/virtuallte-link");
+  Activate(1, SocketActivation());
+  Activate(2, "user=tester\n" + Mbim("SER2") + "audio_socket=" + root_ +
+                  "/virtuallte-link/audio.sock\nallow_unqualified_host=true\n");
+  Child first = Start(WebRtcArgv(), Env(1, "first"), true);
+  ASSERT_TRUE(AwaitDump("first"));
+  ExpectError(Run(WebRtcArgv(), Env(2, "second")),
+              {"the audio socket " + root_ + "/virtuallte/audio.sock",
+               "already in use"},
+              "second");
+  Wait(first);
+}
+
+TEST_F(DispatchExecTest, DistinctInstancesRunTogether) {
+  Activate(1, DeviceActivation("2"));
+  Activate(2, "user=tester\n" + Mbim("SER2") +
+                  "audio_device=hw:3\nallow_unqualified_host=true\n");
+  Child m1 = Start(ModemArgv(), Env(1, "m1"), true);
+  Child w1 = Start(WebRtcArgv(), Env(1, "w1"), true);
+  Child m2 = Start(ModemArgv(), Env(2, "m2"), true);
+  Child w2 = Start(WebRtcArgv(), Env(2, "w2"), true);
+  for (const char* tag : {"m1", "w1", "m2", "w2"}) {
+    auto dump = AwaitDump(tag);
+    ASSERT_TRUE(dump) << tag;
+    EXPECT_EQ(dump->exe.rfind(Prefix() + "/bin/", 0), 0u) << tag;
+  }
+  for (Child* c : {&m1, &w1, &m2, &w2}) {
+    EXPECT_EQ(Wait(*c).status, 0);
+  }
+}
+
+}  // namespace
+}  // namespace cuttlefish::dispatch

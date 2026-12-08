@@ -397,6 +397,60 @@ if(BUILD_TESTING)
     CFVL_MODEM_BINARY="$<TARGET_FILE:modem-mbim>"
     CFVL_MODEM_ETC_FILES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src/modem/etc/files")
 
+  # The dispatchers. The test builds read CFVL_TEST_* variables in place of
+  # the installed paths, owners and user database (src/dispatch/main.cpp);
+  # dispatch_release_test checks that the release builds do not.
+  set(CFVL_TEST_DISPATCH_DIR ${CMAKE_CURRENT_BINARY_DIR}/test-dispatch)
+  cfvl_dispatcher(test-dispatch-modem 0 modem_simulator
+    ${CFVL_TEST_DISPATCH_DIR} CFVL_DISPATCH_TEST_SEAMS)
+  cfvl_dispatcher(test-dispatch-webrtc 1 webRTC
+    ${CFVL_TEST_DISPATCH_DIR} CFVL_DISPATCH_TEST_SEAMS)
+
+  # Stands for the official binaries and ours in the dispatcher tests: dumps
+  # its argv, environment and descriptors.
+  add_executable(dispatch_fake_program
+    src/dispatch/unittest/fake_program.cpp)
+  target_link_libraries(dispatch_fake_program PRIVATE cfvl_copts)
+  cfvl_warnings_strict(dispatch_fake_program)
+
+  function(cfvl_dispatch_test name)
+    add_executable(${name} src/dispatch/unittest/${name}.cpp)
+    target_link_libraries(${name} PRIVATE
+      cfvl_copts cfvl_dispatch GTest::gtest GTest::gtest_main)
+    cfvl_warnings_vendored(${name})
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES
+      TIMEOUT 300
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+      ENVIRONMENT_MODIFICATION
+        "HOME=set:${CFVL_TEST_HOME};ANDROID_HOST_OUT=unset:;CUTTLEFISH_CONFIG_FILE=unset:;CUTTLEFISH_INSTANCE=unset:;USER=unset:;CFVL_MODEM_SANDBOX=unset:")
+  endfunction()
+
+  cfvl_dispatch_test(dispatch_unit_test)
+  add_dependencies(dispatch_unit_test compat-manifest)
+  target_compile_definitions(dispatch_unit_test PRIVATE
+    CFVL_COMPAT_MANIFEST="${CMAKE_CURRENT_BINARY_DIR}/compat/manifest.json"
+    CFVL_FARM_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/src/dispatch/unittest/farm.json")
+
+  cfvl_dispatch_test(dispatch_exec_test)
+  add_dependencies(dispatch_exec_test
+    test-dispatch-modem test-dispatch-webrtc dispatch_fake_program
+    compat-manifest)
+  target_compile_definitions(dispatch_exec_test PRIVATE
+    CFVL_TEST_DISPATCH_MODEM="$<TARGET_FILE:test-dispatch-modem>"
+    CFVL_TEST_DISPATCH_WEBRTC="$<TARGET_FILE:test-dispatch-webrtc>"
+    CFVL_FAKE_PROGRAM="$<TARGET_FILE:dispatch_fake_program>"
+    CFVL_COMPAT_MANIFEST="${CMAKE_CURRENT_BINARY_DIR}/compat/manifest.json")
+
+  # The release dispatchers: dynamic dependencies limited to glibc, and no
+  # test seam compiled in.
+  add_test(NAME dispatch_release_test
+    COMMAND ${CMAKE_COMMAND}
+      -DMODEM=$<TARGET_FILE:dispatch-modem>
+      -DWEBRTC=$<TARGET_FILE:dispatch-webrtc>
+      -DTEST_BINARY=$<TARGET_FILE:test-dispatch-modem>
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check-release-dispatchers.cmake)
+
   # The XML files installed with the modem, parsed with the system tinyxml2.
   cfvl_modem_test(shipped_files_test)
   target_compile_definitions(shipped_files_test PRIVATE

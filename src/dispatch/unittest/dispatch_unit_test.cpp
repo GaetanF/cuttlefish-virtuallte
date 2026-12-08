@@ -1,0 +1,984 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// The dispatchers' libraries, in process: JSON, SHA-256, the activation
+// file, ALSA names, the farm, the compatibility manifest, the runtime
+// directory, the locks and the activation validator.
+
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <unistd.h>
+
+#include <set>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "dispatch/activation.h"
+#include "dispatch/alsa.h"
+#include "dispatch/compat.h"
+#include "dispatch/farm.h"
+#include "dispatch/host.h"
+#include "dispatch/json.h"
+#include "dispatch/runtime.h"
+#include "dispatch/sha256.h"
+#include "dispatch/unittest/test_util.h"
+
+namespace cuttlefish::dispatch {
+namespace {
+
+using testing::MakeDir;
+using testing::ReadFile;
+using testing::Symlink;
+using testing::TempDir;
+using testing::WriteFile;
+
+Host TestHost(const std::string& root) {
+  Host host = ReleaseHost();
+  host.etc_dir = root + "/etc";
+  host.run_dir = root + "/run/cuttlefish-virtuallte";
+  host.prefix = root + "/prefix";
+  host.dev_dir = root + "/dev";
+  host.proc_dir = root + "/proc";
+  host.etc_owner = geteuid();
+  host.run_owner = geteuid();
+  host.group_id = []() -> std::optional<gid_t> { return getegid(); };
+  host.user_name = [](uid_t) -> std::optional<std::string> {
+    return "tester";
+  };
+  host.user_info = [](const std::string& name) {
+    UserInfo info;
+    info.exists = name == "tester" || name == "outsider";
+    info.in_group = name == "tester";
+    return info;
+  };
+  return host;
+}
+
+// ---------------------------------------------------------------- JSON
+
+TEST(Json, ParsesEveryKindOfValue) {
+  auto v = json::Parse(
+      R"( {"s": "a\"b\\c\/\n\u00e9\ud83d\ude00", "i": -12, "f": 1.5e3,
+           "t": true, "n": null, "a": [1, [], {}], "o": {"k": false}} )");
+  ASSERT_TRUE(v) << v.error();
+  ASSERT_TRUE(v->is_object());
+  EXPECT_EQ(v->Find("s")->as_string(), "a\"b\\c/\n\xc3\xa9\xf0\x9f\x98\x80");
+  EXPECT_TRUE(v->Find("i")->is_integer());
+  EXPECT_EQ(v->Find("i")->as_integer(), -12);
+  EXPECT_TRUE(v->Find("f")->is_number());
+  EXPECT_FALSE(v->Find("f")->is_integer());
+  EXPECT_TRUE(v->Find("t")->as_bool());
+  EXPECT_TRUE(v->Find("n")->is_null());
+  EXPECT_EQ(v->Find("a")->items().size(), 3u);
+  EXPECT_FALSE(v->Find("o")->Find("k")->as_bool());
+  EXPECT_EQ(v->Find("missing"), nullptr);
+}
+
+TEST(Json, RefusesInvalidDocuments) {
+  for (const char* text :
+       {"", "{", "{\"a\":1,}", "[1,]", "{\"a\":1,\"a\":2}", "01", "1.",
+        "\"a\nb\"", "\"abc", "{} x", "NaN", "{'a':1}", "\"\\x\"",
+        "\"\\ud800\"", "tru", "-", "[1 2]"}) {
+    EXPECT_FALSE(json::Parse(text)) << text;
+  }
+  std::string deep(100, '[');
+  deep += std::string(100, ']');
+  EXPECT_FALSE(json::Parse(deep));
+}
+
+TEST(Json, ErrorGivesLineAndColumn) {
+  auto v = json::Parse("{\n  \"a\": 1,\n  \"a\": 2\n}");
+  ASSERT_FALSE(v);
+  EXPECT_NE(v.error().find("line 3"), std::string::npos) << v.error();
+  EXPECT_NE(v.error().find("duplicate"), std::string::npos) << v.error();
+}
+
+TEST(Json, HugeIntegerIsANumberButNotAnInteger) {
+  auto v = json::Parse("123456789012345678901234567890");
+  ASSERT_TRUE(v);
+  EXPECT_TRUE(v->is_number());
+  EXPECT_FALSE(v->is_integer());
+}
+
+// ---------------------------------------------------------------- SHA-256
+
+TEST(Sha256, KnownVectors) {
+  EXPECT_EQ(Sha256Hex(""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+  EXPECT_EQ(Sha256Hex("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  EXPECT_EQ(Sha256Hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+  EXPECT_EQ(Sha256Hex(std::string(1000000, 'a')),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+}
+
+TEST(Sha256, FileMatchesItsContents) {
+  TempDir dir;
+  std::string content;
+  for (int i = 0; i < 300000; ++i) {
+    content += static_cast<char>(i * 7);
+  }
+  WriteFile(dir.path() + "/f", content);
+  auto sum = Sha256File(dir.path() + "/f");
+  ASSERT_TRUE(sum) << sum.error();
+  EXPECT_EQ(*sum, Sha256Hex(content));
+  EXPECT_FALSE(Sha256File(dir.path() + "/missing"));
+}
+
+// ---------------------------------------------------------------- Activation
+
+class ActivationTest : public ::testing::Test {
+ protected:
+  ActivationTest() : host_(TestHost("/r")) { host_.dev_dir = "/dev"; }
+
+  tl::expected<Activation, std::string> Parse(const std::string& text) {
+    return ParseActivation(host_, "/etc/x/instance-1.conf", text, 1);
+  }
+
+  // The error of `text`, which must mention every one of `words`.
+  void ExpectError(const std::string& text,
+                   std::initializer_list<const char*> words) {
+    auto a = Parse(text);
+    ASSERT_FALSE(a) << "accepted:\n" << text;
+    EXPECT_NE(a.error().find("/etc/x/instance-1.conf"), std::string::npos)
+        << a.error();
+    EXPECT_NE(a.error().find("Fix: "), std::string::npos) << a.error();
+    for (const char* word : words) {
+      EXPECT_NE(a.error().find(word), std::string::npos)
+          << "\"" << word << "\" not in: " << a.error();
+    }
+  }
+
+  Host host_;
+};
+
+constexpr char kSocketActivation[] =
+    "user=tester\n"
+    "mbim_device=/dev/cuttlefish-virtuallte/SER1\n"
+    "audio_socket=/run/virtuallte/ue1/audio.sock\n";
+
+TEST_F(ActivationTest, MinimalSocketActivation) {
+  auto a = Parse(kSocketActivation);
+  ASSERT_TRUE(a) << a.error();
+  EXPECT_EQ(a->user, "tester");
+  EXPECT_EQ(a->mbim_device, "/dev/cuttlefish-virtuallte/SER1");
+  EXPECT_EQ(a->transport, AudioTransport::kSocket);
+  EXPECT_EQ(a->audio, "/run/virtuallte/ue1/audio.sock");
+  EXPECT_TRUE(a->sandbox);
+  EXPECT_FALSE(a->allow_unqualified_host);
+  EXPECT_EQ(a->instance, 1);
+}
+
+TEST_F(ActivationTest, DeviceActivationWithEveryKey) {
+  auto a = Parse(
+      "# VirtualLTE instance 1\n"
+      "\n"
+      "user=tester\n"
+      "   # indented comment\n"
+      "mbim_device=/dev/cdc-wdm0\n"
+      "audio_device=plughw:CARD=Modem,DEV=0\n"
+      "sandbox=off\n"
+      "allow_unqualified_host=true");  // no final newline
+  ASSERT_TRUE(a) << a.error();
+  EXPECT_EQ(a->transport, AudioTransport::kDevice);
+  EXPECT_EQ(a->audio, "plughw:CARD=Modem,DEV=0");
+  EXPECT_FALSE(a->sandbox);
+  EXPECT_TRUE(a->allow_unqualified_host);
+}
+
+TEST_F(ActivationTest, ExplicitDefaults) {
+  auto a = Parse(std::string(kSocketActivation) +
+                 "sandbox=on\nallow_unqualified_host=false\n");
+  ASSERT_TRUE(a) << a.error();
+  EXPECT_TRUE(a->sandbox);
+  EXPECT_FALSE(a->allow_unqualified_host);
+}
+
+TEST_F(ActivationTest, UnknownKey) {
+  ExpectError(std::string(kSocketActivation) + "sanbox=off\n",
+              {"line 4", "unknown key \"sanbox\"", "allow_unqualified_host"});
+}
+
+TEST_F(ActivationTest, SpacesAroundEqualsMakeAnUnknownKey) {
+  ExpectError("user = tester\n", {"unknown key \"user \""});
+}
+
+TEST_F(ActivationTest, DuplicateKey) {
+  ExpectError(std::string(kSocketActivation) + "user=other\n",
+              {"user is given twice (lines 1 and 4)"});
+}
+
+TEST_F(ActivationTest, MissingUser) {
+  ExpectError("mbim_device=/dev/cdc-wdm0\naudio_socket=/run/a/s\n",
+              {"user is missing"});
+}
+
+TEST_F(ActivationTest, MissingMbimDevice) {
+  ExpectError("user=tester\naudio_socket=/run/a/s\n",
+              {"mbim_device is missing"});
+}
+
+TEST_F(ActivationTest, NoTransport) {
+  ExpectError("user=tester\nmbim_device=/dev/cdc-wdm0\n",
+              {"no call audio transport", "audio_socket", "audio_device"});
+}
+
+TEST_F(ActivationTest, BothTransports) {
+  ExpectError(std::string(kSocketActivation) + "audio_device=hw:2,0\n",
+              {"line 4", "audio_socket (line 3) and audio_device are both"});
+}
+
+TEST_F(ActivationTest, EmptyValue) {
+  ExpectError("user=\n", {"line 1", "user is empty"});
+}
+
+TEST_F(ActivationTest, WhitespaceAroundValue) {
+  ExpectError("user=tester \n", {"line 1", "whitespace"});
+  ExpectError("user=\ttester\n", {"line 1", "whitespace"});
+}
+
+TEST_F(ActivationTest, LeadingWhitespace) {
+  ExpectError(" user=tester\n", {"line 1", "starts with whitespace"});
+}
+
+TEST_F(ActivationTest, NotKeyValue) {
+  ExpectError("user\n", {"line 1", "not key=value"});
+}
+
+TEST_F(ActivationTest, CarriageReturn) {
+  ExpectError("user=tester\r\n", {"line 1", "CRLF"});
+}
+
+TEST_F(ActivationTest, ControlCharacter) {
+  ExpectError("user=tes\x01ter\n", {"line 1", "control character"});
+}
+
+TEST_F(ActivationTest, NulByte) {
+  ExpectError(std::string("user=te\0ster\n", 13), {"NUL"});
+}
+
+TEST_F(ActivationTest, InvalidUserName) {
+  ExpectError("user=a/b\nmbim_device=/dev/x\naudio_socket=/a/b\n",
+              {"line 1", "not a valid user name"});
+  ExpectError("user=-x\nmbim_device=/dev/x\naudio_socket=/a/b\n",
+              {"not a valid user name"});
+}
+
+TEST_F(ActivationTest, MbimDeviceOutsideDev) {
+  ExpectError("user=tester\nmbim_device=/tmp/cdc-wdm0\naudio_socket=/a/b\n",
+              {"line 2", "under /dev"});
+}
+
+TEST_F(ActivationTest, MbimDeviceRelativeOrUnclean) {
+  for (const char* device :
+       {"cdc-wdm0", "/dev/../tmp/x", "/dev//cdc-wdm0", "/dev/./cdc-wdm0",
+        "/dev/cdc-wdm0/", "/dev"}) {
+    ExpectError(std::string("user=tester\nmbim_device=") + device +
+                    "\naudio_socket=/a/b\n",
+                {"line 2", "mbim_device"});
+  }
+}
+
+TEST_F(ActivationTest, AudioSocketRelativeOrUnclean) {
+  for (const char* socket : {"audio.sock", "/run/../a.sock", "/run//a.sock",
+                             "/run/a.sock/", "/run/./a.sock"}) {
+    ExpectError(std::string("user=tester\nmbim_device=/dev/x\naudio_socket=") +
+                    socket + "\n",
+                {"line 3", "audio_socket"});
+  }
+}
+
+TEST_F(ActivationTest, AudioSocketTooLong) {
+  const std::string ok = "/" + std::string(106, 'a');
+  const std::string too_long = "/" + std::string(107, 'a');
+  EXPECT_TRUE(Parse("user=tester\nmbim_device=/dev/x\naudio_socket=" + ok +
+                    "\n"));
+  ExpectError("user=tester\nmbim_device=/dev/x\naudio_socket=" + too_long +
+                  "\n",
+              {"line 3", "at most 107 bytes"});
+}
+
+TEST_F(ActivationTest, AudioDeviceForms) {
+  for (const char* device : {"hw:2", "hw:2,1", "plughw:Modem", "hw:CARD=2",
+                             "plughw:CARD=Modem,DEV=1"}) {
+    EXPECT_TRUE(Parse(std::string("user=tester\nmbim_device=/dev/x\n"
+                                  "audio_device=") +
+                      device + "\n"))
+        << device;
+  }
+  for (const char* device : {"default", "pulse", "dmix:2,0", "hw:", "hw:2,0,0",
+                             "hw:32,0", "hw:-1,0", "hw:2,x", "hw:2,99",
+                             "hw:../card2,0", "hw:CARD=a/b,0"}) {
+    ExpectError(std::string("user=tester\nmbim_device=/dev/x\naudio_device=") +
+                    device + "\n",
+                {"line 3", "audio_device"});
+  }
+}
+
+TEST_F(ActivationTest, SandboxValue) {
+  ExpectError(std::string(kSocketActivation) + "sandbox=no\n",
+              {"line 4", "sandbox must be on or off"});
+}
+
+TEST_F(ActivationTest, AllowUnqualifiedHostValue) {
+  ExpectError(std::string(kSocketActivation) + "allow_unqualified_host=1\n",
+              {"line 4", "allow_unqualified_host must be true or false"});
+}
+
+class LoadActivationTest : public ::testing::Test {
+ protected:
+  LoadActivationTest() : host_(TestHost(dir_.path())) {
+    MakeDir(host_.etc_dir, 0755);
+    host_.dev_dir = "/dev";
+  }
+  std::string File(int n) { return ActivationPath(host_, n); }
+
+  TempDir dir_;
+  Host host_;
+};
+
+TEST_F(LoadActivationTest, NoFileMeansNative) {
+  auto a = LoadActivation(host_, 1);
+  ASSERT_TRUE(a) << a.error();
+  EXPECT_FALSE(a->has_value());
+}
+
+TEST_F(LoadActivationTest, NoDirectoryMeansNative) {
+  host_.etc_dir = dir_.path() + "/missing";
+  auto a = LoadActivation(host_, 1);
+  ASSERT_TRUE(a) << a.error();
+  EXPECT_FALSE(a->has_value());
+}
+
+TEST_F(LoadActivationTest, ReadsTheInstancesFile) {
+  WriteFile(File(3), kSocketActivation);
+  auto a = LoadActivation(host_, 3);
+  ASSERT_TRUE(a) << a.error();
+  ASSERT_TRUE(a->has_value());
+  EXPECT_EQ((*a)->instance, 3);
+  EXPECT_EQ((*a)->path, File(3));
+  auto other = LoadActivation(host_, 1);
+  ASSERT_TRUE(other);
+  EXPECT_FALSE(other->has_value());
+}
+
+TEST_F(LoadActivationTest, SymbolicLinkIsAnError) {
+  WriteFile(dir_.path() + "/real.conf", kSocketActivation);
+  Symlink(dir_.path() + "/real.conf", File(1));
+  auto a = LoadActivation(host_, 1);
+  ASSERT_FALSE(a);
+  EXPECT_NE(a.error().find("symbolic link"), std::string::npos) << a.error();
+}
+
+TEST_F(LoadActivationTest, DanglingSymbolicLinkIsAnError) {
+  Symlink(dir_.path() + "/missing.conf", File(1));
+  EXPECT_FALSE(LoadActivation(host_, 1));
+}
+
+TEST_F(LoadActivationTest, DirectoryIsAnError) {
+  MakeDir(File(1), 0755);
+  auto a = LoadActivation(host_, 1);
+  ASSERT_FALSE(a);
+  EXPECT_NE(a.error().find("not a regular file"), std::string::npos)
+      << a.error();
+}
+
+TEST_F(LoadActivationTest, WritableByOthersIsAnError) {
+  for (mode_t mode : {0664, 0646}) {
+    WriteFile(File(1), kSocketActivation, mode);
+    auto a = LoadActivation(host_, 1);
+    ASSERT_FALSE(a) << mode;
+    EXPECT_NE(a.error().find("writable by nobody else"), std::string::npos)
+        << a.error();
+  }
+}
+
+TEST_F(LoadActivationTest, OtherOwnerIsAnError) {
+  WriteFile(File(1), kSocketActivation);
+  host_.etc_owner = geteuid() + 1;
+  auto a = LoadActivation(host_, 1);
+  ASSERT_FALSE(a);
+  EXPECT_NE(a.error().find("must be owned by uid"), std::string::npos)
+      << a.error();
+}
+
+TEST_F(LoadActivationTest, UnreadableIsAnErrorNotNative) {
+  if (geteuid() == 0) {
+    GTEST_SKIP() << "root reads any file";
+  }
+  WriteFile(File(1), kSocketActivation, 0200);
+  auto a = LoadActivation(host_, 1);
+  ASSERT_FALSE(a);
+  EXPECT_NE(a.error().find("cannot be read"), std::string::npos) << a.error();
+}
+
+TEST_F(LoadActivationTest, EmptyFileIsAnError) {
+  WriteFile(File(1), "");
+  auto a = LoadActivation(host_, 1);
+  ASSERT_FALSE(a);
+  EXPECT_NE(a.error().find("user is missing"), std::string::npos) << a.error();
+}
+
+TEST_F(LoadActivationTest, ParseErrorsCarryTheFile) {
+  WriteFile(File(1), "bogus=1\n");
+  auto a = LoadActivation(host_, 1);
+  ASSERT_FALSE(a);
+  EXPECT_EQ(a.error().find(File(1)), 0u) << a.error();
+}
+
+// ---------------------------------------------------------------- MBIM
+
+TEST(MbimDevice, ResolvesSymbolicLinksToTheCharacterDevice) {
+  TempDir dir;
+  Symlink("/dev/null", dir.path() + "/dev/cuttlefish-virtuallte/SER1");
+  Activation a;
+  a.path = "/etc/x";
+  a.mbim_device = dir.path() + "/dev/cuttlefish-virtuallte/SER1";
+  auto device = ResolveMbimDevice(a);
+  ASSERT_TRUE(device) << device.error();
+  EXPECT_EQ(device->canonical, "/dev/null");
+  struct stat st {};
+  ASSERT_EQ(stat("/dev/null", &st), 0);
+  EXPECT_EQ(device->rdev, st.st_rdev);
+}
+
+TEST(MbimDevice, RefusesWhatIsNotACharacterDevice) {
+  TempDir dir;
+  WriteFile(dir.path() + "/file", "");
+  Activation a;
+  a.path = "/etc/x";
+  for (const std::string& path :
+       {dir.path() + "/file", dir.path() + "/missing", dir.path()}) {
+    a.mbim_device = path;
+    auto device = ResolveMbimDevice(a);
+    ASSERT_FALSE(device) << path;
+    EXPECT_NE(device.error().find("Fix: "), std::string::npos);
+  }
+}
+
+// ---------------------------------------------------------------- ALSA
+
+class AlsaTest : public ::testing::Test {
+ protected:
+  AlsaTest() {
+    WriteFile(dir_.path() + "/proc/asound/card2/id", "Modem\n");
+    Symlink("card2", dir_.path() + "/proc/asound/Modem");
+    MakeDir(dir_.path() + "/proc/asound/card5", 0755);  // no id
+    Symlink("../../etc", dir_.path() + "/proc/asound/Bad");
+  }
+  std::string Proc() { return dir_.path() + "/proc"; }
+  TempDir dir_;
+};
+
+TEST_F(AlsaTest, EveryNameOfACardGivesItsId) {
+  for (const char* name : {"hw:2", "hw:2,1", "plughw:2,0", "hw:Modem",
+                           "plughw:CARD=Modem,DEV=1", "hw:CARD=2,DEV=3"}) {
+    auto card = ResolveAlsaCard(name, Proc());
+    ASSERT_TRUE(card) << name << ": " << card.error();
+    EXPECT_EQ(card->index, 2) << name;
+    EXPECT_EQ(card->id, "Modem") << name;
+  }
+}
+
+TEST_F(AlsaTest, MissingCardsAreErrors) {
+  for (const char* name : {"hw:3", "hw:Missing", "hw:Bad", "hw:5"}) {
+    EXPECT_FALSE(ResolveAlsaCard(name, Proc())) << name;
+  }
+}
+
+TEST_F(AlsaTest, ParsesTheDevice) {
+  auto name = ParseAlsaName("plughw:CARD=Modem,DEV=7");
+  ASSERT_TRUE(name);
+  EXPECT_EQ(name->card, "Modem");
+  EXPECT_EQ(name->device, 7);
+}
+
+// ---------------------------------------------------------------- Farm
+
+TEST(Farm, ParsesFarmJson) {
+  auto farm = ParseFarmJson(
+      "f", R"({"schema": 1, "official_root": "/usr/lib/cuttlefish-common",
+              "fingerprint": "1.57.15-abc"})");
+  ASSERT_TRUE(farm) << farm.error();
+  EXPECT_EQ(farm->official_root, "/usr/lib/cuttlefish-common");
+  EXPECT_EQ(farm->fingerprint, "1.57.15-abc");
+}
+
+TEST(Farm, ParsesTheFixture) {
+  auto farm = ParseFarmJson(CFVL_FARM_FIXTURE, ReadFile(CFVL_FARM_FIXTURE));
+  ASSERT_TRUE(farm) << farm.error();
+  EXPECT_EQ(farm->official_root, "/usr/lib/cuttlefish-common");
+  EXPECT_FALSE(farm->fingerprint.empty());
+}
+
+TEST(Farm, RefusesInvalidFarmJson) {
+  for (const char* text :
+       {"", "[]", R"({"official_root": "/a", "fingerprint": "x"})",
+        R"({"schema": 2, "official_root": "/a", "fingerprint": "x"})",
+        R"({"schema": 1, "official_root": "a", "fingerprint": "x"})",
+        R"({"schema": 1, "official_root": "/a", "fingerprint": ""})",
+        R"({"schema": 1, "official_root": "/a"})",
+        R"({"schema": 1, "official_root": "/a", "fingerprint": "x", "y": 1})",
+        R"({"schema": "1", "official_root": "/a", "fingerprint": "x"})"}) {
+    auto farm = ParseFarmJson("farm.json", text);
+    ASSERT_FALSE(farm) << text;
+    EXPECT_EQ(farm.error().find("farm.json"), 0u);
+    EXPECT_NE(farm.error().find("Fix: "), std::string::npos) << farm.error();
+  }
+}
+
+class LocateFarmTest : public ::testing::Test {
+ protected:
+  LocateFarmTest() {
+    WriteFile(Official() + "/bin/modem_simulator", "#!/bin/true\n", 0755);
+    Symlink("/bin/true", Farm() + "/bin/modem_simulator");
+    WriteFile(Farm() + "/.cfvl/farm.json",
+              R"({"schema": 1, "official_root": ")" + Official() +
+                  R"(", "fingerprint": "fp"})");
+  }
+  std::string Farm() { return dir_.path() + "/farm"; }
+  std::string Official() { return dir_.path() + "/official"; }
+  TempDir dir_;
+};
+
+TEST_F(LocateFarmTest, FromTheDirectoryOfArgv0) {
+  auto farm = LocateFarm((Farm() + "/bin/modem_simulator").c_str());
+  ASSERT_TRUE(farm) << farm.error();
+  EXPECT_EQ(farm->root, Farm());
+  EXPECT_EQ(farm->official_root, Official());
+  auto official = OfficialBinary(*farm, "modem_simulator");
+  ASSERT_TRUE(official) << official.error();
+  EXPECT_EQ(*official, Official() + "/bin/modem_simulator");
+  EXPECT_FALSE(OfficialBinary(*farm, "webRTC"));
+}
+
+TEST_F(LocateFarmTest, ThroughALinkToTheFarm) {
+  Symlink(Farm(), dir_.path() + "/host_artifacts");
+  auto farm =
+      LocateFarm((dir_.path() + "/host_artifacts/bin/modem_simulator").c_str());
+  ASSERT_TRUE(farm) << farm.error();
+  EXPECT_EQ(farm->root, Farm());
+}
+
+TEST_F(LocateFarmTest, Errors) {
+  EXPECT_FALSE(LocateFarm("modem_simulator"));
+  EXPECT_FALSE(LocateFarm(nullptr));
+  EXPECT_FALSE(LocateFarm((Official() + "/modem_simulator").c_str()));
+  std::filesystem::remove(Farm() + "/.cfvl/farm.json");
+  auto farm = LocateFarm((Farm() + "/bin/modem_simulator").c_str());
+  ASSERT_FALSE(farm);
+  EXPECT_NE(farm.error().find("farm.json"), std::string::npos);
+}
+
+TEST_F(LocateFarmTest, OfficialRootMustNotBeTheFarm) {
+  WriteFile(Farm() + "/.cfvl/farm.json",
+            R"({"schema": 1, "official_root": ")" + Farm() +
+                R"(", "fingerprint": "fp"})");
+  EXPECT_FALSE(LocateFarm((Farm() + "/bin/modem_simulator").c_str()));
+}
+
+// ---------------------------------------------------------------- Compat
+
+const std::set<std::string> kModemFlags = {"server_fds", "sim_type"};
+const std::set<std::string> kWebRtcFlags = {
+    "action_servers", "audio_server_fd",   "client_dir",
+    "command_fd",     "confui_in_fd",      "confui_out_fd",
+    "frame_server_fd", "gamepad_fd",       "kernel_log_events_fd",
+    "keyboard_fd",    "mouse_fd",          "multitouch",
+    "rotary_fd",      "sensors_fd",        "switches_fd",
+    "touch_fds"};
+
+TEST(Compat, GeneratedManifestHasRunCvdsFlags) {
+  auto m = LoadManifest(CFVL_COMPAT_MANIFEST);
+  ASSERT_TRUE(m) << m.error();
+  EXPECT_EQ(m->upstream_tag, "v1.57.15");
+  EXPECT_EQ(m->upstream_commit, "de4c8b977427d96cb387876232f8492e1a765960");
+  EXPECT_EQ(m->argv_flags.at("modem_simulator"), kModemFlags);
+  EXPECT_EQ(m->argv_flags.at("webRTC"), kWebRtcFlags);
+  EXPECT_TRUE(m->qualified_hosts.empty());
+  EXPECT_EQ(m->base_min_version, "1.57.15~");
+  EXPECT_EQ(m->base_below_version, "1.58~");
+  std::set<std::string> modem_keys;
+  for (const auto& key : m->config_keys.at("modem_simulator")) {
+    modem_keys.insert(key.key);
+  }
+  EXPECT_EQ(modem_keys, (std::set<std::string>{
+                            "root_dir",
+                            "instances.<id>.modem_simulator_host_id",
+                            "instances.<id>.ril_ipaddr",
+                            "instances.<id>.ril_prefixlen",
+                            "instances.<id>.ril_gateway",
+                            "instances.<id>.ril_dns"}));
+  ASSERT_EQ(m->config_keys.at("webRTC").size(), 1u);
+  EXPECT_EQ(m->config_keys.at("webRTC")[0].key, "instances.<id>.enable_audio");
+}
+
+std::string SampleManifest(const std::string& qualified = "") {
+  return R"({"schema": 1,
+    "upstream": {"tag": "v1.57.15", "commit": "de4c8b9"},
+    "cuttlefish_base": {"min_version": "1.57.15~", "below_version": "1.58~"},
+    "qualified_hosts": [)" +
+         qualified + R"(],
+    "argv_flags": {"modem_simulator": {"flags": ["sim_type", "server_fds"]},
+                   "webRTC": {"flags": ["command_fd"]}},
+    "config_keys": {"modem_simulator": [
+        {"key": "root_dir", "type": "string"},
+        {"key": "instances.<id>.ril_prefixlen", "type": "unsigned"},
+        {"key": "instances.<id>.modem_simulator_host_id", "type": "integer"},
+        {"key": "instances.<id>.enable_audio", "type": "boolean"}]}})";
+}
+
+TEST(Compat, ArgvFlags) {
+  auto m = ParseManifest("m", SampleManifest());
+  ASSERT_TRUE(m) << m.error();
+  auto check = [&](std::vector<std::string> args) {
+    std::vector<char*> argv;
+    for (auto& a : args) {
+      argv.push_back(a.data());
+    }
+    return CheckArgvFlags(*m, "modem_simulator", argv.size(), argv.data());
+  };
+  EXPECT_TRUE(check({"/farm/bin/modem_simulator", "-sim_type=1",
+                     "-server_fds=3"}));
+  EXPECT_TRUE(check({"x", "--sim_type=2", "--server_fds=3,4"}));
+  EXPECT_TRUE(check({"x"}));
+  for (const char* bad :
+       {"-call_audio_state_fd=5", "-modem_call_audio_state_fd=5", "3",
+        "-", "--", "-sim-type=1", "---sim_type=1", "-=1"}) {
+    auto r = check({"x", "-sim_type=1", bad});
+    ASSERT_FALSE(r) << bad;
+    EXPECT_NE(r.error().find("argument 2"), std::string::npos) << r.error();
+    EXPECT_NE(r.error().find("Fix: "), std::string::npos) << r.error();
+  }
+}
+
+TEST(Compat, ConfigKeys) {
+  auto m = ParseManifest("m", SampleManifest());
+  ASSERT_TRUE(m) << m.error();
+  auto config = [](const std::string& text) { return *json::Parse(text); };
+  EXPECT_TRUE(CheckConfigKeys(
+      *m, "modem_simulator",
+      config(R"({"root_dir": "/r", "instances": {"4": {"ril_prefixlen": 30,
+          "modem_simulator_host_id": 1004, "enable_audio": true}}})"),
+      "c.json", 4));
+  auto missing = CheckConfigKeys(
+      *m, "modem_simulator",
+      config(R"({"root_dir": "/r", "instances": {"4": {"ril_prefixlen": 30,
+          "enable_audio": true}}})"),
+      "c.json", 4);
+  ASSERT_FALSE(missing);
+  EXPECT_NE(missing.error().find("instances.4.modem_simulator_host_id"),
+            std::string::npos)
+      << missing.error();
+  EXPECT_NE(missing.error().find("is missing"), std::string::npos);
+  auto other_instance = CheckConfigKeys(
+      *m, "modem_simulator",
+      config(R"({"root_dir": "/r", "instances": {"4": {"ril_prefixlen": 30,
+          "modem_simulator_host_id": 1004, "enable_audio": true}}})"),
+      "c.json", 5);
+  EXPECT_FALSE(other_instance);
+  for (const char* wrong :
+       {R"({"root_dir": 1, "instances": {"4": {"ril_prefixlen": 30,
+            "modem_simulator_host_id": 1004, "enable_audio": true}}})",
+        R"({"root_dir": "/r", "instances": {"4": {"ril_prefixlen": -1,
+            "modem_simulator_host_id": 1004, "enable_audio": true}}})",
+        R"({"root_dir": "/r", "instances": {"4": {"ril_prefixlen": 30,
+            "modem_simulator_host_id": 1.5, "enable_audio": true}}})",
+        R"({"root_dir": "/r", "instances": {"4": {"ril_prefixlen": 30,
+            "modem_simulator_host_id": 1004, "enable_audio": "true"}}})"}) {
+    auto r = CheckConfigKeys(*m, "modem_simulator", config(wrong), "c.json", 4);
+    ASSERT_FALSE(r) << wrong;
+    EXPECT_NE(r.error().find(", not a"), std::string::npos) << r.error();
+  }
+}
+
+TEST(Compat, RefusesInvalidManifests) {
+  EXPECT_FALSE(ParseManifest("m", "{}"));
+  std::string extra = SampleManifest();
+  extra.insert(1, "\"surprise\": 1, ");
+  EXPECT_FALSE(ParseManifest("m", extra));
+  EXPECT_FALSE(ParseManifest(
+      "m", SampleManifest(R"({"arch": "arm64", "cuttlefish_base": "1.57.15",
+          "sha256": {"run_cvd": "00"}})")));
+  std::string schema2 = SampleManifest();
+  schema2.replace(schema2.find("\"schema\": 1"), 11, "\"schema\": 2");
+  EXPECT_FALSE(ParseManifest("m", schema2));
+}
+
+TEST(Compat, QualifiedHostsMatchEveryFile) {
+  const std::string a(64, 'a');
+  const std::string b(64, 'b');
+  auto m = ParseManifest(
+      "m", SampleManifest(R"({"arch": "arm64", "cuttlefish_base": "1.57.15",
+          "sha256": {"assemble_cvd": ")" + a + R"(", "modem_simulator": ")" +
+                          a + R"(", "run_cvd": ")" + a + R"(", "webRTC": ")" +
+                          a + R"("}})"));
+  ASSERT_TRUE(m) << m.error();
+  HostFingerprint fp;
+  for (const char* name : kFingerprintFiles) {
+    fp.sha256.emplace_back(name, a);
+  }
+  EXPECT_TRUE(IsQualified(*m, "arm64", fp));
+  EXPECT_FALSE(IsQualified(*m, "amd64", fp));
+  fp.sha256[2].second = b;
+  EXPECT_FALSE(IsQualified(*m, "arm64", fp));
+}
+
+TEST(Compat, FingerprintsTheFourOfficialBinaries) {
+  TempDir dir;
+  for (const char* name : kFingerprintFiles) {
+    WriteFile(dir.path() + "/bin/" + name, name);
+  }
+  auto fp = ComputeHostFingerprint(dir.path());
+  ASSERT_TRUE(fp) << fp.error();
+  ASSERT_EQ(fp->sha256.size(), 4u);
+  EXPECT_EQ(fp->sha256[2].first, "run_cvd");
+  EXPECT_EQ(fp->sha256[2].second, Sha256Hex("run_cvd"));
+  EXPECT_EQ(fp->Describe().find("assemble_cvd=" + Sha256Hex("assemble_cvd")),
+            0u);
+  std::filesystem::remove(dir.path() + "/bin/webRTC");
+  EXPECT_FALSE(ComputeHostFingerprint(dir.path()));
+}
+
+// ---------------------------------------------------------------- Runtime
+
+class RuntimeTest : public ::testing::Test {
+ protected:
+  RuntimeTest() : host_(TestHost(dir_.path())) {
+    MakeDir(dir_.path() + "/run", 0755);
+    MakeDir(host_.run_dir, 01770);
+  }
+  TempDir dir_;
+  Host host_;
+};
+
+TEST_F(RuntimeTest, RunDirOwnerAndMode) {
+  EXPECT_TRUE(CheckRunDir(host_, getegid()));
+  ASSERT_EQ(chmod(host_.run_dir.c_str(), 0770), 0);
+  auto r = CheckRunDir(host_, getegid());
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("mode 0770"), std::string::npos) << r.error();
+  EXPECT_NE(r.error().find("Fix: "), std::string::npos);
+  ASSERT_EQ(chmod(host_.run_dir.c_str(), 01770), 0);
+  EXPECT_FALSE(CheckRunDir(host_, getegid() + 1));
+  Host other = host_;
+  other.run_owner = geteuid() + 1;
+  EXPECT_FALSE(CheckRunDir(other, getegid()));
+}
+
+TEST_F(RuntimeTest, RunDirMissingOrALink) {
+  std::filesystem::remove(host_.run_dir);
+  auto r = CheckRunDir(host_, getegid());
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("tmpfiles"), std::string::npos) << r.error();
+  MakeDir(dir_.path() + "/elsewhere", 01770);
+  Symlink(dir_.path() + "/elsewhere", host_.run_dir);
+  r = CheckRunDir(host_, getegid());
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("symbolic link"), std::string::npos) << r.error();
+}
+
+TEST_F(RuntimeTest, InstanceDirIsCreatedPrivate) {
+  const mode_t old = umask(0277);  // would give 0500 to a plain mkdir
+  auto dir = EnsureInstanceDir(host_, 4);
+  umask(old);
+  ASSERT_TRUE(dir) << dir.error();
+  EXPECT_EQ(*dir, host_.run_dir + "/instance-4");
+  struct stat st {};
+  ASSERT_EQ(lstat(dir->c_str(), &st), 0);
+  EXPECT_EQ(st.st_mode & 07777, 0700u);
+  EXPECT_EQ(st.st_uid, geteuid());
+  EXPECT_TRUE(EnsureInstanceDir(host_, 4));  // existing, correct
+  EXPECT_TRUE(CheckStateSocketDir(*dir));
+}
+
+TEST_F(RuntimeTest, InstanceDirOfTheWrongModeOrALink) {
+  MakeDir(host_.run_dir + "/instance-1", 0755);
+  auto r = EnsureInstanceDir(host_, 1);
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("mode 0755"), std::string::npos) << r.error();
+  MakeDir(dir_.path() + "/private", 0700);
+  Symlink(dir_.path() + "/private", host_.run_dir + "/instance-2");
+  r = EnsureInstanceDir(host_, 2);
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("not a directory"), std::string::npos) << r.error();
+}
+
+TEST_F(RuntimeTest, StateSocketDirRules) {
+  MakeDir(dir_.path() + "/group-writable", 0770);
+  EXPECT_FALSE(CheckStateSocketDir(dir_.path() + "/group-writable"));
+  MakeDir(dir_.path() + "/private", 0700);
+  EXPECT_TRUE(CheckStateSocketDir(dir_.path() + "/private"));
+  Symlink(dir_.path() + "/private", dir_.path() + "/link");
+  auto r = CheckStateSocketDir(dir_.path() + "/link");
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("not canonical"), std::string::npos) << r.error();
+  EXPECT_FALSE(CheckStateSocketDir("/tmp"));
+  EXPECT_FALSE(CheckStateSocketDir(dir_.path() + "/missing"));
+}
+
+TEST_F(RuntimeTest, LocksDirIsCreatedSharedAndSticky) {
+  const mode_t old = umask(022);
+  auto locks = EnsureLocksDir(host_, getegid());
+  umask(old);
+  ASSERT_TRUE(locks) << locks.error();
+  struct stat st {};
+  ASSERT_EQ(lstat(locks->c_str(), &st), 0);
+  EXPECT_EQ(st.st_mode & 07777, 01770u);
+  EXPECT_EQ(st.st_gid, getegid());
+  EXPECT_TRUE(EnsureLocksDir(host_, getegid()));
+  ASSERT_EQ(chmod(locks->c_str(), 0770), 0);
+  EXPECT_FALSE(EnsureLocksDir(host_, getegid()));
+}
+
+TEST_F(RuntimeTest, LockIsExclusiveInheritableAndNamesItsHolder) {
+  auto locks = EnsureLocksDir(host_, getegid());
+  ASSERT_TRUE(locks) << locks.error();
+  const mode_t old = umask(077);
+  auto first = AcquireLock(*locks, "instance-1.modem", "the modem", getegid());
+  umask(old);
+  ASSERT_TRUE(first) << first.error();
+  EXPECT_EQ(fcntl(*first, F_GETFD) & FD_CLOEXEC, 0);
+  struct stat st {};
+  ASSERT_EQ(stat((*locks + "/instance-1.modem").c_str(), &st), 0);
+  EXPECT_EQ(st.st_mode & 07777, 0660u);
+  EXPECT_EQ(st.st_gid, getegid());
+  EXPECT_EQ(ReadFile(*locks + "/instance-1.modem"),
+            std::to_string(getpid()) + "\n");
+
+  // A second open file description conflicts, even in the same process.
+  auto second = AcquireLock(*locks, "instance-1.modem", "the modem",
+                            getegid());
+  ASSERT_FALSE(second);
+  EXPECT_NE(second.error().find("the modem is already in use by process " +
+                                std::to_string(getpid())),
+            std::string::npos)
+      << second.error();
+
+  close(*first);
+  auto third = AcquireLock(*locks, "instance-1.modem", "the modem", getegid());
+  ASSERT_TRUE(third) << third.error();
+  close(*third);
+}
+
+TEST_F(RuntimeTest, LockFileMustBeARegularFile) {
+  auto locks = EnsureLocksDir(host_, getegid());
+  ASSERT_TRUE(locks);
+  Symlink("/dev/null", *locks + "/x");
+  EXPECT_FALSE(AcquireLock(*locks, "x", "x", getegid()));
+  MakeDir(*locks + "/y", 0700);
+  EXPECT_FALSE(AcquireLock(*locks, "y", "y", getegid()));
+}
+
+// ---------------------------------------------------------------- Validator
+
+class ValidatorTest : public ::testing::Test {
+ protected:
+  ValidatorTest() : host_(TestHost(dir_.path())) {
+    MakeDir(host_.etc_dir, 0755);
+    Symlink("/dev/null", host_.dev_dir + "/cuttlefish-virtuallte/A");
+    Symlink("/dev/null", host_.dev_dir + "/cuttlefish-virtuallte/A2");
+    Symlink("/dev/zero", host_.dev_dir + "/cuttlefish-virtuallte/B");
+    WriteFile(host_.proc_dir + "/asound/card2/id", "Modem\n");
+    Symlink("card2", host_.proc_dir + "/asound/Modem");
+    WriteFile(host_.proc_dir + "/asound/card3/id", "Other\n");
+    MakeDir(dir_.path() + "/sockets", 0755);
+    Symlink(dir_.path() + "/sockets", dir_.path() + "/sockets-link");
+  }
+
+  void Write(int n, const std::string& user, const std::string& device,
+             const std::string& audio) {
+    WriteFile(ActivationPath(host_, n),
+              "user=" + user + "\nmbim_device=" + host_.dev_dir +
+                  "/cuttlefish-virtuallte/" + device + "\n" + audio + "\n");
+  }
+
+  // Exactly one problem, mentioning every one of `words`.
+  void ExpectOneProblem(std::initializer_list<std::string> words) {
+    auto problems = ValidateActivations(host_);
+    ASSERT_EQ(problems.size(), 1u) << ::testing::PrintToString(problems);
+    for (const std::string& word : words) {
+      EXPECT_NE(problems[0].find(word), std::string::npos)
+          << word << " not in: " << problems[0];
+    }
+  }
+
+  TempDir dir_;
+  Host host_;
+};
+
+TEST_F(ValidatorTest, DistinctInstancesPass) {
+  Write(1, "tester", "A", "audio_device=hw:2,0");
+  Write(2, "tester", "B", "audio_device=hw:3,0");
+  Write(3, "tester", "C", "audio_socket=" + dir_.path() + "/sockets/3");
+  WriteFile(host_.etc_dir + "/README", "not an activation file");
+  EXPECT_EQ(ValidateActivations(host_), std::vector<std::string>());
+}
+
+TEST_F(ValidatorTest, NoDirectoryPasses) {
+  host_.etc_dir = dir_.path() + "/missing";
+  EXPECT_EQ(ValidateActivations(host_), std::vector<std::string>());
+}
+
+TEST_F(ValidatorTest, SameMbimDeviceThroughTwoLinks) {
+  Write(1, "tester", "A", "audio_device=hw:2,0");
+  Write(2, "tester", "A2", "audio_device=hw:3,0");
+  ExpectOneProblem({ActivationPath(host_, 2), ActivationPath(host_, 1),
+                    "MBIM device 1:3"});
+}
+
+TEST_F(ValidatorTest, SameMissingMbimDevicePath) {
+  Write(1, "tester", "Gone", "audio_device=hw:2,0");
+  Write(2, "tester", "Gone", "audio_device=hw:3,0");
+  ExpectOneProblem({"MBIM device path", "Gone"});
+}
+
+TEST_F(ValidatorTest, SameSoundCardUnderTwoNames) {
+  Write(1, "tester", "A", "audio_device=hw:2,0");
+  Write(2, "tester", "B", "audio_device=plughw:CARD=Modem,DEV=1");
+  ExpectOneProblem({ActivationPath(host_, 2), "sound card Modem"});
+}
+
+TEST_F(ValidatorTest, SameAudioSocketThroughALink) {
+  Write(1, "tester", "A", "audio_socket=" + dir_.path() + "/sockets/s");
+  Write(2, "tester", "B", "audio_socket=" + dir_.path() + "/sockets-link/s");
+  ExpectOneProblem({"audio socket " + dir_.path() + "/sockets/s"});
+}
+
+TEST_F(ValidatorTest, BadUsers) {
+  Write(1, "nobody-here", "A", "audio_device=hw:2,0");
+  ExpectOneProblem({"user nobody-here does not exist"});
+  Write(1, "outsider", "A", "audio_device=hw:2,0");
+  ExpectOneProblem({"user outsider is not in the group cuttlefish-virtuallte",
+                    "usermod -aG"});
+}
+
+TEST_F(ValidatorTest, InvalidFilesAndNames) {
+  Write(1, "tester", "A", "audio_device=hw:2,0");
+  WriteFile(host_.etc_dir + "/instance-01.conf", "user=tester\n");
+  ExpectOneProblem({"instance-01.conf", "leading zeros"});
+  std::filesystem::remove(host_.etc_dir + "/instance-01.conf");
+  WriteFile(ActivationPath(host_, 2), "user=tester\nbogus=1\n");
+  ExpectOneProblem({ActivationPath(host_, 2), "unknown key"});
+}
+
+}  // namespace
+}  // namespace cuttlefish::dispatch
