@@ -30,6 +30,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -397,7 +398,22 @@ std::vector<uint64_t> AllowedIoctls() {
   return {TCGETS, IOCTL_WDM_MAX_COMMAND};
 }
 
-std::vector<SyscallRule> BuildSyscallPolicy(int pid) {
+bool FdIsJournal(int fd) {
+  sockaddr_storage storage{};
+  socklen_t length = sizeof(storage);
+  if (getpeername(fd, reinterpret_cast<sockaddr*>(&storage), &length) != 0 ||
+      storage.ss_family != AF_UNIX) {
+    return false;
+  }
+  const auto* address = reinterpret_cast<const sockaddr_un*>(&storage);
+  const std::string_view path(
+      address->sun_path,
+      strnlen(address->sun_path, sizeof(address->sun_path)));
+  return path.starts_with("/run/systemd/journal/") ||
+         path.starts_with("/run/systemd/journal.");
+}
+
+std::vector<SyscallRule> BuildSyscallPolicy(int pid, bool stderr_is_journal) {
   std::vector<SyscallRule> rules;
   auto allow = [&rules](std::initializer_list<const char*> names) {
     for (const char* name : names) {
@@ -500,8 +516,13 @@ std::vector<SyscallRule> BuildSyscallPolicy(int pid) {
   allow({"bind", "listen", "accept", "accept4", "connect", "sendto"});
   // GLib's default log writer, on the first warning, critical or message:
   // getpeername tells whether stderr is the systemd journal, and if it is
-  // the message goes there with sendmsg, as it would without the sandbox.
-  allow({"getpeername", "sendmsg"});
+  // the message goes there with sendmsg. The answer cannot change once
+  // sandboxed (dup2 and dup3 are not allowed), so sendmsg, which can pass
+  // descriptors, is allowed only when stderr is the journal now.
+  allow({"getpeername"});
+  if (stderr_is_journal) {
+    allow({"sendmsg"});
+  }
   allow_if("setsockopt", {{Eq32(1, SOL_SOCKET), Eq32(2, SO_REUSEADDR)}});
   allow_if("getsockopt", {{Eq32(1, SOL_SOCKET), Eq32(2, SO_ERROR)}});
 
@@ -562,7 +583,8 @@ std::optional<std::string> Apply(const Inputs& inputs, const Options& options,
 
   // Everything that can fail is prepared before the process is restricted.
   Filter filter;
-  const auto syscall_rules = BuildSyscallPolicy(getpid());
+  const auto syscall_rules = BuildSyscallPolicy(
+      getpid(), options.stderr_is_journal.value_or(FdIsJournal(STDERR_FILENO)));
   if (auto error = NewFilter(syscall_rules, &filter)) {
     return "sandbox: " + *error;
   }

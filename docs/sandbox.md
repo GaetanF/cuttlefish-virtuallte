@@ -73,7 +73,7 @@ Accesses after step 4, and why they are allowed:
 |---|---|---|
 | MBIM node: `open(O_RDWR\|O_EXCL\|O_NONBLOCK\|O_NOCTTY)`, `IOCTL_WDM_MAX_COMMAND`, read, write, `ppoll`, `eventfd2` | The first open happens on the backend thread, after the sandbox. The modem never reopens the node: when the device is lost or the open times out, the radio stays unavailable until the modem restarts. | Landlock rule on the node; seccomp ioctl list |
 | MBIM sysfs descriptors (`/sys/class/usbmisc/<node>/device/...`) | Only when `IOCTL_WDM_MAX_COMMAND` fails. The open is denied; libmbim logs a GLib warning ("couldn't read descriptors file") or, for a node without a sysfs entry, a debug line, and uses its default size, as it did when sandbox2 did not mount `/sys`. | Denied (`EACCES`), as sandbox2 denied it (`ENOENT`); the warning goes through GLib's log writer (next row) |
-| GLib, GObject and libmbim messages: `g_message`, `g_warning`, `g_critical` (failed `g_return_if_fail`), libmbim's warnings ("discarding N bytes in stream as message validation fails", "error reading from the IOChannel", the MBIMEx parsing warnings) | Whenever one of these libraries logs above debug level. The modem installs no GLib log handler: GLib's default writer runs. On its first message it calls `getpeername` on stderr to tell whether stderr is the systemd journal. If it is, each message goes to `/run/systemd/journal/socket` with `sendmsg` on a `socket(AF_UNIX, SOCK_DGRAM)`; otherwise it is written to stderr, after `TCGETS` (colour) and the conversion to the locale's character set. | seccomp: `getpeername`, `sendmsg`. Same output as without the sandbox, on stderr and in the journal (both checked). |
+| GLib, GObject and libmbim messages: `g_message`, `g_warning`, `g_critical` (failed `g_return_if_fail`), libmbim's warnings ("discarding N bytes in stream as message validation fails", "error reading from the IOChannel", the MBIMEx parsing warnings) | Whenever one of these libraries logs above debug level. The modem installs no GLib log handler: GLib's default writer runs. On its first message it calls `getpeername` on stderr to tell whether stderr is the systemd journal. If it is, each message goes to `/run/systemd/journal/socket` with `sendmsg` on a `socket(AF_UNIX, SOCK_DGRAM)`; otherwise it is written to stderr, after `TCGETS` (colour) and the conversion to the locale's character set. | seccomp: `getpeername`; `sendmsg` only when stderr is the journal when the sandbox is applied (the same check as GLib's, `FdIsJournal`; stderr cannot change afterwards, as `dup2` and `dup3` are not allowed). Same output as without the sandbox, on stderr and in the journal (both checked). |
 | Character set conversion data (`/usr/lib/<arch>/gconv/gconv-modules*`) | GLib's first message to stderr: the modem never calls `setlocale`, so it runs in the C locale, whose conversion from UTF-8 is built into the C library. The configuration file is not needed. | Denied (`EACCES`); the output is the same |
 | GIO modules (`/usr/lib/<arch>/gio/modules`) | The first GLib file object. GLib skips the directory when it cannot open it. | Denied, as with sandbox2 |
 | Call audio state socket: `socket(AF_UNIX)`, `connect`, `sendto`, `close` | At startup, then on every reconnect, for the whole life of the process (`docs/call-audio-state.md`) | seccomp. Landlock does not mediate `connect()` to a pathname socket (see the gaps), so no rule is needed. |
@@ -184,7 +184,7 @@ Allowed (`modem_sandbox.cpp`, `BuildSyscallPolicy`):
 | Time | `clock_gettime`, `clock_getres`, `gettimeofday`, `nanosleep`, `clock_nanosleep` (+ `time` where it exists) | |
 | Random | `getrandom` | flags `0` or `GRND_NONBLOCK` |
 | Event loops | `eventfd2`, `pipe2`, `ppoll`, `pselect6` (+ `eventfd`, `pipe`, `poll`, `select` where they exist) | |
-| Sockets | `socket`; `bind`, `listen`, `accept`, `accept4`, `connect`, `sendto`; `setsockopt`; `getsockopt`; `getpeername`, `sendmsg` (GLib's log writer) | `socket`: `AF_UNIX`; `setsockopt`: `SOL_SOCKET`/`SO_REUSEADDR`; `getsockopt`: `SOL_SOCKET`/`SO_ERROR`. `getpeername` and `sendmsg` take a descriptor, so they cannot be limited to UNIX sockets by their arguments; only UNIX sockets can be created. |
+| Sockets | `socket`; `bind`, `listen`, `accept`, `accept4`, `connect`, `sendto`; `setsockopt`; `getsockopt`; `getpeername`; `sendmsg` when stderr is the journal (GLib's log writer) | `socket`: `AF_UNIX`; `setsockopt`: `SOL_SOCKET`/`SO_REUSEADDR`; `getsockopt`: `SOL_SOCKET`/`SO_ERROR`. `getpeername` and `sendmsg` take a descriptor, and `sendmsg`'s ancillary data sits behind a pointer, so neither can be narrowed by its arguments; only UNIX sockets can be created. `sendmsg` is in the filter only when, at startup, stderr's peer is a path under `/run/systemd/journal/` or `/run/systemd/journal.`, as GLib decides. |
 | System | `uname`; `getcwd` (a relative `root_dir`) | |
 
 The legacy calls in parentheses exist on x86_64 but not on arm64. They are
@@ -247,9 +247,13 @@ limits.
   another instance's `modem_simulator<id>` before that modem starts, or any
   other Cuttlefish abstract name. It could then intercept STOP or remote-call
   traffic meant for that name, or deny those services.
-- **Descriptor passing.** `sendmsg` (needed by GLib's journal writer) can
-  pass the modem's open descriptors (`SCM_RIGHTS`) to any UNIX socket peer it
-  can reach, for example its MBIM node or instance directory files.
+- **Descriptor passing, under the journal only.** When stderr is the
+  journal, `sendmsg` is allowed (GLib's journal writer needs it). `sendto`
+  was already unrestricted, so data could already reach any UNIX socket peer
+  the modem can reach; what `sendmsg` adds is ancillary data: passing the
+  modem's open descriptors (`SCM_RIGHTS`, for example its MBIM node or
+  instance directory files) and credentials. When stderr is a pipe or a
+  file, as in the usual run_cvd launch, `sendmsg` stays denied.
 - **Process visibility.** There is no PID namespace: real pids are visible,
   and so are the names of other processes' `/proc` entries.
 - **Resource limits** are not set.
@@ -369,5 +373,10 @@ The journal path of GLib's log writer (stderr connected to
 `/run/systemd/journal/stdout`) needs root to set up and is not in the
 suites. It was checked by hand, in a root container on Debian 13 arm64:
 the probe's three messages reached `/run/systemd/journal/socket` sandboxed
-(at the kernel's ABI and at ABI 2) as unsandboxed, and without `sendmsg` in
-the allow-list the probe was killed.
+(at the kernel's ABI and at ABI 2) as unsandboxed, the journal being
+detected through stderr's peer; with the detection overridden to "not the
+journal" (`sandbox_probe --journal=no`), `sendmsg` is left out and the probe
+was killed. In the suites, `SendmsgOnlyWhenStderrIsTheJournal` (policy and
+apply tests) checks both cases with that override, and
+`OnlyAJournalPeerIsTheJournal` the detection on a pipe and on another UNIX
+socket.

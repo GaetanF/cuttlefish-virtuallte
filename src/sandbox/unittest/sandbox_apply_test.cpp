@@ -379,6 +379,27 @@ TEST_P(SandboxApplyTest, GlibLogsWarningsAndCriticals) {
   }
 }
 
+// sendmsg can pass descriptors: allowed only when stderr is the journal,
+// for GLib's journal writer. Here stderr is a pipe; --journal=yes stands in
+// for a journal, which needs root to set up.
+TEST_P(SandboxApplyTest, SendmsgOnlyWhenStderrIsTheJournal) {
+  const fs::path path = root_ / "run" / "journal.sock";
+  int journal = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  std::strncpy(addr.sun_path, path.c_str(), sizeof(addr.sun_path) - 1);
+  ASSERT_EQ(bind(journal, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)),
+            0);
+  ExpectKilledBySeccomp(RunProbe(Args({"sendmsg", path.string()})));
+  ExpectKilledBySeccomp(
+      RunProbe(Args({"--journal=no", "sendmsg", path.string()})));
+  ExpectOk(RunProbe(Args({"--journal=yes", "sendmsg", path.string()})));
+  char buffer[64] = {};
+  EXPECT_GT(recv(journal, buffer, sizeof(buffer) - 1, MSG_DONTWAIT), 0);
+  EXPECT_STREQ(buffer, "MESSAGE=sandbox probe\n");
+  close(journal);
+}
+
 TEST_P(SandboxApplyTest, ResolvingTheWorkingDirectoryWorks) {
   ExpectOk(RunProbe(Args({"getcwd"})));
 }

@@ -37,6 +37,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 #include <termios.h>
 #include <unistd.h>
@@ -176,6 +177,8 @@ int main(int argc, char** argv) {
     };
     if (arg == "--no-sandbox") {
       sandboxed = false;
+    } else if (arg == "--journal=yes" || arg == "--journal=no") {
+      options.stderr_is_journal = arg == "--journal=yes";
     } else if (arg.starts_with("--abi=")) {
       options.max_landlock_abi = std::atoi(value("--abi=").c_str());
     } else if (arg.starts_with("--config=")) {
@@ -286,6 +289,22 @@ int main(int argc, char** argv) {
   }
   if (action == "remote-peer") {
     return Report(RemotePeer(target));
+  }
+  if (action == "sendmsg") {
+    // A datagram to the socket at |target|, as GLib's journal writer sends.
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::strncpy(addr.sun_path, target.c_str(), sizeof(addr.sun_path) - 1);
+    char text[] = "MESSAGE=sandbox probe\n";
+    iovec iov{text, sizeof(text) - 1};
+    msghdr message{};
+    message.msg_name = &addr;
+    message.msg_namelen = sizeof(addr);
+    message.msg_iov = &iov;
+    message.msg_iovlen = 1;
+    return Report(fd < 0 ? -1
+                         : static_cast<int>(sendmsg(fd, &message, MSG_NOSIGNAL)));
   }
   if (action == "getcwd") {
     // As realpath(".") of a relative root_dir.

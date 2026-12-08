@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -275,7 +276,7 @@ TEST(SandboxSyscallTest, IoctlsAreTcgetsAndWdmMaxCommand) {
   EXPECT_EQ(std::set<uint64_t>(ioctls.begin(), ioctls.end()),
             (std::set<uint64_t>{TCGETS, IOCTL_WDM_MAX_COMMAND}));
 
-  const auto rules = BuildSyscallPolicy(getpid());
+  const auto rules = BuildSyscallPolicy(getpid(), false);
   const auto* ioctl = FindSyscall(rules, "ioctl");
   ASSERT_NE(ioctl, nullptr);
   std::set<uint64_t> values;
@@ -290,14 +291,14 @@ TEST(SandboxSyscallTest, IoctlsAreTcgetsAndWdmMaxCommand) {
 }
 
 TEST(SandboxSyscallTest, PolicyHasTheModemsSyscalls) {
-  const auto rules = BuildSyscallPolicy(getpid());
+  const auto rules = BuildSyscallPolicy(getpid(), false);
   for (const char* name :
        {"read", "write", "openat", "close", "eventfd2", "ppoll", "pselect6",
         "futex", "clock_gettime", "clock_nanosleep", "socket", "connect",
         "sendto", "accept", "accept4", "bind",
         "listen", "setsockopt", "getsockopt", "clone", "mmap", "mprotect",
         "rt_sigaction", "exit_group", "getrandom", "fcntl", "statx",
-        "tgkill", "sched_yield", "getcwd", "getpeername", "sendmsg"}) {
+        "tgkill", "sched_yield", "getcwd", "getpeername"}) {
     EXPECT_NE(FindSyscall(rules, name), nullptr) << name;
   }
   // Legacy calls x86_64 has and arm64 lacks.
@@ -310,8 +311,44 @@ TEST(SandboxSyscallTest, PolicyHasTheModemsSyscalls) {
   }
 }
 
+TEST(SandboxSyscallTest, SendmsgOnlyWhenStderrIsTheJournal) {
+  EXPECT_EQ(FindSyscall(BuildSyscallPolicy(getpid(), false), "sendmsg"),
+            nullptr);
+  const auto journal = BuildSyscallPolicy(getpid(), true);
+  const auto* sendmsg = FindSyscall(journal, "sendmsg");
+  ASSERT_NE(sendmsg, nullptr);
+  EXPECT_TRUE(sendmsg->any_of.empty());
+  EXPECT_EQ(CheckSyscallPolicy(journal), std::nullopt);
+}
+
+TEST(SandboxSyscallTest, OnlyAJournalPeerIsTheJournal) {
+  int pipe_fds[2];
+  ASSERT_EQ(pipe(pipe_fds), 0);
+  EXPECT_FALSE(FdIsJournal(pipe_fds[1]));
+  close(pipe_fds[0]);
+  close(pipe_fds[1]);
+  EXPECT_FALSE(FdIsJournal(-1));
+  // A UNIX socket whose peer is elsewhere than /run/systemd/journal*.
+  char dir[] = "/tmp/cfvl-sbx-journal-XXXXXX";
+  ASSERT_NE(mkdtemp(dir), nullptr);
+  const std::string path = std::string(dir) + "/stdout";
+  int server = socket(AF_UNIX, SOCK_STREAM, 0);
+  sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  std::strncpy(addr.sun_path, path.c_str(), sizeof(addr.sun_path) - 1);
+  ASSERT_EQ(bind(server, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
+  ASSERT_EQ(listen(server, 1), 0);
+  int client = socket(AF_UNIX, SOCK_STREAM, 0);
+  ASSERT_EQ(connect(client, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)),
+            0);
+  EXPECT_FALSE(FdIsJournal(client));
+  close(client);
+  close(server);
+  fs::remove_all(dir);
+}
+
 TEST(SandboxSyscallTest, PolicyLeavesOutWhatTheModemNeverDoes) {
-  const auto rules = BuildSyscallPolicy(getpid());
+  const auto rules = BuildSyscallPolicy(getpid(), false);
   for (const char* name :
        {"execve", "execveat", "fork", "vfork", "ptrace", "kill", "bpf",
         "getdents64", "mount", "umount2", "unshare", "setns", "chroot", "pivot_root",
@@ -321,7 +358,7 @@ TEST(SandboxSyscallTest, PolicyLeavesOutWhatTheModemNeverDoes) {
         "keyctl", "add_key", "userfaultfd", "io_uring_setup", "seccomp",
         "landlock_create_ruleset", "setuid", "setgid", "capset",
         "init_module", "reboot", "personality", "socketpair", "recvmsg",
-        "shutdown", "getuid", "sched_setattr",
+        "sendmsg", "shutdown", "getuid", "sched_setattr",
         "sched_setscheduler", "setpriority"}) {
     EXPECT_EQ(FindSyscall(rules, name), nullptr) << name;
   }
@@ -329,7 +366,7 @@ TEST(SandboxSyscallTest, PolicyLeavesOutWhatTheModemNeverDoes) {
 
 TEST(SandboxSyscallTest, ArgumentsAreRestricted) {
   const int pid = getpid();
-  const auto rules = BuildSyscallPolicy(pid);
+  const auto rules = BuildSyscallPolicy(pid, false);
 
   const auto* socket = FindSyscall(rules, "socket");
   ASSERT_NE(socket, nullptr);
@@ -361,13 +398,13 @@ TEST(SandboxSyscallTest, ArgumentsAreRestricted) {
 }
 
 TEST(SandboxSyscallTest, LibseccompAcceptsThePolicy) {
-  EXPECT_EQ(CheckSyscallPolicy(BuildSyscallPolicy(getpid())), std::nullopt);
+  EXPECT_EQ(CheckSyscallPolicy(BuildSyscallPolicy(getpid(), false)), std::nullopt);
 }
 
 TEST(SandboxSyscallTest, EveryRuleResolvesOnBothArchitectures) {
   // The two architectures the package is built for. Mandatory rules exist on
   // both; the optional (legacy) ones exist on x86_64 only.
-  for (const auto& rule : BuildSyscallPolicy(getpid())) {
+  for (const auto& rule : BuildSyscallPolicy(getpid(), false)) {
     const int x86_64 = seccomp_syscall_resolve_name_arch(
         SCMP_ARCH_X86_64, rule.syscall.c_str());
     const int aarch64 = seccomp_syscall_resolve_name_arch(
@@ -382,7 +419,7 @@ TEST(SandboxSyscallTest, EveryRuleResolvesOnBothArchitectures) {
 }
 
 TEST(SandboxSyscallTest, UnknownMandatorySyscallIsAnError) {
-  auto rules = BuildSyscallPolicy(getpid());
+  auto rules = BuildSyscallPolicy(getpid(), false);
   rules.push_back({"no_such_syscall", {}, std::nullopt, false});
   EXPECT_TRUE(CheckSyscallPolicy(rules).has_value());
   rules.back().optional = true;

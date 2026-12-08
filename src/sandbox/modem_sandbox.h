@@ -121,9 +121,15 @@ struct SyscallRule {
   bool optional = false;
 };
 
+// Whether |fd| is connected to the systemd journal, as GLib's default log
+// writer decides it (g_log_writer_is_journald): the peer of a UNIX socket
+// whose path starts with /run/systemd/journal/ or /run/systemd/journal.
+bool FdIsJournal(int fd);
+
 // The seccomp allow-list. |pid| is the process's own pid: signals may only be
-// sent to it.
-std::vector<SyscallRule> BuildSyscallPolicy(int pid);
+// sent to it. |stderr_is_journal|: GLib then logs with sendmsg, which is
+// allowed only in that case.
+std::vector<SyscallRule> BuildSyscallPolicy(int pid, bool stderr_is_journal);
 
 // The ioctl requests the modem may issue (TCGETS, IOCTL_WDM_MAX_COMMAND).
 std::vector<uint64_t> AllowedIoctls();
@@ -141,6 +147,8 @@ struct Options {
   // Uses at most this Landlock ABI version (tests use it to check older
   // kernels' behaviour on a newer one).
   int max_landlock_abi = 1 << 30;
+  // Replaces FdIsJournal(STDERR_FILENO) (tests: a journal needs root).
+  std::optional<bool> stderr_is_journal;
 };
 
 // The lowest Landlock ABI version the sandbox runs on.
