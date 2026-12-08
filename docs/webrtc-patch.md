@@ -20,7 +20,7 @@ adds the `MODEM_*` environment below.
 | `0001-modem_call_audio-...` | `host/libs/modem_call_audio/call_audio_state.h`: the call state message (version 1, flag `AUDIO_REQUIRED`, heartbeat 1 s, timeout 3 s). Byte-identical to `src/cuttlefish/host/libs/modem_call_audio/call_audio_state.h`, which the modem uses. |
 | `0002-webrtc-route-...` | `ModemAudioBridge` (client of the modem's audio socket, `MODEM_AUDIO_SOCKET`), `ModemAudioRouter` (the call's downlink becomes mixer stream `0x4d4f444d`, the uplink is read from the client's microphone), and the `AudioHandler` hook: while a call has audio it owns the microphone, the guest's capture stream gets silence, and the guest's and the call's microphone reads are serialised. Tests: `modem_audio_bridge_test`, `modem_audio_router_test`. |
 | `0003-webrtc-add-the-system-ALSA-...` | `alsa_system.bzl` and its `use_extension` in `MODULE.bazel`: the host's libasound, found with pkg-config, as `@system_alsa`. |
-| `0004-webrtc-listen-...` | `CallAudioStateListener`: the listening end of the call state channel (below). Test: `call_audio_state_listener_test`. |
+| `0004-webrtc-listen-...` | `CallAudioStateListener`: the listening end of the call state channel (below), which only `webRTC`'s own user can connect to. Test: `call_audio_state_listener_test`. |
 | `0005-webrtc-carry-...` | `ModemAlsaBridge`: call audio on an ALSA PCM device (`MODEM_AUDIO_DEVICE`, S16LE mono 8 kHz), opened only while the call state says a call needs audio. It takes the state from the listener. Test: `modem_alsa_bridge_test`. |
 | `0006-webrtc-select-...` | `main.cpp`: reads the `MODEM_*` environment (`ModemCallAudioConfig`), binds the call state socket, and starts the bridge. Test: `modem_call_audio_config_test`. |
 
@@ -90,26 +90,55 @@ This is the listening side of `docs/call-audio-state.md`.
 1. The path must be absolute and at most 107 bytes.
 2. Its directory must exist and be private: a canonical path with no
    symbolic link in it (`realpath` gives it back unchanged), owned by
-   `webRTC`'s user, not writable by group or others. These are the rules the
-   modem's sandbox applies to the same path (`docs/sandbox.md`); `webRTC`
-   never creates the directory, the launcher does.
+   `webRTC`'s user, not writable by group or others. `webRTC` never creates
+   the directory, the launcher does. Every directory above it must be owned
+   by root or by `webRTC`'s user: only the last one is checked, and the
+   owner of an ancestor could rename components between the check and
+   `bind`.
+
+   The modem checks the same path with different rules
+   (`docs/call-audio-state.md`, `docs/sandbox.md`): only when its sandbox is
+   on; owner and "not writable by others" only, where `webRTC` also refuses
+   group write; and it also refuses a socket directly in `/`, `/tmp`,
+   `/run`, `/var/run`, `/var/tmp` or `/dev/shm`, or under `/proc`, `/sys` or
+   `/dev`. A directory that passes both is the union of these rules: a
+   directory of its own, for example
+   `/run/cuttlefish-virtuallte/instance-<N>/`, owned by the user both run
+   as, with mode 0700. A group-writable directory (0770) passes the modem's
+   check and fails `webRTC`'s.
 3. `lstat` of the path: nothing there is fine; a **socket** is a stale file
    from an earlier `webRTC` and is removed; anything else (regular file,
    directory, symbolic link, even one to a socket) is an error and is left in
    place.
 4. `socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC)`, `bind`,
-   `listen` (backlog 8). The file's mode comes from the umask; the private
-   directory is what protects it.
+   `chmod` of the socket file to **0600**, then `listen` (backlog 8). The
+   mode is set before `listen`, so no connection is possible while the file
+   still has the mode the umask gave it, and binding fails if the file does
+   not end up with mode 0600. Whatever umask the launcher passes on, only
+   `webRTC`'s user can connect: a directory of mode 0755 or 0750 lets other
+   users reach the path, and the file's mode keeps them out.
 
-On a clean exit `webRTC` removes the socket file, unless another listener
-has replaced it (same device and inode check).
+`webRTC` normally ends on a signal or an abort, which runs no destructor, so
+the socket file is normally left behind and replaced at the next start (step
+3). Only when the listener is destroyed (the bridge stopping) is the file
+removed, unless another listener has replaced it (same device and inode
+check). Removing a stale socket does not check whether another process
+listens on it: two `webRTC` processes given the same path would take it from
+each other, so the dispatcher's per-instance lock (T7) must cover the call
+state socket's path, or its directory.
 
 **Serving** (on the ALSA bridge's thread, which waits on the listening
 socket, the current connection and its own timers in one `select`):
 
-- A connection can arrive at any time. Every waiting connection is accepted;
-  the newest becomes the current one and the others, with the previous
-  current one, are closed: their unread messages are stale.
+- A connection can arrive at any time. Every waiting connection is accepted.
+  Its peer's user (`SO_PEERCRED`, recorded by the kernel at `connect`) must
+  be `webRTC`'s effective user; a connection of another user, or whose user
+  cannot be read, is closed at once and an error is logged, once per user.
+  It never replaces the current connection. Of the others, the newest
+  becomes the current one and the rest, with the previous current one, are
+  closed: their unread messages are stale. Under run_cvd, the modem and
+  `webRTC` run as the same user, and the modem's sandbox does not change its
+  user.
 - On a new connection the state is **unknown**: call audio is released at
   once, and stays off until the first valid message of that connection.
 - A valid message sets the state and refreshes it; an invalid one (wrong
@@ -120,7 +149,9 @@ socket, the current connection and its own timers in one `select`):
   connects again.
 - Nothing blocks: the sockets are non-blocking, reads use `MSG_DONTWAIT`,
   and an `accept` failure that would repeat at once (`EMFILE`, `ENOMEM`)
-  pauses watching the listening socket for 100 ms instead of spinning.
+  pauses watching the listening socket for 100 ms instead of spinning. A
+  connection that cannot be kept for want of a descriptor is logged and
+  closed, with the same pause, and the current connection stays.
 
 The modem's side (connect, backoff, resend on every connection, heartbeat)
 is in `docs/call-audio-state.md` and was done in T4. Together they give

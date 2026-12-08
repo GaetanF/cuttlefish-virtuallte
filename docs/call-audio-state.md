@@ -80,9 +80,17 @@ Implemented by the patched webRTC (`CallAudioStateListener` and
 `ModemAlsaBridge`, `docs/webrtc-patch.md`), which listens only when
 `MODEM_AUDIO_DEVICE` selects the ALSA transport.
 
+- Only its own user can connect: the socket file has mode 0600, and a
+  connection whose peer (`SO_PEERCRED`) is another user is closed at once,
+  without replacing the current one. The modem must run as the frontend's
+  user.
 - It accepts a new connection at any time. The newest connection is the
   modem's current one: a new connection replaces any earlier one, whose
   remaining packets are stale.
+- Its startup checks on the path are stricter than the modem's on one point:
+  the directory must not be writable by its group either. A directory of
+  its own per instance, owned by the user both run as with mode 0700, passes
+  both (`docs/webrtc-patch.md`).
 - Until the first message of a connection arrives, the call state is
   unknown, and the frontend plays no call audio.
 - Staleness: when no message arrives for `kTimeout` (3 s, three heartbeats),
