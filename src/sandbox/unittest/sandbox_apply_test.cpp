@@ -308,6 +308,14 @@ TEST_P(SandboxApplyTest, GlibLogsWarningsAndCriticals) {
   }
 }
 
+TEST_P(SandboxApplyTest, ResolvingTheWorkingDirectoryWorks) {
+  ExpectOk(RunProbe(Args({"getcwd"})));
+}
+
+TEST_P(SandboxApplyTest, YieldingWorks) {
+  ExpectOk(RunProbe(Args({"sched-yield"})));
+}
+
 TEST_P(SandboxApplyTest, AbortStillRaisesSigabrt) {
   // abort() signals the process itself, which the filter allows.
   auto outcome = RunProbe(Args({"abort"}));

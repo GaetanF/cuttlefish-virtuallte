@@ -330,9 +330,9 @@ std::vector<LandlockRule> BuildLandlockRules(const Inputs& inputs) {
   std::vector<LandlockRule> rules;
   rules.push_back({inputs.config_file, kReadFile, true});
   // nvram and SIM profile saves create and truncate files; logs are beneath.
+  // Nothing lists the directory, and getdents64 is not allowed.
   rules.push_back({inputs.instance_dir,
-                   kReadFile | kWriteFile | kReadDir | kMakeReg | kTruncate,
-                   true});
+                   kReadFile | kWriteFile | kMakeReg | kTruncate, true});
   for (const auto& log : inputs.log_files) {
     rules.push_back({log, kWriteFile, false});
   }
@@ -373,8 +373,9 @@ std::vector<LandlockRule> BuildLandlockRules(const Inputs& inputs) {
   }
 
   // CPU topology, which the C library and GLib read to size their thread
-  // pools and allocator arenas.
-  rules.push_back({"/sys/devices/system/cpu", kReadFile | kReadDir, false});
+  // pools and allocator arenas: the files only (possible, online), as
+  // nothing lists the directory.
+  rules.push_back({"/sys/devices/system/cpu", kReadFile, false});
   rules.push_back({"/proc/cpuinfo", kReadFile, false});
   rules.push_back({"/proc/stat", kReadFile, false});
   return rules;
@@ -441,6 +442,8 @@ std::vector<SyscallRule> BuildSyscallPolicy(int pid) {
   allow({"set_robust_list", "rseq", "set_tid_address", "gettid", "getpid",
          "getppid", "sched_getaffinity", "getcpu", "membarrier", "exit",
          "exit_group"});
+  // absl::Mutex yields under contention, at once on a single CPU.
+  allow({"sched_yield"});
   {
     std::vector<Alternative> ops;
     for (int op : {FUTEX_WAIT, FUTEX_WAKE, FUTEX_WAIT_BITSET,
@@ -468,6 +471,9 @@ std::vector<SyscallRule> BuildSyscallPolicy(int pid) {
   // Time and sleeping.
   allow({"clock_gettime", "clock_getres", "gettimeofday", "nanosleep",
          "clock_nanosleep"});
+  // The C library's time() falls back to the system call when the kernel
+  // provides no vDSO (vdso=0); tee_logging calls it on every log line.
+  allow_legacy({"time"});
 
   // Randomness, without blocking on a non-initialised pool.
   allow_if("getrandom", OneOf32(2, {0, GRND_NONBLOCK}));
@@ -488,6 +494,9 @@ std::vector<SyscallRule> BuildSyscallPolicy(int pid) {
   allow_if("getsockopt", {{Eq32(1, SOL_SOCKET), Eq32(2, SO_ERROR)}});
 
   allow({"uname"});
+  // A relative root_dir in the config makes every instance_dir() call
+  // resolve "." (realpath), as it does without the sandbox.
+  allow({"getcwd"});
   return rules;
 }
 

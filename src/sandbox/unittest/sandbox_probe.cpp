@@ -28,6 +28,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glib.h>
+#include <limits.h>
+#include <sched.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -205,6 +207,14 @@ int main(int argc, char** argv) {
     g_message("sandbox probe message");
     g_warning("sandbox probe warning");
     return Report(CheckedHalf(3) == -1 ? 0 : -1);
+  }
+  if (action == "getcwd") {
+    // As realpath(".") of a relative root_dir.
+    char resolved[PATH_MAX];
+    return Report(realpath(".", resolved) ? 0 : -1);
+  }
+  if (action == "sched-yield") {
+    return Report(sched_yield());
   }
   return Usage();
 }

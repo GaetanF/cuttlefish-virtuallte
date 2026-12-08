@@ -154,9 +154,9 @@ TEST_F(SandboxPolicyTest, RulesCoverTheModemsFiles) {
   const auto* instance = FindRule(rules, inputs_.instance_dir);
   ASSERT_NE(instance, nullptr);
   EXPECT_TRUE(instance->required);
+  // Nothing lists it: no READ_DIR, as getdents64 is not allowed.
   EXPECT_EQ(instance->access, access::kReadFile | access::kWriteFile |
-                                  access::kReadDir | access::kMakeReg |
-                                  access::kTruncate);
+                                  access::kMakeReg | access::kTruncate);
 
   const auto* log = FindRule(rules, inputs_.log_files[0]);
   ASSERT_NE(log, nullptr);
@@ -265,12 +265,13 @@ TEST(SandboxSyscallTest, PolicyHasTheModemsSyscalls) {
         "sendto", "accept", "accept4", "bind",
         "listen", "setsockopt", "getsockopt", "clone", "mmap", "mprotect",
         "rt_sigaction", "exit_group", "getrandom", "fcntl", "statx",
-        "tgkill", "getpeername", "sendmsg"}) {
+        "tgkill", "sched_yield", "getcwd", "getpeername", "sendmsg"}) {
     EXPECT_NE(FindSyscall(rules, name), nullptr) << name;
   }
   // Legacy calls x86_64 has and arm64 lacks.
   for (const char* name : {"poll", "select", "eventfd", "open", "pipe",
-                           "stat", "lstat", "access", "readlink", "creat"}) {
+                           "stat", "lstat", "access", "readlink", "time",
+                           "creat"}) {
     const auto* rule = FindSyscall(rules, name);
     ASSERT_NE(rule, nullptr) << name;
     EXPECT_TRUE(rule->optional) << name;
@@ -281,7 +282,7 @@ TEST(SandboxSyscallTest, PolicyLeavesOutWhatTheModemNeverDoes) {
   const auto rules = BuildSyscallPolicy(getpid());
   for (const char* name :
        {"execve", "execveat", "fork", "vfork", "ptrace", "kill", "bpf",
-        "mount", "umount2", "unshare", "setns", "chroot", "pivot_root",
+        "getdents64", "mount", "umount2", "unshare", "setns", "chroot", "pivot_root",
         "mknodat", "symlinkat", "linkat", "renameat", "renameat2",
         "unlinkat", "mkdirat", "fchmodat", "fchownat", "truncate",
         "ftruncate", "process_vm_readv", "process_vm_writev", "perf_event_open",
