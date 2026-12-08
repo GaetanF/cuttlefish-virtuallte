@@ -12,27 +12,27 @@ error before any thread starts: a variable set but empty, a socket path that
 is relative or longer than 107 bytes, both transports, an ALSA device
 without the call state or the call state without an ALSA device, modem call
 audio with the instance's audio disabled, or a call state socket that cannot
-be bound.
+be bound. Each error names the variable at fault and how to correct it.
 
 -modem_call_audio_state_fd, by which a modified run_cvd passed the call
 state, is defined only to be refused: any value is an error, alone or with
 MODEM_CALL_AUDIO_STATE_SOCKET. Undefined, the flag would be ignored.
 ---
  .../host/frontend/webrtc/BUILD.bazel          |  29 +++
- .../cuttlefish/host/frontend/webrtc/main.cpp  |  52 ++++++
- .../webrtc/modem_call_audio_config.cpp        | 130 ++++++++++++++
+ .../cuttlefish/host/frontend/webrtc/main.cpp  |  55 ++++++
+ .../webrtc/modem_call_audio_config.cpp        | 136 ++++++++++++++
  .../frontend/webrtc/modem_call_audio_config.h |  62 +++++++
- .../webrtc/modem_call_audio_config_test.cpp   | 168 ++++++++++++++++++
- 5 files changed, 441 insertions(+)
+ .../webrtc/modem_call_audio_config_test.cpp   | 171 ++++++++++++++++++
+ 5 files changed, 453 insertions(+)
  create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/modem_call_audio_config.cpp
  create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/modem_call_audio_config.h
  create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/modem_call_audio_config_test.cpp
 
 diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel b/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel
-index ca46690..6e566a4 100644
+index 1a4d591..0b7b532 100644
 --- a/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel
 +++ b/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel
-@@ -175,6 +175,31 @@ cf_cc_test(
+@@ -177,6 +177,31 @@ cf_cc_test(
      ],
  )
  
@@ -64,7 +64,7 @@ index ca46690..6e566a4 100644
  cf_cc_library(
      name = "libcuttlefish_webrtc_modem_audio_router",
      srcs = ["modem_audio_router.cpp"],
-@@ -478,6 +503,10 @@ cf_cc_binary(
+@@ -480,6 +505,10 @@ cf_cc_binary(
      deps = [
          ":libcuttlefish_webrtc_adb_handler",
          ":libcuttlefish_webrtc_audio_handler",
@@ -76,7 +76,7 @@ index ca46690..6e566a4 100644
          ":libcuttlefish_webrtc_audio_settings",
          ":libcuttlefish_webrtc_bluetooth_handler",
 diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/main.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/main.cpp
-index 688128c..59625be 100644
+index 688128c..3a4c644 100644
 --- a/base/cvd/cuttlefish/host/frontend/webrtc/main.cpp
 +++ b/base/cvd/cuttlefish/host/frontend/webrtc/main.cpp
 @@ -16,6 +16,7 @@
@@ -116,7 +116,7 @@ index 688128c..59625be 100644
  
  DEFINE_string(group_id, "",
                "UNUSED - Kept to support webRTC and run_cvd with different "
-@@ -313,6 +322,31 @@ int CuttlefishMain() {
+@@ -313,6 +322,34 @@ int CuttlefishMain() {
    auto cvd_config = CuttlefishConfig::Get();
    auto instance = cvd_config->ForDefaultInstance();
  
@@ -139,7 +139,10 @@ index 688128c..59625be 100644
 +    auto listener =
 +        CallAudioStateListener::Listen(modem_call_audio->call_state_socket);
 +    if (!listener.has_value()) {
-+      LOG(ERROR) << listener.error().Message();
++      LOG(ERROR) << "Invalid modem call audio setting: "
++                 << kModemCallAudioStateSocketEnv << "='"
++                 << modem_call_audio->call_state_socket
++                 << "': " << listener.error().Message();
 +      return 1;
 +    }
 +    call_state_listener = std::move(*listener);
@@ -148,7 +151,7 @@ index 688128c..59625be 100644
    cuttlefish::InputConnectorBuilder inputs_builder;
  
    const auto display_count = instance.display_configs().size();
-@@ -578,6 +612,24 @@ int CuttlefishMain() {
+@@ -578,6 +615,24 @@ int CuttlefishMain() {
    if (audio_handler) {
      audio_handler->Start();
    }
@@ -175,10 +178,10 @@ index 688128c..59625be 100644
    if (instance.record_screen()) {
 diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/modem_call_audio_config.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/modem_call_audio_config.cpp
 new file mode 100644
-index 0000000..f946217
+index 0000000..30bac26
 --- /dev/null
 +++ b/base/cvd/cuttlefish/host/frontend/webrtc/modem_call_audio_config.cpp
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,136 @@
 +//
 +// Copyright (C) 2026 The Android Open Source Project
 +//
@@ -213,19 +216,20 @@ index 0000000..f946217
 +    return std::nullopt;
 +  }
 +  if (*value == '\0') {
-+    return CF_ERRF("{} is set but empty", name);
++    return CF_ERRF("{} is set but empty: unset it, or give it a value", name);
 +  }
 +  return std::string(value);
 +}
 +
 +Result<void> CheckSocketPath(const char* name, const std::string& path) {
 +  if (path[0] != '/') {
-+    return CF_ERRF("{}='{}' is not an absolute path", name, path);
++    return CF_ERRF("{}='{}' is not an absolute path: give the full path", name,
++                   path);
 +  }
 +  if (path.size() > kMaxSocketPathLength) {
 +    return CF_ERRF(
 +        "{}='{}' is {} bytes long; a UNIX socket path holds at "
-+        "most {}",
++        "most {}: choose a shorter path",
 +        name, path, path.size(), kMaxSocketPathLength);
 +  }
 +  return {};
@@ -240,13 +244,13 @@ index 0000000..f946217
 +    if (getenv(kModemCallAudioStateSocketEnv) != nullptr) {
 +      return CF_ERRF(
 +          "-modem_call_audio_state_fd and {} are mutually exclusive, and the "
-+          "flag is not supported: the call state comes from the socket {} "
-+          "names",
++          "flag is not supported: drop the flag; the call state comes from "
++          "the socket {} names",
 +          kModemCallAudioStateSocketEnv, kModemCallAudioStateSocketEnv);
 +    }
 +    return CF_ERRF(
-+        "-modem_call_audio_state_fd is not supported: the call state comes "
-+        "from the socket {} names",
++        "-modem_call_audio_state_fd is not supported: drop the flag, and set "
++        "{} to the path of the call state socket",
 +        kModemCallAudioStateSocketEnv);
 +  }
 +  // Errors are passed on as they are, so the message is the whole error.
@@ -270,23 +274,28 @@ index 0000000..f946217
 +  if (!audio_enabled) {
 +    return CF_ERRF(
 +        "{}, {} or {} is set, but the instance's audio is disabled: modem "
-+        "call audio needs it (enable_audio)",
++        "call audio needs it; create the instance with enable_audio, or "
++        "unset the variables",
 +        kModemAudioSocketEnv, kModemAudioDeviceEnv,
 +        kModemCallAudioStateSocketEnv);
 +  }
 +  if (*socket && *device) {
-+    return CF_ERRF("{} and {} are mutually exclusive", kModemAudioSocketEnv,
-+                   kModemAudioDeviceEnv);
++    return CF_ERRF(
++        "{} and {} are mutually exclusive: set only the one of the modem's "
++        "call audio transport",
++        kModemAudioSocketEnv, kModemAudioDeviceEnv);
 +  }
 +  if (*device && !*state) {
 +    return CF_ERRF(
 +        "{} needs {}: the ALSA device follows modem_simulator's "
-+        "call state",
-+        kModemAudioDeviceEnv, kModemCallAudioStateSocketEnv);
++        "call state; set {} to the path of the call state socket",
++        kModemAudioDeviceEnv, kModemCallAudioStateSocketEnv,
++        kModemCallAudioStateSocketEnv);
 +  }
 +  if (*state && !*device) {
-+    return CF_ERRF("{} is only used with {}", kModemCallAudioStateSocketEnv,
-+                   kModemAudioDeviceEnv);
++    return CF_ERRF("{} is only used with {}: set {} too, or unset {}",
++                   kModemCallAudioStateSocketEnv, kModemAudioDeviceEnv,
++                   kModemAudioDeviceEnv, kModemCallAudioStateSocketEnv);
 +  }
 +  if (*socket) {
 +    if (Result<void> path = CheckSocketPath(kModemAudioSocketEnv, **socket);
@@ -379,10 +388,10 @@ index 0000000..72e0979
 +}  // namespace cuttlefish
 diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/modem_call_audio_config_test.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/modem_call_audio_config_test.cpp
 new file mode 100644
-index 0000000..f9da9cf
+index 0000000..fc40050
 --- /dev/null
 +++ b/base/cvd/cuttlefish/host/frontend/webrtc/modem_call_audio_config_test.cpp
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,171 @@
 +//
 +// Copyright (C) 2026 The Android Open Source Project
 +//
@@ -536,6 +545,9 @@ index 0000000..f9da9cf
 +                       {"MODEM_CALL_AUDIO_STATE_SOCKET", kStatePath}},
 +                      /*audio_enabled=*/false),
 +              IsErrorAndMessage(HasSubstr("audio is disabled")));
++  EXPECT_THAT(FromEnv({{"MODEM_AUDIO_SOCKET", "/run/virtuallte/voice.sock"}},
++                      /*audio_enabled=*/false),
++              IsErrorAndMessage(HasSubstr("with enable_audio")));
 +}
 +
 +TEST(ModemCallAudioConfigTest, TheCallStateFdFlagIsAnError) {
