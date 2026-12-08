@@ -134,11 +134,13 @@ TEST_F(SandboxPolicyTest, CallAudioStateDirectoryMustBeOwnedAndPrivate) {
   // World-writable, even with the sticky bit.
   fs::create_directories(root_ / "open");
   fs::permissions(root_ / "open", fs::perms(01777));
-  // A link to a directory that would pass.
+  // A link to a directory that would pass, as the directory or above it.
   fs::create_directory_symlink(root_ / "run", root_ / "link");
+  fs::create_directories(root_ / "run" / "sub");
   std::vector<std::string> refused = {
       (root_ / "open" / "state.sock").string(),
       (root_ / "link" / "state.sock").string(),
+      (root_ / "link" / "sub" / "state.sock").string(),
       (root_ / "missing" / "state.sock").string(),
       (root_ / "config.json" / "state.sock").string(),
   };

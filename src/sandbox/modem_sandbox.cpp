@@ -311,9 +311,9 @@ std::optional<std::string> ValidateInputs(const Inputs& inputs) {
         !S_ISDIR(st.st_mode) || st.st_uid != geteuid() ||
         (st.st_mode & S_IWOTH) != 0) {
       return fmt::format(
-          "MODEM_CALL_AUDIO_STATE_SOCKET must be in an existing directory, "
-          "not a symbolic link, owned by the modem's user (uid {}) and not "
-          "writable by others: {}",
+          "MODEM_CALL_AUDIO_STATE_SOCKET must be in an existing directory "
+          "whose path has no symbolic link, owned by the modem's user "
+          "(uid {}) and not writable by others: {}",
           geteuid(), socket);
     }
   }

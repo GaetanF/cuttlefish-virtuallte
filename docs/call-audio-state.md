@@ -107,8 +107,9 @@ startup when:
 - with the modem's sandbox enabled (`docs/sandbox.md`), the path is not
   canonical (`//`, `.` or `..`), is under `/proc`, `/sys` or `/dev`, or is
   directly in a shared directory (`/`, `/tmp`, `/run`, `/var/run`,
-  `/var/tmp`, `/dev/shm`); or its directory does not exist, is a symbolic
-  link, is owned by another user than the modem's, or is writable by others.
+  `/var/tmp`, `/dev/shm`); or its directory does not exist, has a symbolic
+  link anywhere in its path, is owned by another user than the modem's, or is
+  writable by others.
   The socket itself need not exist yet, but its directory must: the launcher
   creates one per instance, owned by the modem's user, before it starts the
   modem.
