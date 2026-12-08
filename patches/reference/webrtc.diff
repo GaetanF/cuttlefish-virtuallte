@@ -1,0 +1,2183 @@
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel b/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel
+index 3526e47c4..3f1fb7072 100644
+--- a/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/BUILD.bazel
+@@ -1,6 +1,6 @@
+ load("@protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
+ load("@protobuf//bazel:proto_library.bzl", "proto_library")
+-load("//cuttlefish/bazel:rules.bzl", "cf_cc_binary", "cf_cc_library")
++load("//cuttlefish/bazel:rules.bzl", "cf_cc_binary", "cf_cc_library", "cf_cc_test")
+ 
+ package(
+     default_visibility = ["//:android_cuttlefish"],
+@@ -73,6 +73,8 @@ cf_cc_library(
+     deps = [
+         ":libcuttlefish_webrtc_audio_mixer",
+         ":libcuttlefish_webrtc_audio_settings",
++        ":libcuttlefish_webrtc_modem_audio_bridge",
++        ":libcuttlefish_webrtc_modem_audio_router",
+         "//cuttlefish/host/frontend/webrtc/libcommon:audio_source",
+         "//cuttlefish/host/frontend/webrtc/libdevice:audio_sink",
+         "//cuttlefish/host/libs/audio_connector",
+@@ -87,6 +89,96 @@ cf_cc_library(
+     ],
+ )
+ 
++cf_cc_library(
++    name = "libcuttlefish_webrtc_modem_audio_bridge",
++    srcs = ["modem_audio_bridge.cpp"],
++    hdrs = ["modem_audio_bridge.h"],
++    clang_tidy_enabled = False,
++    depend_on_what_you_use_enabled = False,
++    include_cleaner_enabled = False,
++    deps = [
++        "//cuttlefish/common/libs/fs",
++        "@abseil-cpp//absl/log",
++    ],
++)
++
++cf_cc_library(
++    name = "libcuttlefish_webrtc_modem_alsa_bridge",
++    srcs = ["modem_alsa_bridge.cpp"],
++    hdrs = ["modem_alsa_bridge.h"],
++    clang_tidy_enabled = False,
++    depend_on_what_you_use_enabled = False,
++    include_cleaner_enabled = False,
++    deps = [
++        ":libcuttlefish_webrtc_modem_audio_bridge",
++        "//cuttlefish/common/libs/fs",
++        "//cuttlefish/host/libs/modem_call_audio:call_audio_state",
++        "@abseil-cpp//absl/log",
++        "@system_alsa//:alsa",
++    ],
++)
++
++cf_cc_test(
++    name = "modem_alsa_bridge_test",
++    srcs = ["modem_alsa_bridge_test.cpp"],
++    clang_tidy_enabled = False,
++    depend_on_what_you_use_enabled = False,
++    include_cleaner_enabled = False,
++    deps = [
++        ":libcuttlefish_webrtc_modem_alsa_bridge",
++        ":libcuttlefish_webrtc_modem_audio_bridge",
++        "//cuttlefish/common/libs/fs",
++        "//cuttlefish/host/libs/modem_call_audio:call_audio_state",
++    ],
++)
++
++cf_cc_test(
++    name = "modem_audio_bridge_test",
++    srcs = ["modem_audio_bridge_test.cpp"],
++    clang_tidy_enabled = False,
++    depend_on_what_you_use_enabled = False,
++    include_cleaner_enabled = False,
++    deps = [
++        ":libcuttlefish_webrtc_modem_audio_bridge",
++        "//cuttlefish/common/libs/fs",
++    ],
++)
++
++cf_cc_library(
++    name = "libcuttlefish_webrtc_modem_audio_router",
++    srcs = ["modem_audio_router.cpp"],
++    hdrs = ["modem_audio_router.h"],
++    clang_tidy_enabled = False,
++    depend_on_what_you_use_enabled = False,
++    include_cleaner_enabled = False,
++    deps = [
++        ":libcuttlefish_webrtc_audio_mixer",
++        ":libcuttlefish_webrtc_modem_audio_bridge",
++        "//cuttlefish/host/frontend/webrtc/libcommon:audio_source",
++        "@abseil-cpp//absl/log",
++    ],
++)
++
++cf_cc_test(
++    name = "modem_audio_router_test",
++    srcs = ["modem_audio_router_test.cpp"],
++    # libwebrtc, reached through audio_frame_buffer, pulls in libvpx, whose
++    # shared library does not link (vp8_six_tap_x86 is undefined). Linking
++    # statically keeps only the objects the test uses.
++    linkstatic = True,
++    clang_tidy_enabled = False,
++    depend_on_what_you_use_enabled = False,
++    include_cleaner_enabled = False,
++    deps = [
++        ":libcuttlefish_webrtc_audio_mixer",
++        ":libcuttlefish_webrtc_audio_settings",
++        ":libcuttlefish_webrtc_modem_audio_router",
++        "//cuttlefish/host/frontend/webrtc/libcommon:audio_source",
++        "//cuttlefish/host/frontend/webrtc/libdevice:audio_frame_buffer",
++        "//cuttlefish/host/frontend/webrtc/libdevice:audio_sink",
++    ],
++)
++
+ cf_cc_library(
+     name = "libcuttlefish_webrtc_audio_mixer",
+     srcs = ["audio_mixer.cpp"],
+@@ -355,6 +447,8 @@ cf_cc_binary(
+     deps = [
+         ":libcuttlefish_webrtc_adb_handler",
+         ":libcuttlefish_webrtc_audio_handler",
++        ":libcuttlefish_webrtc_modem_alsa_bridge",
++        ":libcuttlefish_webrtc_modem_audio_bridge",
+         ":libcuttlefish_webrtc_audio_mixer",
+         ":libcuttlefish_webrtc_audio_settings",
+         ":libcuttlefish_webrtc_bluetooth_handler",
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/alsa_system.bzl b/base/cvd/cuttlefish/host/frontend/webrtc/alsa_system.bzl
+new file mode 100644
+index 000000000..9a71b9f1d
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/alsa_system.bzl
+@@ -0,0 +1,36 @@
++"""System ALSA library (libasound), for the call audio of an external modem."""
++
++def _alsa_repository_impl(ctx):
++    pkg_config = ctx.which("pkg-config")
++    if not pkg_config:
++        fail("The WebRTC frontend requires pkg-config and libasound2-dev")
++    includedir = ctx.execute([pkg_config, "--variable=includedir", "alsa"])
++    libs = ctx.execute([pkg_config, "--libs", "alsa"])
++    if includedir.return_code or libs.return_code:
++        fail("The WebRTC frontend requires libasound2-dev: " + includedir.stderr + libs.stderr)
++    # Only <alsa/...> is exposed, not the whole system include directory.
++    ctx.symlink(includedir.stdout.strip() + "/alsa", "include/alsa")
++    ctx.file("BUILD.bazel", """
++load("@rules_cc//cc:cc_library.bzl", "cc_library")
++
++cc_library(
++    name = "alsa",
++    hdrs = glob(["include/alsa/**/*.h"]),
++    includes = ["include"],
++    linkopts = {linkopts},
++    visibility = ["//visibility:public"],
++)
++""".format(
++        linkopts = repr([flag for flag in libs.stdout.strip().split(" ") if flag]),
++    ))
++
++_alsa_repository = repository_rule(
++    implementation = _alsa_repository_impl,
++    local = True,
++    environ = ["PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR", "PKG_CONFIG_SYSROOT_DIR"],
++)
++
++def _alsa_extension_impl(_ctx):
++    _alsa_repository(name = "system_alsa")
++
++alsa_system = module_extension(implementation = _alsa_extension_impl)
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/audio_handler.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/audio_handler.cpp
+index 453a7f49e..82f44d211 100644
+--- a/base/cvd/cuttlefish/host/frontend/webrtc/audio_handler.cpp
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/audio_handler.cpp
+@@ -16,16 +16,17 @@
+ 
+ #include "cuttlefish/host/frontend/webrtc/audio_handler.h"
+ 
++#include <rtc_base/time_utils.h>
++
+ #include <algorithm>
+ #include <cstdint>
+ #include <cstring>
+ #include <format>
++#include <vector>
+ 
+ #include "absl/log/check.h"
+ #include "absl/log/log.h"
+ 
+-#include <rtc_base/time_utils.h>
+-
+ #include "cuttlefish/host/frontend/webrtc/audio_mixer.h"
+ 
+ namespace cuttlefish {
+@@ -316,7 +317,9 @@ AudioHandler::AudioHandler(
+       stream_descs_(stream_settings.size()),
+       chmaps_(stream_descs_.size()),
+       audio_mixer_(
+-          std::make_unique<AudioMixer>(std::move(audio_sink), mixer_settings)) {
++          std::make_unique<AudioMixer>(std::move(audio_sink), mixer_settings)),
++      modem_audio_(
++          std::make_unique<ModemAudioRouter>(*audio_mixer_, audio_source_)) {
+   streams_ = std::vector<virtio_snd_pcm_info>(stream_descs_.size());
+   const auto input_streams_count = static_cast<size_t>(std::count_if(
+       stream_settings.cbegin(), stream_settings.cend(),
+@@ -625,6 +628,14 @@ void AudioHandler::OnCaptureBuffer(RxBuffer buffer) {
+       buffer.SendStatus(AudioStatus::VIRTIO_SND_S_OK, 0, buffer.len());
+       return;
+     }
++    if (modem_audio_->OwnsMicrophone()) {
++      // A call has the microphone: the guest records silence. Reading the
++      // source here would take samples away from the call.
++      memset(rx_buffer, 0, buffer.len());
++      stream_desc.holding_buffer.clear();
++      buffer.SendStatus(AudioStatus::VIRTIO_SND_S_OK, 0, buffer.len());
++      return;
++    }
+     volume = stream_desc.volume.GetCurrentVolumeLevel();
+     is_muted_by_control = stream_desc.muted;
+     bytes_per_sample = stream_desc.bits_per_sample / 8;
+@@ -638,6 +649,7 @@ void AudioHandler::OnCaptureBuffer(RxBuffer buffer) {
+     std::copy(holding_buffer.cbegin(), holding_buffer.cend(), rx_buffer);
+     holding_buffer.clear();
+ 
++    std::lock_guard microphone_lock(modem_audio_->MicrophoneMutex());
+     bool muted = false;
+     while (buffer.len() - bytes_read >= bytes_per_request) {
+       // Skip the holding buffer in as many reads as possible to avoid the extra
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/audio_handler.h b/base/cvd/cuttlefish/host/frontend/webrtc/audio_handler.h
+index d2893c64a..f40c75455 100644
+--- a/base/cvd/cuttlefish/host/frontend/webrtc/audio_handler.h
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/audio_handler.h
+@@ -28,6 +28,8 @@
+ #include "cuttlefish/host/frontend/webrtc/audio_settings.h"
+ #include "cuttlefish/host/frontend/webrtc/libcommon/audio_source.h"
+ #include "cuttlefish/host/frontend/webrtc/libdevice/audio_sink.h"
++#include "cuttlefish/host/frontend/webrtc/modem_audio_bridge.h"
++#include "cuttlefish/host/frontend/webrtc/modem_audio_router.h"
+ #include "cuttlefish/host/libs/audio_connector/server.h"
+ 
+ namespace cuttlefish {
+@@ -91,6 +93,9 @@ class AudioHandler : public AudioServerExecutor {
+   void OnPlaybackBuffer(TxBuffer buffer) override;
+   void OnCaptureBuffer(RxBuffer buffer) override;
+ 
++  // Call audio of the external modem.
++  ModemAudioEndpoint& ModemAudio() { return *modem_audio_; }
++
+  private:
+   [[noreturn]] void Loop();
+   bool IsCapture(uint32_t stream_id) const;
+@@ -107,5 +112,9 @@ class AudioHandler : public AudioServerExecutor {
+   std::vector<virtio_snd_ctl_info> controls_;
+   std::vector<ControlDesc> controls_to_streams_map_;
+   std::unique_ptr<AudioMixer> audio_mixer_;
++
++  // While a call has audio it owns the microphone: the guest records
++  // silence.
++  std::unique_ptr<ModemAudioRouter> modem_audio_;
+ };
+ }  // namespace cuttlefish
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/main.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/main.cpp
+index 688128ccd..0b125933a 100644
+--- a/base/cvd/cuttlefish/host/frontend/webrtc/main.cpp
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/main.cpp
+@@ -15,7 +15,9 @@
+  */
+ 
+ #include <libyuv.h>
++#include <unistd.h>
+ 
++#include <cstdlib>
+ #include <memory>
+ #include <string_view>
+ 
+@@ -43,6 +45,8 @@
+ #include "cuttlefish/host/frontend/webrtc/libdevice/local_recorder.h"
+ #include "cuttlefish/host/frontend/webrtc/libdevice/streamer.h"
+ #include "cuttlefish/host/frontend/webrtc/libdevice/video_sink.h"
++#include "cuttlefish/host/frontend/webrtc/modem_alsa_bridge.h"
++#include "cuttlefish/host/frontend/webrtc/modem_audio_bridge.h"
+ #include "cuttlefish/host/frontend/webrtc/screenshot_handler.h"
+ #include "cuttlefish/host/frontend/webrtc/webrtc_command_channel.h"
+ #include "cuttlefish/host/frontend/webrtc/webrtc_commands.pb.h"
+@@ -79,6 +83,9 @@ DEFINE_string(action_servers, "",
+ DEFINE_int32(audio_server_fd, -1, "An fd to listen on for audio frames");
+ DEFINE_int32(camera_streamer_fd, -1, "An fd to send client camera frames");
+ DEFINE_int32(sensors_fd, -1, "An fd to communicate with sensors_simulator.");
++DEFINE_int32(modem_call_audio_state_fd, -1,
++             "Call state of the external modem, from modem_simulator, for "
++             "the call audio on MODEM_AUDIO_DEVICE.");
+ DEFINE_string(client_dir, "webrtc", "Location of the client files");
+ 
+ DEFINE_string(group_id, "",
+@@ -578,6 +585,36 @@ int CuttlefishMain() {
+   if (audio_handler) {
+     audio_handler->Start();
+   }
++  // Call audio of the external modem, over the socket the modem serves or
++  // an ALSA device; see modem_simulator/doc/external_modem.md.
++  std::unique_ptr<ModemAudioBridge> modem_audio_bridge;
++  std::unique_ptr<ModemAlsaBridge> modem_alsa_bridge;
++  {
++    const char* socket = std::getenv("MODEM_AUDIO_SOCKET");
++    const char* device = std::getenv("MODEM_AUDIO_DEVICE");
++    const bool has_socket = socket != nullptr && *socket != '\0';
++    const bool has_device = device != nullptr && *device != '\0';
++    SharedFD call_state;
++    if (FLAGS_modem_call_audio_state_fd >= 0) {
++      call_state = SharedFD::Dup(FLAGS_modem_call_audio_state_fd);
++      close(FLAGS_modem_call_audio_state_fd);
++    }
++    if (has_socket && has_device) {
++      LOG(ERROR) << "MODEM_AUDIO_SOCKET and MODEM_AUDIO_DEVICE are mutually "
++                    "exclusive: no modem call audio";
++    } else if ((has_socket || has_device) && !audio_handler) {
++      LOG(WARNING) << "Audio is disabled: no modem call audio";
++    } else if (has_socket) {
++      modem_audio_bridge = std::make_unique<ModemAudioBridge>(
++          socket, audio_handler->ModemAudio());
++    } else if (has_device && !call_state->IsOpen()) {
++      LOG(ERROR) << "MODEM_AUDIO_DEVICE needs the call state from "
++                    "modem_simulator: no modem call audio";
++    } else if (has_device) {
++      modem_alsa_bridge = std::make_unique<ModemAlsaBridge>(
++          device, call_state, audio_handler->ModemAudio());
++    }
++  }
+   host_confui_server.Start();
+ 
+   if (instance.record_screen()) {
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.cpp
+new file mode 100644
+index 000000000..d9f519f58
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.cpp
+@@ -0,0 +1,316 @@
++//
++// Copyright (C) 2026 The Android Open Source Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#include "cuttlefish/host/frontend/webrtc/modem_alsa_bridge.h"
++
++#include <alsa/asoundlib.h>
++#include <sys/socket.h>
++#include <sys/time.h>
++
++#include <algorithm>
++#include <array>
++#include <cerrno>
++#include <optional>
++#include <string>
++#include <utility>
++
++#include "absl/log/log.h"
++
++#include "cuttlefish/common/libs/fs/shared_select.h"
++
++namespace cuttlefish {
++namespace {
++
++using Clock = std::chrono::steady_clock;
++
++constexpr std::chrono::milliseconds kFrameDuration{20};
++// Device buffer: enough to absorb scheduling jitter, short enough for a call.
++constexpr unsigned int kLatencyUs = 80000;
++// Silence queued on playback before it starts, against early underruns.
++constexpr int kPrefillFrames = 2;
++// At most this much capture is read per tick. A device that always has data
++// (a misbehaving driver, the "null" PCM) cannot keep the bridge busy.
++constexpr int kMaxCaptureFramesPerTick = 4;
++// Further xruns of a call are logged only every so often.
++constexpr uint64_t kXrunLogInterval = 50;
++
++snd_pcm_t* OpenStream(const std::string& device, snd_pcm_stream_t stream,
++                      std::string& error) {
++  snd_pcm_t* pcm = nullptr;
++  int err = snd_pcm_open(&pcm, device.c_str(), stream, SND_PCM_NONBLOCK);
++  if (err < 0) {
++    error = snd_strerror(err);
++    return nullptr;
++  }
++  // Resampling and channel conversion are left to ALSA when the device is a
++  // plug device; a hw device must support the format natively.
++  err = snd_pcm_set_params(
++      pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, /*channels=*/1,
++      ModemAlsaBridge::kSampleRate, /*soft_resample=*/1, kLatencyUs);
++  if (err < 0) {
++    error = std::string("unsupported format (S16LE mono 8 kHz): ") +
++            snd_strerror(err);
++    snd_pcm_close(pcm);
++    return nullptr;
++  }
++  return pcm;
++}
++
++}  // namespace
++
++ModemAlsaBridge::ModemAlsaBridge(std::string device, SharedFD call_state,
++                                 ModemAudioEndpoint& endpoint, Options options)
++    : device_(std::move(device)),
++      options_(options),
++      call_state_(std::move(call_state)),
++      endpoint_(endpoint) {
++  SharedFD::Pipe(&wake_read_, &wake_write_);
++  thread_ = std::thread([this] { Loop(); });
++}
++
++ModemAlsaBridge::~ModemAlsaBridge() {
++  const char stop = 0;
++  (void)wake_write_->Write(&stop, 1);
++  if (thread_.joinable()) {
++    thread_.join();
++  }
++}
++
++void ModemAlsaBridge::Loop() {
++  LOG(INFO) << "Modem call audio on ALSA device " << device_
++            << ", following the call state from modem_simulator";
++  for (;;) {
++    Update();
++    SharedFDSet read_set;
++    read_set.Set(wake_read_);
++    if (call_state_->IsOpen()) {
++      read_set.Set(call_state_);
++    }
++    // Wake up for the next frame, the next attempt to open the device, or
++    // the end of a silent modem_simulator's call.
++    std::optional<Clock::time_point> deadline;
++    if (capture_ != nullptr) {
++      deadline = next_frame_;
++    } else if (audio_required_) {
++      deadline = next_open_;
++    }
++    if (audio_required_ && (!deadline || state_deadline_ < *deadline)) {
++      deadline = state_deadline_;
++    }
++    timeval timeout{};
++    timeval* timeout_ptr = nullptr;
++    if (deadline) {
++      const auto wait =
++          std::max(Clock::duration::zero(), *deadline - Clock::now());
++      const auto us =
++          std::chrono::duration_cast<std::chrono::microseconds>(wait).count();
++      timeout.tv_sec = us / 1000000;
++      timeout.tv_usec = us % 1000000;
++      timeout_ptr = &timeout;
++    }
++    if (Select(&read_set, nullptr, nullptr, timeout_ptr) < 0) {
++      if (errno == EINTR) {
++        continue;
++      }
++      LOG(ERROR) << "Modem ALSA audio select failed: " << strerror(errno);
++      break;
++    }
++    if (read_set.IsSet(wake_read_)) {
++      break;
++    }
++    if (call_state_->IsOpen() && read_set.IsSet(call_state_)) {
++      ReadCallState();
++    }
++    if (capture_ != nullptr && Clock::now() >= next_frame_) {
++      if (!Pump()) {
++        Close();
++        next_open_ = Clock::now() + options_.retry_delay;
++        continue;
++      }
++      next_frame_ += kFrameDuration;
++      if (Clock::now() - next_frame_ > 5 * kFrameDuration) {
++        next_frame_ = Clock::now() + kFrameDuration;  // too late: resync
++      }
++    }
++  }
++  Close();
++}
++
++void ModemAlsaBridge::ReadCallState() {
++  std::array<uint8_t, modem_call_audio::kMessageSize + 1> buffer{};
++  const ssize_t size =
++      call_state_->Recv(buffer.data(), buffer.size(), MSG_DONTWAIT);
++  if (size == 0 || (size < 0 && errno != EAGAIN && errno != EINTR)) {
++    LOG(WARNING) << "Lost the call state from modem_simulator: no call audio";
++    call_state_->Close();
++    call_state_ = SharedFD();
++    audio_required_ = false;
++    return;
++  }
++  if (size < 0) {
++    return;
++  }
++  auto required =
++      modem_call_audio::Decode(buffer.data(), static_cast<size_t>(size));
++  if (!required) {
++    LOG(ERROR) << "Ignoring an invalid call state message of " << size
++               << " bytes";
++    return;
++  }
++  if (*required != audio_required_) {
++    LOG(INFO) << "Modem call audio " << (*required ? "required" : "idle");
++    if (*required) {
++      next_open_ = Clock::now();
++    }
++  }
++  audio_required_ = *required;
++  state_deadline_ = Clock::now() + options_.state_timeout;
++}
++
++void ModemAlsaBridge::Update() {
++  if (audio_required_ && Clock::now() >= state_deadline_) {
++    LOG(WARNING) << "No call state from modem_simulator for "
++                 << options_.state_timeout.count()
++                 << " ms: releasing the call audio";
++    audio_required_ = false;
++  }
++  if (!audio_required_) {
++    Close();
++  } else if (capture_ == nullptr && Clock::now() >= next_open_) {
++    if (!Open()) {
++      next_open_ = Clock::now() + options_.retry_delay;
++    }
++  }
++}
++
++bool ModemAlsaBridge::Open() {
++  std::string error;
++  capture_ = OpenStream(device_, SND_PCM_STREAM_CAPTURE, error);
++  if (capture_ != nullptr) {
++    playback_ = OpenStream(device_, SND_PCM_STREAM_PLAYBACK, error);
++    if (playback_ == nullptr) {
++      snd_pcm_close(capture_);
++      capture_ = nullptr;
++    }
++  }
++  if (capture_ == nullptr) {
++    // Retried while the call lasts; logged once per failure streak.
++    if (!open_failure_logged_) {
++      LOG(ERROR) << "Cannot open ALSA device " << device_
++                 << " for call audio: " << error;
++      open_failure_logged_ = true;
++    }
++    return false;
++  }
++  open_failure_logged_ = false;
++  overruns_ = 0;
++  underruns_ = 0;
++  int err = snd_pcm_start(capture_);
++  if (err < 0) {
++    LOG(WARNING) << "Cannot start ALSA capture: " << snd_strerror(err);
++  }
++  Prefill();
++  next_frame_ = Clock::now() + kFrameDuration;
++  // The call takes the microphone only once the device works.
++  endpoint_.OnModemAudioStarted(kSampleRate);
++  LOG(INFO) << "Call audio started on ALSA device " << device_;
++  return true;
++}
++
++void ModemAlsaBridge::Close() {
++  if (capture_ == nullptr) {
++    return;
++  }
++  endpoint_.OnModemAudioStopped();
++  // Drop, not drain: the call is over, nothing queued is worth playing.
++  snd_pcm_drop(playback_);
++  snd_pcm_close(playback_);
++  snd_pcm_drop(capture_);
++  snd_pcm_close(capture_);
++  capture_ = nullptr;
++  playback_ = nullptr;
++  LOG(INFO) << "Call audio stopped on ALSA device " << device_ << " ("
++            << overruns_ << " overruns, " << underruns_ << " underruns)";
++}
++
++void ModemAlsaBridge::Prefill() {
++  std::array<int16_t, kFrameSamples> silence{};
++  for (int i = 0; i < kPrefillFrames; ++i) {
++    if (snd_pcm_writei(playback_, silence.data(), silence.size()) < 0) {
++      break;
++    }
++  }
++  snd_pcm_start(playback_);
++}
++
++bool ModemAlsaBridge::Recover(snd_pcm_t* pcm, int error, const char* what) {
++  if (error == -EPIPE) {
++    uint64_t& count = pcm == capture_ ? overruns_ : underruns_;
++    if (count++ % kXrunLogInterval == 0) {
++      LOG(WARNING) << "ALSA " << what << " "
++                   << (pcm == capture_ ? "overrun" : "underrun") << " ("
++                   << count << " in this call)";
++    }
++  }
++  // EPIPE (xrun) and ESTRPIPE (suspended) are recoverable; anything else,
++  // such as ENODEV for an unplugged device, is not.
++  if (snd_pcm_recover(pcm, error, /*silent=*/1) < 0) {
++    LOG(ERROR) << "ALSA " << what << " failed on " << device_ << ": "
++               << snd_strerror(error);
++    return false;
++  }
++  if (pcm == capture_) {
++    snd_pcm_start(capture_);
++  } else {
++    Prefill();
++  }
++  return true;
++}
++
++bool ModemAlsaBridge::Pump() {
++  // Downlink: whatever the modem captured since the last tick.
++  std::array<int16_t, kFrameSamples> samples{};
++  for (int i = 0; i < kMaxCaptureFramesPerTick; ++i) {
++    const snd_pcm_sframes_t read =
++        snd_pcm_readi(capture_, samples.data(), samples.size());
++    if (read == -EAGAIN) {
++      break;
++    }
++    if (read < 0) {
++      if (!Recover(capture_, static_cast<int>(read), "capture")) {
++        return false;
++      }
++      break;
++    }
++    if (read == 0) {
++      break;
++    }
++    endpoint_.OnModemDownlink(kSampleRate, samples.data(),
++                              static_cast<size_t>(read));
++  }
++  // Uplink: one frame of microphone, paced by the bridge's clock.
++  endpoint_.ReadModemUplink(kSampleRate, samples.data(), samples.size());
++  const snd_pcm_sframes_t written =
++      snd_pcm_writei(playback_, samples.data(), samples.size());
++  if (written == -EAGAIN) {
++    return true;  // the modem is not consuming: drop this frame
++  }
++  if (written < 0) {
++    return Recover(playback_, static_cast<int>(written), "playback");
++  }
++  return true;
++}
++
++}  // namespace cuttlefish
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.h b/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.h
+new file mode 100644
+index 000000000..eeb7e5319
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.h
+@@ -0,0 +1,100 @@
++//
++// Copyright (C) 2026 The Android Open Source Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#pragma once
++
++#include <chrono>
++#include <cstddef>
++#include <cstdint>
++#include <string>
++#include <thread>
++#include <utility>
++
++#include "cuttlefish/common/libs/fs/shared_fd.h"
++#include "cuttlefish/host/frontend/webrtc/modem_audio_bridge.h"
++#include "cuttlefish/host/libs/modem_call_audio/call_audio_state.h"
++
++typedef struct _snd_pcm snd_pcm_t;
++
++namespace cuttlefish {
++
++// Call audio between the device and an external modem through an ALSA PCM
++// device (MODEM_AUDIO_DEVICE), for modems that expose their voice channel as
++// a sound card (USB audio class, I2S/PCM codec, snd-aloop, ...). Both
++// directions are mono S16LE at 8 kHz: the capture stream is the remote
++// party (downlink), the playback stream is the microphone (uplink).
++//
++// ALSA carries no call state, so the audio follows the state modem_simulator
++// reports on |call_state| (cuttlefish/host/libs/modem_call_audio): the
++// device is opened and the microphone taken only while a call needs audio.
++// Both are released when the call ends, when modem_simulator says nothing
++// for longer than the state timeout or closes the socket, when the device
++// fails or disappears, and when the bridge stops. While a call still needs
++// audio, a failed device is opened again every |retry_delay|.
++class ModemAlsaBridge {
++ public:
++  static constexpr uint32_t kSampleRate = 8000;
++  static constexpr size_t kFrameSamples = kSampleRate / 50;  // 20 ms
++
++  struct Options {
++    std::chrono::milliseconds retry_delay{1000};
++    std::chrono::milliseconds state_timeout = modem_call_audio::kTimeout;
++  };
++
++  // |endpoint| must outlive the bridge.
++  ModemAlsaBridge(std::string device, SharedFD call_state,
++                  ModemAudioEndpoint& endpoint, Options options);
++  ModemAlsaBridge(std::string device, SharedFD call_state,
++                  ModemAudioEndpoint& endpoint)
++      : ModemAlsaBridge(std::move(device), std::move(call_state), endpoint,
++                        Options{}) {}
++  ~ModemAlsaBridge();
++
++  ModemAlsaBridge(const ModemAlsaBridge&) = delete;
++  ModemAlsaBridge& operator=(const ModemAlsaBridge&) = delete;
++
++ private:
++  void Loop();
++  void ReadCallState();
++  void Update();
++  bool Open();
++  void Close();
++  // Moves one frame each way. Returns false when the device failed.
++  bool Pump();
++  bool Recover(snd_pcm_t* pcm, int error, const char* what);
++  void Prefill();
++
++  const std::string device_;
++  const Options options_;
++  SharedFD call_state_;
++  SharedFD wake_read_;
++  SharedFD wake_write_;
++  ModemAudioEndpoint& endpoint_;
++
++  // Owned by the bridge thread.
++  bool audio_required_ = false;
++  std::chrono::steady_clock::time_point state_deadline_;
++  snd_pcm_t* capture_ = nullptr;
++  snd_pcm_t* playback_ = nullptr;
++  std::chrono::steady_clock::time_point next_open_;
++  std::chrono::steady_clock::time_point next_frame_;
++  bool open_failure_logged_ = false;
++  uint64_t overruns_ = 0;
++  uint64_t underruns_ = 0;
++
++  std::thread thread_;
++};
++
++}  // namespace cuttlefish
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge_test.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge_test.cpp
+new file mode 100644
+index 000000000..6fbbb0eea
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge_test.cpp
+@@ -0,0 +1,223 @@
++//
++// Copyright (C) 2026 The Android Open Source Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++// The ALSA call audio backend, driven by a simulated modem_simulator. The
++// device is ALSA's "null" PCM, which needs no sound card: it captures
++// silence and discards playback.
++
++#include "cuttlefish/host/frontend/webrtc/modem_alsa_bridge.h"
++
++#include <gtest/gtest.h>
++#include <sys/socket.h>
++
++#include <algorithm>
++#include <chrono>
++#include <condition_variable>
++#include <cstddef>
++#include <cstdint>
++#include <functional>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <thread>
++
++#include "cuttlefish/common/libs/fs/shared_fd.h"
++#include "cuttlefish/host/frontend/webrtc/modem_audio_bridge.h"
++#include "cuttlefish/host/libs/modem_call_audio/call_audio_state.h"
++
++namespace cuttlefish {
++namespace {
++
++using namespace std::chrono_literals;
++
++class RecordingEndpoint : public ModemAudioEndpoint {
++ public:
++  void OnModemAudioStarted(uint32_t sample_rate) override {
++    std::lock_guard lock(mutex_);
++    ++started_;
++    rate_ = sample_rate;
++    active_ = true;
++    changed_.notify_all();
++  }
++  void OnModemDownlink(uint32_t sample_rate, const int16_t*,
++                       size_t count) override {
++    std::lock_guard lock(mutex_);
++    EXPECT_TRUE(active_);
++    EXPECT_EQ(sample_rate, ModemAlsaBridge::kSampleRate);
++    downlink_samples_ += count;
++    changed_.notify_all();
++  }
++  void OnModemAudioStopped() override {
++    std::lock_guard lock(mutex_);
++    ++stopped_;
++    active_ = false;
++    changed_.notify_all();
++  }
++  void ReadModemUplink(uint32_t sample_rate, int16_t* samples,
++                       size_t count) override {
++    std::lock_guard lock(mutex_);
++    EXPECT_TRUE(active_);
++    EXPECT_EQ(sample_rate, ModemAlsaBridge::kSampleRate);
++    EXPECT_EQ(count, ModemAlsaBridge::kFrameSamples);
++    std::fill(samples, samples + count, 0);
++    ++uplink_frames_;
++    changed_.notify_all();
++  }
++
++  bool WaitFor(std::function<bool()> condition,
++               std::chrono::milliseconds timeout = 5s) {
++    std::unique_lock lock(mutex_);
++    return changed_.wait_for(lock, timeout, condition);
++  }
++
++  std::mutex mutex_;
++  std::condition_variable changed_;
++  int started_ = 0;
++  int stopped_ = 0;
++  bool active_ = false;
++  uint32_t rate_ = 0;
++  size_t downlink_samples_ = 0;
++  int uplink_frames_ = 0;
++};
++
++class ModemAlsaBridgeTest : public ::testing::Test {
++ protected:
++  void SetUp() override {
++    ASSERT_TRUE(
++        SharedFD::SocketPair(AF_UNIX, SOCK_SEQPACKET, 0, &modem_, &frontend_));
++  }
++
++  std::unique_ptr<ModemAlsaBridge> Start(const std::string& device = "null",
++                                         ModemAlsaBridge::Options options = {
++                                             .retry_delay = 50ms,
++                                             .state_timeout = 10s}) {
++    return std::make_unique<ModemAlsaBridge>(device, frontend_, endpoint_,
++                                             options);
++  }
++
++  void SendState(bool audio_required) {
++    auto message = modem_call_audio::Encode(audio_required);
++    ASSERT_TRUE(modem_->Write(message.data(), message.size()).has_value());
++  }
++
++  bool Active() {
++    return endpoint_.WaitFor([this] { return endpoint_.active_; });
++  }
++  bool Idle() {
++    return endpoint_.WaitFor([this] { return !endpoint_.active_; });
++  }
++
++  SharedFD modem_;
++  SharedFD frontend_;
++  RecordingEndpoint endpoint_;
++};
++
++TEST_F(ModemAlsaBridgeTest, NothingIsOpenedWithoutACall) {
++  auto bridge = Start();
++  SendState(false);
++  std::this_thread::sleep_for(200ms);
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_EQ(endpoint_.started_, 0);
++  EXPECT_EQ(endpoint_.uplink_frames_, 0);
++}
++
++TEST_F(ModemAlsaBridgeTest, CallAudioFollowsTheCallState) {
++  auto bridge = Start();
++  SendState(true);
++  ASSERT_TRUE(Active());
++  EXPECT_EQ(endpoint_.rate_, ModemAlsaBridge::kSampleRate);
++  // Both directions flow, paced every 20 ms.
++  ASSERT_TRUE(endpoint_.WaitFor([this] {
++    return endpoint_.uplink_frames_ >= 10 &&
++           endpoint_.downlink_samples_ >= ModemAlsaBridge::kFrameSamples;
++  }));
++  // Heartbeats of the same state change nothing.
++  SendState(true);
++  SendState(true);
++  SendState(false);
++  ASSERT_TRUE(Idle());
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_EQ(endpoint_.started_, 1);
++  EXPECT_EQ(endpoint_.stopped_, 1);
++}
++
++TEST_F(ModemAlsaBridgeTest, NextCallOpensTheDeviceAgain) {
++  auto bridge = Start();
++  SendState(true);
++  ASSERT_TRUE(Active());
++  SendState(false);
++  ASSERT_TRUE(Idle());
++  SendState(true);
++  ASSERT_TRUE(Active());
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_EQ(endpoint_.started_, 2);
++}
++
++TEST_F(ModemAlsaBridgeTest, ModemSimulatorGoneReleasesTheMicrophone) {
++  auto bridge = Start();
++  SendState(true);
++  ASSERT_TRUE(Active());
++  modem_->Close();  // the other end of the socket pair is gone
++  frontend_ = SharedFD();
++  EXPECT_TRUE(Idle());
++}
++
++TEST_F(ModemAlsaBridgeTest, SilentModemSimulatorReleasesTheMicrophone) {
++  auto bridge = Start("null", {.retry_delay = 50ms, .state_timeout = 300ms});
++  SendState(true);
++  ASSERT_TRUE(Active());
++  // No heartbeat: released after the state timeout.
++  EXPECT_TRUE(Idle());
++  // A heartbeat brings it back.
++  SendState(true);
++  EXPECT_TRUE(Active());
++}
++
++TEST_F(ModemAlsaBridgeTest, InvalidMessagesAreIgnored) {
++  auto bridge = Start();
++  SendState(true);
++  ASSERT_TRUE(Active());
++  auto message = modem_call_audio::Encode(false);
++  message[0] = 9;  // unknown version
++  ASSERT_TRUE(modem_->Write(message.data(), message.size()).has_value());
++  ASSERT_TRUE(modem_->Write(message.data(), 3).has_value());
++  std::this_thread::sleep_for(200ms);
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_TRUE(endpoint_.active_);
++}
++
++TEST_F(ModemAlsaBridgeTest, MissingDeviceNeverTakesTheMicrophone) {
++  auto bridge = Start("cuttlefish_no_such_alsa_device");
++  SendState(true);
++  std::this_thread::sleep_for(300ms);  // several attempts
++  SendState(false);
++  std::this_thread::sleep_for(100ms);
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_EQ(endpoint_.started_, 0);
++  EXPECT_EQ(endpoint_.uplink_frames_, 0);
++}
++
++TEST_F(ModemAlsaBridgeTest, StoppingDuringACallReleasesTheMicrophone) {
++  auto bridge = Start();
++  SendState(true);
++  ASSERT_TRUE(Active());
++  bridge.reset();
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_FALSE(endpoint_.active_);
++  EXPECT_EQ(endpoint_.stopped_, 1);
++}
++
++}  // namespace
++}  // namespace cuttlefish
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/modem_audio_bridge.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/modem_audio_bridge.cpp
+new file mode 100644
+index 000000000..fb595a882
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/modem_audio_bridge.cpp
+@@ -0,0 +1,289 @@
++//
++// Copyright (C) 2026 The Android Open Source Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#include "cuttlefish/host/frontend/webrtc/modem_audio_bridge.h"
++
++#include <sys/socket.h>
++#include <sys/time.h>
++#include <sys/un.h>
++
++#include <algorithm>
++#include <array>
++#include <cstring>
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "absl/log/log.h"
++
++#include "cuttlefish/common/libs/fs/shared_select.h"
++
++namespace cuttlefish {
++namespace modem_audio {
++
++uint32_t SampleRateForFormat(uint32_t format) {
++  switch (format) {
++    case kFormatPcm8k:
++      return 8000;
++    case kFormatPcm16k:
++      return 16000;
++    default:
++      return 0;
++  }
++}
++
++namespace {
++
++void PutU32(uint8_t* out, uint32_t value) {
++  out[0] = value & 0xff;
++  out[1] = (value >> 8) & 0xff;
++  out[2] = (value >> 16) & 0xff;
++  out[3] = (value >> 24) & 0xff;
++}
++
++uint32_t GetU32(const uint8_t* in) {
++  return static_cast<uint32_t>(in[0]) | (static_cast<uint32_t>(in[1]) << 8) |
++         (static_cast<uint32_t>(in[2]) << 16) |
++         (static_cast<uint32_t>(in[3]) << 24);
++}
++
++}  // namespace
++
++void EncodeHeader(const Header& header, uint8_t* out) {
++  PutU32(out, header.type);
++  PutU32(out + 4, header.call_id);
++  PutU32(out + 8, header.sequence);
++  PutU32(out + 12, header.format);
++}
++
++Header DecodeHeader(const uint8_t* in) {
++  return Header{GetU32(in), GetU32(in + 4), GetU32(in + 8), GetU32(in + 12)};
++}
++
++}  // namespace modem_audio
++
++using namespace modem_audio;
++
++ModemAudioBridge::ModemAudioBridge(std::string socket_path,
++                                   ModemAudioEndpoint& endpoint,
++                                   std::chrono::milliseconds retry_delay)
++    : socket_path_(std::move(socket_path)),
++      retry_delay_(retry_delay),
++      next_connect_(std::chrono::steady_clock::now()),
++      endpoint_(endpoint) {
++  SharedFD::Pipe(&wake_read_, &wake_write_);
++  thread_ = std::thread([this] { Loop(); });
++}
++
++ModemAudioBridge::~ModemAudioBridge() {
++  const char stop = 0;
++  (void)wake_write_->Write(&stop, 1);
++  if (thread_.joinable()) {
++    thread_.join();
++  }
++}
++
++void ModemAudioBridge::Loop() {
++  std::array<uint8_t, kMaxPacketSize + 1> buffer{};
++  for (;;) {
++    if (!peer_->IsOpen() && std::chrono::steady_clock::now() >= next_connect_) {
++      TryConnect();
++    }
++    SharedFDSet read_set;
++    read_set.Set(wake_read_);
++    if (peer_->IsOpen()) {
++      read_set.Set(peer_);
++    }
++    // Wake up for the next uplink frame, or the next connection attempt.
++    std::optional<std::chrono::steady_clock::time_point> deadline;
++    if (call_active_) {
++      deadline = next_uplink_;
++    } else if (!peer_->IsOpen()) {
++      deadline = next_connect_;
++    }
++    timeval timeout{};
++    timeval* timeout_ptr = nullptr;
++    if (deadline) {
++      const auto wait = std::max(std::chrono::steady_clock::duration::zero(),
++                                 *deadline - std::chrono::steady_clock::now());
++      const auto us =
++          std::chrono::duration_cast<std::chrono::microseconds>(wait).count();
++      timeout.tv_sec = us / 1000000;
++      timeout.tv_usec = us % 1000000;
++      timeout_ptr = &timeout;
++    }
++    if (Select(&read_set, nullptr, nullptr, timeout_ptr) < 0) {
++      if (errno == EINTR) {
++        continue;
++      }
++      LOG(ERROR) << "Modem audio select failed: " << strerror(errno);
++      break;
++    }
++    if (read_set.IsSet(wake_read_)) {
++      break;
++    }
++    if (peer_->IsOpen() && read_set.IsSet(peer_)) {
++      const ssize_t size = peer_->Recv(buffer.data(), buffer.size(), 0);
++      if (size <= 0) {
++        LOG(INFO) << "Modem audio socket disconnected";
++        DropPeer();
++      } else if (!HandlePacket(buffer.data(), static_cast<size_t>(size))) {
++        DropPeer();
++      }
++    }
++    while (call_active_ && std::chrono::steady_clock::now() >= next_uplink_) {
++      SendUplink();
++    }
++  }
++  StopCall();
++}
++
++void ModemAudioBridge::TryConnect() {
++  next_connect_ = std::chrono::steady_clock::now() + retry_delay_;
++  sockaddr_un addr{};
++  addr.sun_family = AF_UNIX;
++  if (socket_path_.size() >= sizeof(addr.sun_path)) {
++    if (!connect_failure_logged_) {
++      LOG(ERROR) << "Modem audio socket path is too long: " << socket_path_;
++      connect_failure_logged_ = true;
++    }
++    return;
++  }
++  memcpy(addr.sun_path, socket_path_.c_str(), socket_path_.size());
++  SharedFD peer = SharedFD::Socket(AF_UNIX, SOCK_SEQPACKET, 0);
++  if (!peer->IsOpen() || peer->Connect(reinterpret_cast<const sockaddr*>(&addr),
++                                       sizeof(addr)) < 0) {
++    // The modem is not there (yet): retry quietly, logging once.
++    if (!connect_failure_logged_) {
++      LOG(INFO) << "Waiting for modem audio at " << socket_path_ << ": "
++                << peer->StrError();
++      connect_failure_logged_ = true;
++    }
++    return;
++  }
++  connect_failure_logged_ = false;
++  peer_ = peer;
++  LOG(INFO) << "Modem audio connected at " << socket_path_;
++}
++
++bool ModemAudioBridge::HandlePacket(const uint8_t* data, size_t size) {
++  if (size < kHeaderSize || size > kMaxPacketSize) {
++    LOG(ERROR) << "Invalid modem audio packet of " << size << " bytes";
++    return false;
++  }
++  const Header header = DecodeHeader(data);
++  switch (header.type) {
++    case kPacketStart: {
++      const uint32_t rate = SampleRateForFormat(header.format);
++      if (rate == 0 || header.call_id == 0) {
++        LOG(ERROR) << "Invalid modem audio START: format " << header.format
++                   << ", call " << header.call_id;
++        return false;
++      }
++      if (call_active_ && header.call_id == call_id_ &&
++          header.format == call_format_) {
++        return true;  // repeated START
++      }
++      // One call has audio at a time (no hold or conference in v1): the
++      // new call replaces the current one.
++      StopCall();
++      call_format_ = header.format;
++      StartCall(header.call_id, rate);
++      return true;
++    }
++    case kPacketStop:
++      if (call_active_ && header.call_id == call_id_) {
++        StopCall();
++      }
++      return true;
++    case kPacketAudio: {
++      const size_t samples = (size - kHeaderSize) / 2;
++      if (!call_active_ || header.call_id != call_id_ ||
++          header.format != call_format_ ||
++          samples != SamplesPerFrame(sample_rate_) ||
++          (size - kHeaderSize) % 2 != 0) {
++        // Late packet of a stopped call, or a frame we cannot play: drop it
++        // without dropping the connection.
++        return true;
++      }
++      std::vector<int16_t> pcm(samples);
++      for (size_t i = 0; i < samples; ++i) {
++        const uint8_t* sample = data + kHeaderSize + 2 * i;
++        pcm[i] = static_cast<int16_t>(sample[0] | (sample[1] << 8));
++      }
++      endpoint_.OnModemDownlink(sample_rate_, pcm.data(), pcm.size());
++      return true;
++    }
++    default:
++      LOG(ERROR) << "Unknown modem audio packet type " << header.type;
++      return false;
++  }
++}
++
++void ModemAudioBridge::StartCall(uint32_t call_id, uint32_t sample_rate) {
++  call_active_ = true;
++  call_id_ = call_id;
++  sample_rate_ = sample_rate;
++  uplink_sequence_ = 0;
++  next_uplink_ = std::chrono::steady_clock::now() + kFrameDuration;
++  endpoint_.OnModemAudioStarted(sample_rate);
++  LOG(INFO) << "Call " << call_id << " audio started at " << sample_rate
++            << " Hz";
++}
++
++void ModemAudioBridge::StopCall() {
++  if (!call_active_) {
++    return;
++  }
++  call_active_ = false;
++  endpoint_.OnModemAudioStopped();
++  LOG(INFO) << "Call " << call_id_ << " audio stopped";
++}
++
++void ModemAudioBridge::SendUplink() {
++  next_uplink_ += kFrameDuration;
++  const size_t samples = SamplesPerFrame(sample_rate_);
++  std::vector<int16_t> pcm(samples);
++  endpoint_.ReadModemUplink(sample_rate_, pcm.data(), samples);
++  std::vector<uint8_t> packet(kHeaderSize + 2 * samples);
++  EncodeHeader(Header{kPacketAudio, call_id_, uplink_sequence_++, call_format_},
++               packet.data());
++  for (size_t i = 0; i < samples; ++i) {
++    const auto value = static_cast<uint16_t>(pcm[i]);
++    packet[kHeaderSize + 2 * i] = value & 0xff;
++    packet[kHeaderSize + 2 * i + 1] = value >> 8;
++  }
++  if (peer_->Send(packet.data(), packet.size(), MSG_NOSIGNAL | MSG_DONTWAIT) <
++      0) {
++    if (errno == EAGAIN || errno == EWOULDBLOCK) {
++      return;  // the peer is not keeping up: drop this frame, stay realtime
++    }
++    LOG(ERROR) << "Failed to send uplink audio: " << peer_->StrError();
++    DropPeer();
++  }
++}
++
++void ModemAudioBridge::DropPeer() {
++  StopCall();
++  if (peer_->IsOpen()) {
++    peer_->Close();
++  }
++  peer_ = SharedFD();
++  // Do not reconnect in a tight loop to a peer that keeps failing.
++  next_connect_ = std::chrono::steady_clock::now() + retry_delay_;
++}
++
++}  // namespace cuttlefish
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/modem_audio_bridge.h b/base/cvd/cuttlefish/host/frontend/webrtc/modem_audio_bridge.h
+new file mode 100644
+index 000000000..e3a0711f2
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/modem_audio_bridge.h
+@@ -0,0 +1,130 @@
++//
++// Copyright (C) 2026 The Android Open Source Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#pragma once
++
++#include <chrono>
++#include <cstddef>
++#include <cstdint>
++#include <memory>
++#include <string>
++#include <thread>
++
++#include "cuttlefish/common/libs/fs/shared_fd.h"
++
++namespace cuttlefish {
++
++// Call audio between the device and an external modem over a socket. The
++// packet format is the one of modem_simulator/doc/virtuallte_voice_contract.md,
++// section 4.
++namespace modem_audio {
++
++inline constexpr uint32_t kPacketStart = 1;  // modem -> host
++inline constexpr uint32_t kPacketStop = 2;   // modem -> host
++inline constexpr uint32_t kPacketAudio = 3;  // both directions
++
++inline constexpr uint32_t kFormatPcm8k = 1 << 0;   // AudioFormats bit 0
++inline constexpr uint32_t kFormatPcm16k = 1 << 1;  // AudioFormats bit 1
++
++// Type, CallId, Sequence, Format: little-endian UINT32 each.
++inline constexpr size_t kHeaderSize = 16;
++inline constexpr std::chrono::milliseconds kFrameDuration{20};
++// Largest frame: 20 ms of 16 kHz mono S16LE.
++inline constexpr size_t kMaxPacketSize = kHeaderSize + 320 * 2;
++
++// Sample rate of a single format bit, or 0 if |format| is not one.
++uint32_t SampleRateForFormat(uint32_t format);
++// Samples in one frame at |sample_rate|.
++inline size_t SamplesPerFrame(uint32_t sample_rate) { return sample_rate / 50; }
++
++struct Header {
++  uint32_t type = 0;
++  uint32_t call_id = 0;
++  uint32_t sequence = 0;
++  uint32_t format = 0;
++};
++void EncodeHeader(const Header& header, uint8_t* out);
++Header DecodeHeader(const uint8_t* in);
++
++}  // namespace modem_audio
++
++// The device side of call audio, implemented by AudioHandler. Called from the
++// bridge's thread only.
++class ModemAudioEndpoint {
++ public:
++  virtual ~ModemAudioEndpoint() = default;
++
++  // A call's audio starts: the modem owns the microphone, as a real modem
++  // does during a call, until OnModemAudioStopped.
++  virtual void OnModemAudioStarted(uint32_t sample_rate) = 0;
++  // Mono S16 samples of the remote party, to be played.
++  virtual void OnModemDownlink(uint32_t sample_rate, const int16_t* samples,
++                               size_t count) = 0;
++  virtual void OnModemAudioStopped() = 0;
++  // Fills |count| mono S16 microphone samples at |sample_rate|, with zeros
++  // when the microphone is muted or unavailable.
++  virtual void ReadModemUplink(uint32_t sample_rate, int16_t* samples,
++                               size_t count) = 0;
++};
++
++// Connects to the audio socket the modem serves for this instance, and
++// reconnects whenever the modem is not there yet, restarts or drops the
++// connection. The call's audio follows the modem's START and STOP packets;
++// it also stops when the connection is lost or the peer misbehaves, so the
++// microphone is never kept by a call that is gone.
++class ModemAudioBridge {
++ public:
++  static constexpr std::chrono::milliseconds kDefaultRetryDelay{1000};
++
++  // |socket_path| is the modem's SOCK_SEQPACKET socket. |endpoint| must
++  // outlive the bridge.
++  ModemAudioBridge(std::string socket_path, ModemAudioEndpoint& endpoint,
++                   std::chrono::milliseconds retry_delay = kDefaultRetryDelay);
++  ~ModemAudioBridge();
++
++  ModemAudioBridge(const ModemAudioBridge&) = delete;
++  ModemAudioBridge& operator=(const ModemAudioBridge&) = delete;
++
++ private:
++  void Loop();
++  // Returns false when the peer must be dropped.
++  bool HandlePacket(const uint8_t* data, size_t size);
++  void StartCall(uint32_t call_id, uint32_t sample_rate);
++  void StopCall();
++  void SendUplink();
++  void DropPeer();
++  void TryConnect();
++
++  const std::string socket_path_;
++  const std::chrono::milliseconds retry_delay_;
++  std::chrono::steady_clock::time_point next_connect_;
++  bool connect_failure_logged_ = false;
++  SharedFD peer_;
++  SharedFD wake_read_;
++  SharedFD wake_write_;
++  ModemAudioEndpoint& endpoint_;
++
++  // Owned by the bridge thread.
++  bool call_active_ = false;
++  uint32_t call_id_ = 0;
++  uint32_t call_format_ = 0;
++  uint32_t sample_rate_ = 0;
++  uint32_t uplink_sequence_ = 0;
++  std::chrono::steady_clock::time_point next_uplink_;
++
++  std::thread thread_;
++};
++
++}  // namespace cuttlefish
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/modem_audio_bridge_test.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/modem_audio_bridge_test.cpp
+new file mode 100644
+index 000000000..e2ca15b22
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/modem_audio_bridge_test.cpp
+@@ -0,0 +1,417 @@
++//
++// Copyright (C) 2026 The Android Open Source Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++// The socket audio bridge against a simulated modem peer.
++
++#include "cuttlefish/host/frontend/webrtc/modem_audio_bridge.h"
++
++#include <gtest/gtest.h>
++#include <sys/socket.h>
++#include <sys/time.h>
++#include <unistd.h>
++
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <cstdlib>
++#include <functional>
++#include <memory>
++#include <mutex>
++#include <optional>
++#include <string>
++#include <thread>
++#include <utility>
++#include <vector>
++
++#include "cuttlefish/common/libs/fs/shared_fd.h"
++#include "cuttlefish/common/libs/fs/shared_select.h"
++
++namespace cuttlefish {
++namespace {
++
++using namespace std::chrono_literals;
++using namespace modem_audio;
++
++// Records what the bridge does to the device's audio.
++class FakeEndpoint : public ModemAudioEndpoint {
++ public:
++  void OnModemAudioStarted(uint32_t sample_rate) override {
++    std::lock_guard lock(mutex_);
++    microphone_owned_ = true;
++    started_rates_.push_back(sample_rate);
++    cv_.notify_all();
++  }
++  void OnModemDownlink(uint32_t sample_rate, const int16_t* samples,
++                       size_t count) override {
++    std::lock_guard lock(mutex_);
++    downlink_rate_ = sample_rate;
++    downlink_.insert(downlink_.end(), samples, samples + count);
++    cv_.notify_all();
++  }
++  void OnModemAudioStopped() override {
++    std::lock_guard lock(mutex_);
++    microphone_owned_ = false;
++    ++stops_;
++    cv_.notify_all();
++  }
++  void ReadModemUplink(uint32_t sample_rate, int16_t* samples,
++                       size_t count) override {
++    std::lock_guard lock(mutex_);
++    uplink_rate_ = sample_rate;
++    for (size_t i = 0; i < count; ++i) {
++      samples[i] = microphone_value_;
++    }
++  }
++
++  bool Wait(const std::function<bool()>& ready) {
++    std::unique_lock lock(mutex_);
++    return cv_.wait_for(lock, 2s, ready);
++  }
++
++  std::mutex mutex_;
++  std::condition_variable cv_;
++  bool microphone_owned_ = false;
++  std::vector<uint32_t> started_rates_;
++  int stops_ = 0;
++  uint32_t downlink_rate_ = 0;
++  std::vector<int16_t> downlink_;
++  uint32_t uplink_rate_ = 0;
++  int16_t microphone_value_ = 1234;
++};
++
++// One connection accepted by the simulated modem.
++class FakeModem {
++ public:
++  explicit FakeModem(SharedFD fd) : fd_(std::move(fd)) {}
++
++  bool IsOpen() { return fd_->IsOpen(); }
++
++  void Send(uint32_t type, uint32_t call_id, uint32_t format,
++            const std::vector<int16_t>& samples = {}) {
++    std::vector<uint8_t> packet(kHeaderSize + 2 * samples.size());
++    EncodeHeader(Header{type, call_id, sequence_++, format}, packet.data());
++    for (size_t i = 0; i < samples.size(); ++i) {
++      const auto value = static_cast<uint16_t>(samples[i]);
++      packet[kHeaderSize + 2 * i] = value & 0xff;
++      packet[kHeaderSize + 2 * i + 1] = value >> 8;
++    }
++    ASSERT_EQ(fd_->Send(packet.data(), packet.size(), MSG_NOSIGNAL),
++              static_cast<ssize_t>(packet.size()));
++  }
++
++  // Next packet within |timeout|, if any.
++  std::optional<std::vector<uint8_t>> Receive(
++      std::chrono::milliseconds timeout = 500ms) {
++    timeval tv{0, static_cast<suseconds_t>(timeout.count() * 1000)};
++    SharedFDSet set;
++    set.Set(fd_);
++    if (Select(&set, nullptr, nullptr, &tv) <= 0) {
++      return std::nullopt;
++    }
++    std::vector<uint8_t> packet(kMaxPacketSize + 16);
++    const ssize_t size = fd_->Recv(packet.data(), packet.size(), 0);
++    if (size <= 0) {
++      return std::nullopt;
++    }
++    packet.resize(size);
++    return packet;
++  }
++
++  // Discards what the bridge already sent.
++  void Drain() {
++    while (Receive(1ms)) {
++    }
++  }
++
++  void Close() { fd_->Close(); }
++
++ private:
++  SharedFD fd_;
++  uint32_t sequence_ = 0;
++};
++
++class ModemAudioBridgeTest : public ::testing::Test {
++ protected:
++  void SetUp() override {
++    // sun_path is short: the test's own temporary directory may not fit.
++    char dir[] = "/tmp/mab_XXXXXX";
++    ASSERT_NE(mkdtemp(dir), nullptr);
++    dir_ = dir;
++    path_ = dir_ + "/audio.sock";
++    // The modem runs first, as an independent service, then Cuttlefish.
++    StartModem();
++    bridge_ = std::make_unique<ModemAudioBridge>(path_, endpoint_, kRetryDelay);
++  }
++
++  void TearDown() override {
++    bridge_.reset();
++    server_ = SharedFD();
++    unlink(path_.c_str());
++    rmdir(dir_.c_str());
++  }
++
++  // The modem (re)creates its socket, as a restarted service would.
++  void StartModem() {
++    server_ = SharedFD::SocketLocalServer(path_, false, SOCK_SEQPACKET, 0600);
++    ASSERT_TRUE(server_->IsOpen()) << server_->StrError();
++  }
++  void StopModem() {
++    server_->Close();
++    server_ = SharedFD();
++    unlink(path_.c_str());
++  }
++
++  // Waits for the bridge to connect to the modem.
++  std::unique_ptr<FakeModem> Connect(std::chrono::milliseconds timeout = 2s) {
++    SharedFDSet set;
++    set.Set(server_);
++    timeval tv{static_cast<time_t>(timeout.count() / 1000),
++               static_cast<suseconds_t>((timeout.count() % 1000) * 1000)};
++    if (Select(&set, nullptr, nullptr, &tv) <= 0) {
++      ADD_FAILURE() << "The bridge did not connect";
++      return std::make_unique<FakeModem>(SharedFD());
++    }
++    auto peer =
++        std::make_unique<FakeModem>(Fd::Accept(*server_).value_or(Fd()));
++    EXPECT_TRUE(peer->IsOpen());
++    return peer;
++  }
++
++  static constexpr std::chrono::milliseconds kRetryDelay{50};
++  SharedFD server_;
++  std::string dir_;
++  std::string path_;
++  FakeEndpoint endpoint_;
++  std::unique_ptr<ModemAudioBridge> bridge_;
++};
++
++TEST(ModemAudioProtocolTest, HeaderIsLittleEndian) {
++  uint8_t bytes[kHeaderSize];
++  EncodeHeader(Header{kPacketAudio, 0x01020304, 7, kFormatPcm16k}, bytes);
++  EXPECT_EQ(bytes[0], 3);
++  EXPECT_EQ(bytes[4], 0x04);
++  EXPECT_EQ(bytes[7], 0x01);
++  const Header header = DecodeHeader(bytes);
++  EXPECT_EQ(header.call_id, 0x01020304u);
++  EXPECT_EQ(header.sequence, 7u);
++  EXPECT_EQ(SampleRateForFormat(kFormatPcm8k), 8000u);
++  EXPECT_EQ(SampleRateForFormat(kFormatPcm16k), 16000u);
++  EXPECT_EQ(SampleRateForFormat(kFormatPcm8k | kFormatPcm16k), 0u);
++}
++
++TEST_F(ModemAudioBridgeTest, NoCallMeansNoAudioAndFreeMicrophone) {
++  auto peer = Connect();
++  EXPECT_FALSE(peer->Receive(100ms));
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_FALSE(endpoint_.microphone_owned_);
++  EXPECT_TRUE(endpoint_.started_rates_.empty());
++}
++
++TEST_F(ModemAudioBridgeTest, CallAudioFlowsBothWays) {
++  auto peer = Connect();
++  peer->Send(kPacketStart, 5, kFormatPcm8k);
++  ASSERT_TRUE(endpoint_.Wait([&] { return endpoint_.microphone_owned_; }));
++  EXPECT_EQ(endpoint_.started_rates_, std::vector<uint32_t>{8000});
++
++  // Downlink: one 20 ms frame of the remote party.
++  std::vector<int16_t> frame(160);
++  for (size_t i = 0; i < frame.size(); ++i) {
++    frame[i] = static_cast<int16_t>(i - 80);
++  }
++  peer->Send(kPacketAudio, 5, kFormatPcm8k, frame);
++  ASSERT_TRUE(
++      endpoint_.Wait([&] { return endpoint_.downlink_.size() == 160; }));
++  {
++    std::lock_guard lock(endpoint_.mutex_);
++    EXPECT_EQ(endpoint_.downlink_, frame);
++    EXPECT_EQ(endpoint_.downlink_rate_, 8000u);
++  }
++
++  // Uplink: 20 ms microphone frames with increasing sequence numbers.
++  std::optional<uint32_t> previous;
++  for (int i = 0; i < 3; ++i) {
++    auto packet = peer->Receive();
++    ASSERT_TRUE(packet);
++    ASSERT_EQ(packet->size(), kHeaderSize + 2 * 160);
++    const Header header = DecodeHeader(packet->data());
++    EXPECT_EQ(header.type, kPacketAudio);
++    EXPECT_EQ(header.call_id, 5u);
++    EXPECT_EQ(header.format, kFormatPcm8k);
++    if (previous) {
++      EXPECT_EQ(header.sequence, *previous + 1);
++    }
++    previous = header.sequence;
++    const uint8_t* sample = packet->data() + kHeaderSize;
++    EXPECT_EQ(static_cast<int16_t>(sample[0] | (sample[1] << 8)), 1234);
++  }
++}
++
++TEST_F(ModemAudioBridgeTest, UplinkKeepsRealTimePace) {
++  auto peer = Connect();
++  peer->Send(kPacketStart, 1, kFormatPcm16k);
++  ASSERT_TRUE(endpoint_.Wait([&] { return endpoint_.microphone_owned_; }));
++  peer->Drain();
++  const auto start = std::chrono::steady_clock::now();
++  int frames = 0;
++  while (std::chrono::steady_clock::now() - start < 400ms) {
++    auto packet = peer->Receive(100ms);
++    ASSERT_TRUE(packet);
++    EXPECT_EQ(packet->size(), kHeaderSize + 2 * 320);
++    ++frames;
++  }
++  // 20 frames in 400 ms, give or take scheduling.
++  EXPECT_GE(frames, 15);
++  EXPECT_LE(frames, 25);
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_EQ(endpoint_.uplink_rate_, 16000u);
++}
++
++TEST_F(ModemAudioBridgeTest, StopReleasesMicrophoneAndUplink) {
++  auto peer = Connect();
++  peer->Send(kPacketStart, 5, kFormatPcm8k);
++  ASSERT_TRUE(endpoint_.Wait([&] { return endpoint_.microphone_owned_; }));
++  peer->Send(kPacketStop, 5, 0);
++  ASSERT_TRUE(endpoint_.Wait([&] { return !endpoint_.microphone_owned_; }));
++  peer->Drain();
++  EXPECT_FALSE(peer->Receive(100ms));
++  // Late downlink of the stopped call is not played.
++  peer->Send(kPacketAudio, 5, kFormatPcm8k, std::vector<int16_t>(160, 9));
++  std::this_thread::sleep_for(50ms);
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_TRUE(endpoint_.downlink_.empty());
++  EXPECT_EQ(endpoint_.stops_, 1);
++}
++
++TEST_F(ModemAudioBridgeTest, StopOfAnotherCallIsIgnored) {
++  auto peer = Connect();
++  peer->Send(kPacketStart, 5, kFormatPcm8k);
++  ASSERT_TRUE(endpoint_.Wait([&] { return endpoint_.microphone_owned_; }));
++  peer->Send(kPacketStop, 6, 0);
++  EXPECT_TRUE(peer->Receive());  // uplink continues
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_TRUE(endpoint_.microphone_owned_);
++}
++
++TEST_F(ModemAudioBridgeTest, DisconnectEndsCallAudioAndReconnects) {
++  auto peer = Connect();
++  peer->Send(kPacketStart, 5, kFormatPcm8k);
++  ASSERT_TRUE(endpoint_.Wait([&] { return endpoint_.microphone_owned_; }));
++  peer->Close();
++  ASSERT_TRUE(endpoint_.Wait([&] { return !endpoint_.microphone_owned_; }));
++
++  // The bridge connects again by itself.
++  auto again = Connect();
++  again->Send(kPacketStart, 8, kFormatPcm16k);
++  ASSERT_TRUE(endpoint_.Wait([&] { return endpoint_.microphone_owned_; }));
++  auto packet = again->Receive();
++  ASSERT_TRUE(packet);
++  EXPECT_EQ(DecodeHeader(packet->data()).call_id, 8u);
++}
++
++TEST_F(ModemAudioBridgeTest, WaitsForModemToStart) {
++  // Cuttlefish started first: nothing listens yet.
++  bridge_.reset();
++  StopModem();
++  bridge_ = std::make_unique<ModemAudioBridge>(path_, endpoint_, kRetryDelay);
++  std::this_thread::sleep_for(4 * kRetryDelay);
++  {
++    std::lock_guard lock(endpoint_.mutex_);
++    EXPECT_FALSE(endpoint_.microphone_owned_);
++  }
++  StartModem();
++  auto peer = Connect();
++  peer->Send(kPacketStart, 2, kFormatPcm8k);
++  EXPECT_TRUE(endpoint_.Wait([&] { return endpoint_.microphone_owned_; }));
++}
++
++TEST_F(ModemAudioBridgeTest, ReconnectsToARestartedModem) {
++  auto peer = Connect();
++  peer->Send(kPacketStart, 5, kFormatPcm8k);
++  ASSERT_TRUE(endpoint_.Wait([&] { return endpoint_.microphone_owned_; }));
++  // The modem restarts: its socket is a new one at the same path.
++  peer->Close();
++  StopModem();
++  ASSERT_TRUE(endpoint_.Wait([&] { return !endpoint_.microphone_owned_; }));
++  std::this_thread::sleep_for(3 * kRetryDelay);  // attempts that fail
++  StartModem();
++  auto again = Connect();
++  again->Send(kPacketStart, 6, kFormatPcm16k);
++  ASSERT_TRUE(endpoint_.Wait([&] { return endpoint_.microphone_owned_; }));
++  auto packet = again->Receive();
++  ASSERT_TRUE(packet);
++  EXPECT_EQ(DecodeHeader(packet->data()).call_id, 6u);
++}
++
++TEST_F(ModemAudioBridgeTest, MalformedPacketDropsPeerAndReleasesMicrophone) {
++  auto peer = Connect();
++  peer->Send(kPacketStart, 5, kFormatPcm8k);
++  ASSERT_TRUE(endpoint_.Wait([&] { return endpoint_.microphone_owned_; }));
++  peer->Send(99, 5, 0);  // unknown type
++  ASSERT_TRUE(endpoint_.Wait([&] { return !endpoint_.microphone_owned_; }));
++  // The connection is closed, then retried.
++  EXPECT_FALSE(peer->Receive(100ms));
++  auto again = Connect();
++  EXPECT_TRUE(again->IsOpen());
++}
++
++TEST_F(ModemAudioBridgeTest, InvalidStartIsRejected) {
++  auto peer = Connect();
++  peer->Send(kPacketStart, 5, kFormatPcm8k | kFormatPcm16k);
++  std::this_thread::sleep_for(100ms);
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_FALSE(endpoint_.microphone_owned_);
++  EXPECT_TRUE(endpoint_.started_rates_.empty());
++}
++
++TEST_F(ModemAudioBridgeTest, WrongSizeFramesAreDropped) {
++  auto peer = Connect();
++  peer->Send(kPacketStart, 5, kFormatPcm16k);
++  ASSERT_TRUE(endpoint_.Wait([&] { return endpoint_.microphone_owned_; }));
++  peer->Send(kPacketAudio, 5, kFormatPcm16k, std::vector<int16_t>(160, 1));
++  peer->Send(kPacketAudio, 5, kFormatPcm16k, std::vector<int16_t>(320, 2));
++  ASSERT_TRUE(
++      endpoint_.Wait([&] { return endpoint_.downlink_.size() == 320; }));
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_EQ(endpoint_.downlink_.front(), 2);
++  EXPECT_TRUE(endpoint_.microphone_owned_);  // the call keeps going
++}
++
++TEST_F(ModemAudioBridgeTest, NewCallReplacesCurrentOne) {
++  auto peer = Connect();
++  peer->Send(kPacketStart, 5, kFormatPcm8k);
++  ASSERT_TRUE(endpoint_.Wait([&] { return endpoint_.microphone_owned_; }));
++  peer->Send(kPacketStart, 6, kFormatPcm16k);
++  ASSERT_TRUE(
++      endpoint_.Wait([&] { return endpoint_.started_rates_.size() == 2; }));
++  peer->Drain();
++  auto packet = peer->Receive();
++  ASSERT_TRUE(packet);
++  EXPECT_EQ(DecodeHeader(packet->data()).call_id, 6u);
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_EQ(endpoint_.stops_, 1);
++  EXPECT_TRUE(endpoint_.microphone_owned_);
++}
++
++TEST_F(ModemAudioBridgeTest, ShutdownReleasesMicrophone) {
++  auto peer = Connect();
++  peer->Send(kPacketStart, 5, kFormatPcm8k);
++  ASSERT_TRUE(endpoint_.Wait([&] { return endpoint_.microphone_owned_; }));
++  bridge_.reset();
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_FALSE(endpoint_.microphone_owned_);
++}
++
++}  // namespace
++}  // namespace cuttlefish
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/modem_audio_router.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/modem_audio_router.cpp
+new file mode 100644
+index 000000000..19501fcfe
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/modem_audio_router.cpp
+@@ -0,0 +1,81 @@
++//
++// Copyright (C) 2026 The Android Open Source Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#include "cuttlefish/host/frontend/webrtc/modem_audio_router.h"
++
++#include <algorithm>
++#include <utility>
++#include <vector>
++
++#include "absl/log/log.h"
++
++namespace cuttlefish {
++
++ModemAudioRouter::ModemAudioRouter(
++    AudioMixer& mixer,
++    std::shared_ptr<webrtc_streaming::AudioSource> microphone)
++    : mixer_(mixer), microphone_(std::move(microphone)) {}
++
++void ModemAudioRouter::OnModemAudioStarted(uint32_t /*sample_rate*/) {
++  owns_microphone_ = true;
++}
++
++void ModemAudioRouter::OnModemDownlink(uint32_t sample_rate,
++                                       const int16_t* samples, size_t count) {
++  // The mixer maps channels one to one: a mono stream would only reach the
++  // left channel.
++  std::vector<int16_t> stereo(2 * count);
++  for (size_t i = 0; i < count; ++i) {
++    stereo[2 * i] = samples[i];
++    stereo[2 * i + 1] = samples[i];
++  }
++  mixer_.OnPlayback(kStreamId, sample_rate, /*stream_channels_count=*/2,
++                    /*stream_bits_per_channel=*/16, /*volume=*/1.0f,
++                    reinterpret_cast<const uint8_t*>(stereo.data()),
++                    stereo.size() * sizeof(int16_t));
++}
++
++void ModemAudioRouter::OnModemAudioStopped() {
++  owns_microphone_ = false;
++  mixer_.OnStreamStopped(kStreamId);
++}
++
++void ModemAudioRouter::ReadModemUplink(uint32_t sample_rate, int16_t* samples,
++                                       size_t count) {
++  std::fill(samples, samples + count, 0);
++  if (!microphone_) {
++    return;
++  }
++  // WebRTC delivers the client's microphone in 10 ms chunks.
++  const size_t chunk = sample_rate / 100;
++  std::lock_guard lock(microphone_mutex_);
++  for (size_t offset = 0; chunk > 0 && offset + chunk <= count;
++       offset += chunk) {
++    bool muted = false;
++    const int read = microphone_->GetMoreAudioData(
++        samples + offset, sizeof(int16_t), static_cast<int>(chunk),
++        /*num_channels=*/1, static_cast<int>(sample_rate), muted);
++    if (read < 0) {
++      LOG(ERROR) << "Failed to receive microphone audio for the call";
++      std::fill(samples, samples + count, 0);
++      return;
++    }
++    if (muted) {
++      std::fill(samples + offset, samples + offset + chunk, 0);
++    }
++  }
++}
++
++}  // namespace cuttlefish
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/modem_audio_router.h b/base/cvd/cuttlefish/host/frontend/webrtc/modem_audio_router.h
+new file mode 100644
+index 000000000..955a8796b
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/modem_audio_router.h
+@@ -0,0 +1,61 @@
++//
++// Copyright (C) 2026 The Android Open Source Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#pragma once
++
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++#include <memory>
++#include <mutex>
++
++#include "cuttlefish/host/frontend/webrtc/audio_mixer.h"
++#include "cuttlefish/host/frontend/webrtc/libcommon/audio_source.h"
++#include "cuttlefish/host/frontend/webrtc/modem_audio_bridge.h"
++
++namespace cuttlefish {
++
++// Puts a call's audio into the device's audio: the downlink becomes one more
++// stream of the mixer, and the call owns the client's microphone while it has
++// audio, as with a real modem.
++class ModemAudioRouter : public ModemAudioEndpoint {
++ public:
++  // Mixer stream of the call's downlink; guest stream ids are small.
++  static constexpr uint32_t kStreamId = 0x4d4f444d;  // "MODM"
++
++  ModemAudioRouter(AudioMixer& mixer,
++                   std::shared_ptr<webrtc_streaming::AudioSource> microphone);
++
++  void OnModemAudioStarted(uint32_t sample_rate) override;
++  void OnModemDownlink(uint32_t sample_rate, const int16_t* samples,
++                       size_t count) override;
++  void OnModemAudioStopped() override;
++  void ReadModemUplink(uint32_t sample_rate, int16_t* samples,
++                       size_t count) override;
++
++  // Whether the guest must record silence instead of the microphone.
++  bool OwnsMicrophone() const { return owns_microphone_; }
++  // Held around every read of the microphone source, by the guest's capture
++  // path too, so that the two readers never interleave.
++  std::mutex& MicrophoneMutex() { return microphone_mutex_; }
++
++ private:
++  AudioMixer& mixer_;
++  std::shared_ptr<webrtc_streaming::AudioSource> microphone_;
++  std::atomic<bool> owns_microphone_ = false;
++  std::mutex microphone_mutex_;
++};
++
++}  // namespace cuttlefish
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/modem_audio_router_test.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/modem_audio_router_test.cpp
+new file mode 100644
+index 000000000..dc7a87d34
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/modem_audio_router_test.cpp
+@@ -0,0 +1,182 @@
++//
++// Copyright (C) 2026 The Android Open Source Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++// Call audio routing through the real AudioMixer.
++
++#include "cuttlefish/host/frontend/webrtc/modem_audio_router.h"
++
++#include <gtest/gtest.h>
++
++#include <chrono>
++#include <condition_variable>
++#include <cstring>
++#include <memory>
++#include <mutex>
++#include <vector>
++
++#include "cuttlefish/host/frontend/webrtc/audio_mixer.h"
++#include "cuttlefish/host/frontend/webrtc/audio_settings.h"
++#include "cuttlefish/host/frontend/webrtc/libcommon/audio_source.h"
++#include "cuttlefish/host/frontend/webrtc/libdevice/audio_frame_buffer.h"
++#include "cuttlefish/host/frontend/webrtc/libdevice/audio_sink.h"
++
++namespace cuttlefish {
++namespace {
++
++using namespace std::chrono_literals;
++
++// What reaches the WebRTC client.
++class FakeSink : public webrtc_streaming::AudioSink {
++ public:
++  void OnFrame(const webrtc_streaming::AudioFrameBuffer& frame,
++               int64_t /*timestamp_us*/) override {
++    std::lock_guard lock(mutex_);
++    channels_ = frame.channels();
++    rate_ = frame.sample_rate();
++    const auto* data = reinterpret_cast<const int16_t*>(frame.data());
++    samples_.insert(samples_.end(), data,
++                    data + frame.frames() * frame.channels());
++    cv_.notify_all();
++  }
++
++  // Waits for a frame containing |value| on every channel of some sample.
++  bool WaitForValue(int16_t value) {
++    std::unique_lock lock(mutex_);
++    return cv_.wait_for(lock, 2s, [&] {
++      for (size_t i = 0; channels_ == 2 && i + 1 < samples_.size(); i += 2) {
++        if (samples_[i] == value && samples_[i + 1] == value) {
++          return true;
++        }
++      }
++      return false;
++    });
++  }
++
++  std::mutex mutex_;
++  std::condition_variable cv_;
++  int channels_ = 0;
++  int rate_ = 0;
++  std::vector<int16_t> samples_;
++};
++
++// The client's microphone.
++class FakeMicrophone : public webrtc_streaming::AudioSource {
++ public:
++  int GetMoreAudioData(void* data, int bytes_per_sample,
++                       int samples_per_channel, int num_channels,
++                       int sample_rate, bool& muted) override {
++    calls_.push_back(
++        {bytes_per_sample, samples_per_channel, num_channels, sample_rate});
++    muted = muted_;
++    auto* out = static_cast<int16_t*>(data);
++    for (int i = 0; i < samples_per_channel * num_channels; ++i) {
++      out[i] = muted_ ? 0x7777 : value_;  // garbage when muted
++    }
++    return fail_ ? -1 : samples_per_channel;
++  }
++
++  struct Call {
++    int bytes_per_sample, samples_per_channel, num_channels, sample_rate;
++  };
++  std::vector<Call> calls_;
++  int16_t value_ = 321;
++  bool muted_ = false;
++  bool fail_ = false;
++};
++
++class ModemAudioRouterTest : public ::testing::Test {
++ protected:
++  void SetUp() override {
++    sink_ = std::make_shared<FakeSink>();
++    microphone_ = std::make_shared<FakeMicrophone>();
++    AudioMixerSettings settings;  // 48 kHz stereo
++    mixer_ = std::make_unique<AudioMixer>(sink_, settings);
++    mixer_->Start();
++    router_ = std::make_unique<ModemAudioRouter>(*mixer_, microphone_);
++  }
++  void TearDown() override {
++    router_.reset();
++    mixer_->Stop();
++  }
++
++  std::shared_ptr<FakeSink> sink_;
++  std::shared_ptr<FakeMicrophone> microphone_;
++  std::unique_ptr<AudioMixer> mixer_;
++  std::unique_ptr<ModemAudioRouter> router_;
++};
++
++TEST_F(ModemAudioRouterTest, MicrophoneBelongsToTheCallWhileItHasAudio) {
++  EXPECT_FALSE(router_->OwnsMicrophone());
++  router_->OnModemAudioStarted(8000);
++  EXPECT_TRUE(router_->OwnsMicrophone());
++  router_->OnModemAudioStopped();
++  EXPECT_FALSE(router_->OwnsMicrophone());
++}
++
++TEST_F(ModemAudioRouterTest, DownlinkIsMixedOnBothChannels) {
++  router_->OnModemAudioStarted(8000);
++  // Several 20 ms frames of a constant 8 kHz mono signal.
++  std::vector<int16_t> frame(160, 1000);
++  for (int i = 0; i < 5; ++i) {
++    router_->OnModemDownlink(8000, frame.data(), frame.size());
++  }
++  ASSERT_TRUE(sink_->WaitForValue(1000));
++  std::lock_guard lock(sink_->mutex_);
++  EXPECT_EQ(sink_->channels_, 2);
++  EXPECT_EQ(sink_->rate_, 48000);
++}
++
++TEST_F(ModemAudioRouterTest, StoppedCallNoLongerFeedsTheMixer) {
++  router_->OnModemAudioStarted(16000);
++  std::vector<int16_t> frame(320, 500);
++  router_->OnModemDownlink(16000, frame.data(), frame.size());
++  ASSERT_TRUE(sink_->WaitForValue(500));
++  router_->OnModemAudioStopped();
++  // A new call starts from a clean stream.
++  router_->OnModemAudioStarted(16000);
++  std::vector<int16_t> next(320, -700);
++  router_->OnModemDownlink(16000, next.data(), next.size());
++  EXPECT_TRUE(sink_->WaitForValue(-700));
++}
++
++TEST_F(ModemAudioRouterTest, UplinkReadsTheMicrophoneIn10msMonoChunks) {
++  std::vector<int16_t> samples(160, -1);
++  router_->ReadModemUplink(8000, samples.data(), samples.size());
++  ASSERT_EQ(microphone_->calls_.size(), 2u);
++  for (const auto& call : microphone_->calls_) {
++    EXPECT_EQ(call.bytes_per_sample, 2);
++    EXPECT_EQ(call.samples_per_channel, 80);
++    EXPECT_EQ(call.num_channels, 1);
++    EXPECT_EQ(call.sample_rate, 8000);
++  }
++  EXPECT_EQ(samples.front(), 321);
++  EXPECT_EQ(samples.back(), 321);
++}
++
++TEST_F(ModemAudioRouterTest, MutedOrFailingMicrophoneGivesSilence) {
++  std::vector<int16_t> samples(320, -1);
++  microphone_->muted_ = true;
++  router_->ReadModemUplink(16000, samples.data(), samples.size());
++  EXPECT_EQ(samples, std::vector<int16_t>(320, 0));
++
++  microphone_->muted_ = false;
++  microphone_->fail_ = true;
++  samples.assign(320, -1);
++  router_->ReadModemUplink(16000, samples.data(), samples.size());
++  EXPECT_EQ(samples, std::vector<int16_t>(320, 0));
++}
++
++}  // namespace
++}  // namespace cuttlefish

@@ -1,0 +1,318 @@
+diff --git a/base/cvd/cuttlefish/host/commands/run_cvd/BUILD.bazel b/base/cvd/cuttlefish/host/commands/run_cvd/BUILD.bazel
+index 42000fb90..5e4b15e52 100644
+--- a/base/cvd/cuttlefish/host/commands/run_cvd/BUILD.bazel
++++ b/base/cvd/cuttlefish/host/commands/run_cvd/BUILD.bazel
+@@ -91,6 +91,7 @@ cf_cc_binary(
+         "//cuttlefish/host/commands/run_cvd/launch:screen_recording_server",
+         "//cuttlefish/host/commands/run_cvd/launch:secure_env",
+         "//cuttlefish/host/commands/run_cvd/launch:sensors_simulator",
++        "//cuttlefish/host/commands/run_cvd/launch:modem_call_audio_socket_pair",
+         "//cuttlefish/host/commands/run_cvd/launch:sensors_socket_pair",
+         "//cuttlefish/host/commands/run_cvd/launch:snapshot_control_files",
+         "//cuttlefish/host/commands/run_cvd/launch:streamer",
+diff --git a/base/cvd/cuttlefish/host/commands/run_cvd/launch/BUILD.bazel b/base/cvd/cuttlefish/host/commands/run_cvd/launch/BUILD.bazel
+index f286b562b..ea4a3fb31 100644
+--- a/base/cvd/cuttlefish/host/commands/run_cvd/launch/BUILD.bazel
++++ b/base/cvd/cuttlefish/host/commands/run_cvd/launch/BUILD.bazel
+@@ -268,6 +268,7 @@ cf_cc_library(
+     hdrs = ["modem.h"],
+     deps = [
+         "//cuttlefish/common/libs/fs",
++        "//cuttlefish/host/commands/run_cvd/launch:modem_call_audio_socket_pair",
+         "//cuttlefish/host/libs/config:cuttlefish_config",
+         "//cuttlefish/host/libs/config:known_paths",
+         "//cuttlefish/host/libs/feature",
+@@ -428,6 +429,17 @@ cf_cc_library(
+     ],
+ )
+ 
++cf_cc_library(
++    name = "modem_call_audio_socket_pair",
++    srcs = ["modem_call_audio_socket_pair.cpp"],
++    hdrs = ["modem_call_audio_socket_pair.h"],
++    deps = [
++        "//cuttlefish/common/libs/fs",
++        "//cuttlefish/host/libs/feature",
++        "//cuttlefish/result",
++    ],
++)
++
+ cf_cc_library(
+     name = "sensors_socket_pair",
+     srcs = ["sensors_socket_pair.cpp"],
+@@ -462,6 +474,7 @@ cf_cc_library(
+         "//cuttlefish/host/commands/run_cvd:reporting",
+         "//cuttlefish/host/commands/run_cvd/launch:enable_multitouch",
+         "//cuttlefish/host/commands/run_cvd/launch:input_connections_provider",
++        "//cuttlefish/host/commands/run_cvd/launch:modem_call_audio_socket_pair",
+         "//cuttlefish/host/commands/run_cvd/launch:sensors_socket_pair",
+         "//cuttlefish/host/commands/run_cvd/launch:webrtc_controller",
+         "//cuttlefish/host/libs/config:config_utils",
+diff --git a/base/cvd/cuttlefish/host/commands/run_cvd/launch/modem.cpp b/base/cvd/cuttlefish/host/commands/run_cvd/launch/modem.cpp
+index 2b7e17d5e..90fd504f2 100644
+--- a/base/cvd/cuttlefish/host/commands/run_cvd/launch/modem.cpp
++++ b/base/cvd/cuttlefish/host/commands/run_cvd/launch/modem.cpp
+@@ -17,6 +17,7 @@
+ 
+ #include <string.h>
+ 
++#include <cstdlib>
+ #include <optional>
+ #include <string>
+ #include <utility>
+@@ -64,7 +65,8 @@ static StopperResult StopModemSimulator(int id) {
+ }
+ 
+ Result<std::optional<MonitorCommand>> ModemSimulator(
+-    const CuttlefishConfig::InstanceSpecific& instance) {
++    const CuttlefishConfig::InstanceSpecific& instance,
++    AutoModemCallAudioSocketPair::Type& call_audio_socket_pair) {
+   if (!instance.enable_modem_simulator()) {
+     VLOG(0) << "Modem simulator not enabled";
+     return {};
+@@ -96,6 +98,21 @@ Result<std::optional<MonitorCommand>> ModemSimulator(
+   auto nice_stop = [id]() { return StopModemSimulator(id); };
+   Command cmd(ModemSimulatorBinary(), KillSubprocessFallback(nice_stop));
+ 
++  // Preserve explicitly configured access across the sandbox proxy. The
++  // sandbox manager validates this path on the host before mounting it.
++  if (const char* mbim_device = std::getenv("MODEM_MBIM_DEVICE")) {
++    cmd.UnsetFromEnvironment("MODEM_MBIM_DEVICE");
++    cmd.AddEnvironmentVariable("MODEM_MBIM_DEVICE", mbim_device);
++  }
++
++  // The call state drives the call audio the frontend plays on an ALSA
++  // device; the socket transport carries its own START and STOP.
++  if (const char* device = std::getenv("MODEM_AUDIO_DEVICE");
++      device != nullptr && *device != '\0') {
++    cmd.AddParameter("-call_audio_state_fd=",
++                     call_audio_socket_pair->modem_simulator_socket);
++  }
++
+   auto sim_type = instance.modem_simulator_sim_type();
+   cmd.AddParameter(std::string{"-sim_type="} + std::to_string(sim_type));
+   cmd.AddParameter("-server_fds=");
+diff --git a/base/cvd/cuttlefish/host/commands/run_cvd/launch/modem.h b/base/cvd/cuttlefish/host/commands/run_cvd/launch/modem.h
+index 6244b19ab..7f6440b5d 100644
+--- a/base/cvd/cuttlefish/host/commands/run_cvd/launch/modem.h
++++ b/base/cvd/cuttlefish/host/commands/run_cvd/launch/modem.h
+@@ -17,12 +17,14 @@
+ 
+ #include <optional>
+ 
++#include "cuttlefish/host/commands/run_cvd/launch/modem_call_audio_socket_pair.h"
+ #include "cuttlefish/host/libs/config/cuttlefish_config.h"
+ #include "cuttlefish/host/libs/feature/command_source.h"
+ 
+ namespace cuttlefish {
+ 
+ Result<std::optional<MonitorCommand>> ModemSimulator(
+-    const CuttlefishConfig::InstanceSpecific& instance);
++    const CuttlefishConfig::InstanceSpecific& instance,
++    AutoModemCallAudioSocketPair::Type& call_audio_socket_pair);
+ 
+ }  // namespace cuttlefish
+diff --git a/base/cvd/cuttlefish/host/commands/run_cvd/launch/modem_call_audio_socket_pair.cpp b/base/cvd/cuttlefish/host/commands/run_cvd/launch/modem_call_audio_socket_pair.cpp
+new file mode 100644
+index 000000000..0f8b3f7de
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/commands/run_cvd/launch/modem_call_audio_socket_pair.cpp
+@@ -0,0 +1,36 @@
++//
++// Copyright (C) 2026 The Android Open Source Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#include "cuttlefish/host/commands/run_cvd/launch/modem_call_audio_socket_pair.h"
++
++#include <sys/socket.h>
++
++#include "cuttlefish/common/libs/fs/shared_fd.h"
++#include "cuttlefish/result/result.h"
++
++namespace cuttlefish {
++
++Result<ModemCallAudioSocketPair> ModemCallAudioSocketPair::Create() {
++  SharedFD webrtc_socket;
++  SharedFD modem_simulator_socket;
++  CF_EXPECT(SharedFD::SocketPair(AF_UNIX, SOCK_SEQPACKET, 0, &webrtc_socket,
++                                 &modem_simulator_socket));
++  return ModemCallAudioSocketPair{
++      webrtc_socket,
++      modem_simulator_socket,
++  };
++}
++
++}  // namespace cuttlefish
+diff --git a/base/cvd/cuttlefish/host/commands/run_cvd/launch/modem_call_audio_socket_pair.h b/base/cvd/cuttlefish/host/commands/run_cvd/launch/modem_call_audio_socket_pair.h
+new file mode 100644
+index 000000000..f1254af54
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/commands/run_cvd/launch/modem_call_audio_socket_pair.h
+@@ -0,0 +1,37 @@
++//
++// Copyright (C) 2026 The Android Open Source Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#pragma once
++
++#include "cuttlefish/common/libs/fs/shared_fd.h"
++#include "cuttlefish/host/libs/feature/feature.h"
++#include "cuttlefish/result/result.h"
++
++namespace cuttlefish {
++
++// Call state of the external modem, from modem_simulator to the WebRTC
++// frontend, which plays the call audio on MODEM_AUDIO_DEVICE. See
++// cuttlefish/host/libs/modem_call_audio/call_audio_state.h.
++struct ModemCallAudioSocketPair {
++  SharedFD webrtc_socket;
++  SharedFD modem_simulator_socket;
++
++  static Result<ModemCallAudioSocketPair> Create();
++};
++
++using AutoModemCallAudioSocketPair =
++    AutoSetup<ModemCallAudioSocketPair::Create>;
++
++}  // namespace cuttlefish
+diff --git a/base/cvd/cuttlefish/host/commands/run_cvd/launch/streamer.cpp b/base/cvd/cuttlefish/host/commands/run_cvd/launch/streamer.cpp
+index d55d2a0c1..3b25be02c 100644
+--- a/base/cvd/cuttlefish/host/commands/run_cvd/launch/streamer.cpp
++++ b/base/cvd/cuttlefish/host/commands/run_cvd/launch/streamer.cpp
+@@ -18,6 +18,7 @@
+ #include <errno.h>
+ #include <sys/socket.h>
+ 
++#include <cstdlib>
+ #include <sstream>
+ #include <string>
+ #include <unordered_set>
+@@ -33,6 +34,7 @@
+ #include "cuttlefish/common/libs/utils/files.h"
+ #include "cuttlefish/host/commands/run_cvd/launch/enable_multitouch.h"
+ #include "cuttlefish/host/commands/run_cvd/launch/input_connections_provider.h"
++#include "cuttlefish/host/commands/run_cvd/launch/modem_call_audio_socket_pair.h"
+ #include "cuttlefish/host/commands/run_cvd/launch/sensors_socket_pair.h"
+ #include "cuttlefish/host/commands/run_cvd/launch/webrtc_controller.h"
+ #include "cuttlefish/host/commands/run_cvd/reporting.h"
+@@ -201,20 +203,22 @@ class WebRtcServer : public virtual CommandSource,
+                      public DiagnosticInformation,
+                      public KernelLogPipeConsumer {
+  public:
+-  INJECT(WebRtcServer(const CuttlefishConfig& config,
+-                      const CuttlefishConfig::InstanceSpecific& instance,
+-                      StreamerSockets& sockets,
+-                      KernelLogPipeProvider& log_pipe_provider,
+-                      const CustomActionConfigProvider& custom_action_config,
+-                      WebRtcController& webrtc_controller,
+-                      AutoSensorsSocketPair::Type& sensors_socket_pair))
++  INJECT(WebRtcServer(
++      const CuttlefishConfig& config,
++      const CuttlefishConfig::InstanceSpecific& instance,
++      StreamerSockets& sockets, KernelLogPipeProvider& log_pipe_provider,
++      const CustomActionConfigProvider& custom_action_config,
++      WebRtcController& webrtc_controller,
++      AutoSensorsSocketPair::Type& sensors_socket_pair,
++      AutoModemCallAudioSocketPair::Type& modem_call_audio_socket_pair))
+       : config_(config),
+         instance_(instance),
+         sockets_(sockets),
+         log_pipe_provider_(log_pipe_provider),
+         custom_action_config_(custom_action_config),
+         webrtc_controller_(webrtc_controller),
+-        sensors_socket_pair_(sensors_socket_pair) {}
++        sensors_socket_pair_(sensors_socket_pair),
++        modem_call_audio_socket_pair_(modem_call_audio_socket_pair) {}
+   // DiagnosticInformation
+   std::vector<std::string> Diagnostics() const override {
+     if (!Enabled()) {
+@@ -260,6 +264,29 @@ class WebRtcServer : public virtual CommandSource,
+     webrtc.AddParameter("-sensors_fd=",
+                         sensors_socket_pair_->sensors_simulator_socket);
+ 
++    // Call audio of the external modem (see
++    // modem_simulator/doc/external_modem.md): either a socket
++    // the modem serves, or an ALSA device driven by the call state that
++    // modem_simulator reports. Passed explicitly so that it survives the
++    // sandbox proxy, which checks it before exposing it to the streamer.
++    const char* audio_socket = std::getenv("MODEM_AUDIO_SOCKET");
++    const char* audio_device = std::getenv("MODEM_AUDIO_DEVICE");
++    const bool has_socket = audio_socket != nullptr && *audio_socket != '\0';
++    const bool has_device = audio_device != nullptr && *audio_device != '\0';
++    CF_EXPECT(!(has_socket && has_device),
++              "MODEM_AUDIO_SOCKET and MODEM_AUDIO_DEVICE are mutually "
++              "exclusive: set only the one the modem's call audio uses");
++    if (has_socket) {
++      webrtc.UnsetFromEnvironment("MODEM_AUDIO_SOCKET");
++      webrtc.AddEnvironmentVariable("MODEM_AUDIO_SOCKET", audio_socket);
++    }
++    if (has_device) {
++      webrtc.UnsetFromEnvironment("MODEM_AUDIO_DEVICE");
++      webrtc.AddEnvironmentVariable("MODEM_AUDIO_DEVICE", audio_device);
++      webrtc.AddParameter("-modem_call_audio_state_fd=",
++                          modem_call_audio_socket_pair_->webrtc_socket);
++    }
++
+     commands.emplace_back(std::move(webrtc));
+     return commands;
+   }
+@@ -276,7 +303,8 @@ class WebRtcServer : public virtual CommandSource,
+     return {static_cast<SetupFeature*>(&sockets_),
+             static_cast<SetupFeature*>(&log_pipe_provider_),
+             static_cast<SetupFeature*>(&webrtc_controller_),
+-            static_cast<SetupFeature*>(&sensors_socket_pair_)};
++            static_cast<SetupFeature*>(&sensors_socket_pair_),
++            static_cast<SetupFeature*>(&modem_call_audio_socket_pair_)};
+   }
+ 
+   Result<void> ResultSetup() override {
+@@ -295,6 +323,7 @@ class WebRtcServer : public virtual CommandSource,
+   SharedFD kernel_log_events_pipe_;
+   SharedFD switches_server_;
+   AutoSensorsSocketPair::Type& sensors_socket_pair_;
++  AutoModemCallAudioSocketPair::Type& modem_call_audio_socket_pair_;
+ };
+ 
+ }  // namespace
+diff --git a/base/cvd/cuttlefish/host/commands/run_cvd/main.cc b/base/cvd/cuttlefish/host/commands/run_cvd/main.cc
+index b3fb12d09..a1a4a4afa 100644
+--- a/base/cvd/cuttlefish/host/commands/run_cvd/main.cc
++++ b/base/cvd/cuttlefish/host/commands/run_cvd/main.cc
+@@ -46,6 +46,7 @@
+ #include "cuttlefish/host/commands/run_cvd/launch/logcat_receiver.h"
+ #include "cuttlefish/host/commands/run_cvd/launch/mcu.h"
+ #include "cuttlefish/host/commands/run_cvd/launch/modem.h"
++#include "cuttlefish/host/commands/run_cvd/launch/modem_call_audio_socket_pair.h"
+ #include "cuttlefish/host/commands/run_cvd/launch/netsim_server.h"
+ #include "cuttlefish/host/commands/run_cvd/launch/nfc_connector.h"
+ #include "cuttlefish/host/commands/run_cvd/launch/open_wrt.h"
+@@ -198,6 +199,7 @@ fruit::Component<> runCvdComponent(
+       .install(AutoSnapshotControlFiles::Component)
+       .install(AutoCmd<SecureEnv>::Component)
+       .install(AutoSensorsSocketPair::Component)
++      .install(AutoModemCallAudioSocketPair::Component)
+       .install(AutoCmd<SensorsSimulator>::Component)
+       .install(serverLoopComponent)
+       .install(WebRtcControllerComponent)
