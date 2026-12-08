@@ -26,6 +26,37 @@ An architecture other than the host's runs under emulation
 (`--platform linux/<arch>`). Both architectures use the same image tag, so
 building the other architecture re-tags `cfvl-build:<release>`.
 
+## Unit tests
+
+```
+scripts/test.sh <bookworm|trixie> <arm64|amd64>
+```
+
+The script builds the modem and its unit tests with the release flags, then
+runs them with `ctest`, in a throw-away container (`--rm`, named
+`cfvl-test-<release>-<arch>`) with no network, in the `cfvl-build:<release>`
+image. Results go to `out/test-<release>-<arch>/` (git-ignored):
+
+- `ctest.log`: the ctest output;
+- `gtest/<binary>.xml`: one gtest report per test binary, with its test cases;
+- `versions.txt`: the libmbim, tinyxml2, fmt, googletest, jsoncpp and GLib
+  versions and the compiler the tests ran with;
+- `packages.txt`: every Debian package of the image.
+
+`CFVL_TEST_JOBS` sets how many test binaries run at once (default: the
+number of CPUs). Under emulation, `CFVL_TEST_JOBS=1` keeps the timing of the
+tests that wait for MBIM answers closer to a native run.
+
+Each `src/modem/unittest/*_test.cpp` is one test binary and one ctest test,
+as each was one `cf_cc_test` under Bazel, so the cases of a binary share one
+process and its per-suite setup. ctest runs them with a clean environment:
+`HOME` is an empty directory, and `ANDROID_HOST_OUT`, `CUTTLEFISH_CONFIG_FILE`,
+`CUTTLEFISH_INSTANCE` and `USER` are unset. The tests that need an instance
+configuration write one (`unittest/instance_config_fixture.h`).
+
+Configure with `-DBUILD_TESTING=OFF` to build without googletest;
+`scripts/container-build.sh` does.
+
 ## On a Debian host
 
 Install the packages listed in `build/docker/Dockerfile.<release>`, then:
@@ -87,6 +118,7 @@ cmake --build out/build --target modem-mbim
 | fmt | Debian (`libfmt-dev`: 9.1 on bookworm, 10.1 on trixie) | shared |
 | tinyxml2 | Debian (`libtinyxml2-dev`) | shared |
 | tl-expected | Debian (`libexpected-dev`), header only | — |
+| googletest | Debian (`libgtest-dev`: 1.12.1 on bookworm, 1.16.0 on trixie), tests only | static |
 
 Debian's `libabsl-dev` is not used. On bookworm it has no `absl/log`, and on
 both releases its `absl::string_view` is not `std::string_view`.
@@ -96,7 +128,9 @@ CMake targets:
 - `cfvl_config`: the instance configuration reader;
 - `modem_core`: static library with everything of the modem except `main()`;
   tests link it;
-- `modem-mbim`: the binary. Its file is named `modem_simulator`.
+- `modem-mbim`: the binary. Its file is named `modem_simulator`;
+- one target per test binary, named after its source file (`service_test`,
+  `mbim_sim_test`, ...), when `BUILD_TESTING` is on.
 
 ## Why the file is named modem_simulator
 
@@ -110,13 +144,14 @@ conflict with the official file. The dispatcher runs it by that path.
 
 ## Built, tested, qualified
 
-| Release | Arch | Built | Tested | Qualified |
-|---|---|---|---|---|
-| bookworm | arm64 | yes | start-up smoke test only | no |
-| bookworm | amd64 | yes (emulated) | start-up smoke test only | no |
-| trixie | arm64 | yes | start-up smoke test only | no |
-| trixie | amd64 | yes (emulated) | start-up smoke test only | no |
+| Release | Arch | libmbim | Built | Tested | Qualified |
+|---|---|---|---|---|---|
+| bookworm | arm64 | 1.28.2 | yes | unit tests (19 binaries, 372 cases), start-up smoke test | no |
+| bookworm | amd64 | 1.28.2 | yes (emulated) | start-up smoke test only | no |
+| trixie | arm64 | 1.32.0 | yes | unit tests (19 binaries, 372 cases), start-up smoke test | no |
+| trixie | amd64 | 1.32.0 | yes (emulated) | start-up smoke test only | no |
 
+The unit tests replace no device test: the MBIM device is a fake transport.
 The smoke test starts the binary with a config file and one listening socket.
 It sends a few AT commands, then stops the modem with the run_cvd `STOP`
-request. The unit tests are not built yet.
+request.

@@ -1,0 +1,36 @@
+#!/bin/bash
+# Runs inside a cfvl-build or cfvl-test image (see scripts/test.sh). Source in
+# /src (read-only), build tree and reports in /out.
+set -euo pipefail
+
+# The release build flags (scripts/container-build.sh): the tests check the
+# code as it is shipped.
+export CFLAGS="$(dpkg-buildflags --get CFLAGS)"
+export CXXFLAGS="$(dpkg-buildflags --get CXXFLAGS)"
+export CPPFLAGS="$(dpkg-buildflags --get CPPFLAGS)"
+export LDFLAGS="$(dpkg-buildflags --get LDFLAGS) -Wl,--build-id=sha1"
+CFLAGS="$CPPFLAGS $CFLAGS"
+CXXFLAGS="$CPPFLAGS $CXXFLAGS"
+
+cmake -S /src -B /out/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TESTING=ON
+cmake --build /out/build
+
+# Versions of the libraries the tests run against.
+{
+  for pkg in libmbim-glib4 libtinyxml2-dev libfmt-dev libgtest-dev \
+             libjsoncpp-dev libglib2.0-dev; do
+    echo "$pkg $(dpkg-query -W -f='${Version}' "$pkg")"
+  done
+  echo "pkg-config mbim-glib $(pkg-config --modversion mbim-glib)"
+  echo "compiler $("${CXX:-c++}" --version | head -n 1)"
+} > /out/versions.txt
+dpkg-query -W > /out/packages.txt
+
+# One gtest XML report per test binary, with its test case counts.
+rm -rf /out/gtest
+export GTEST_OUTPUT=xml:/out/gtest/
+cd /out/build
+ctest --output-on-failure -j "${CFVL_TEST_JOBS:-$(nproc)}" 2>&1 \
+  | tee /out/ctest.log
+exit "${PIPESTATUS[0]}"

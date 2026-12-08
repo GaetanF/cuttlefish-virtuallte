@@ -12,7 +12,7 @@ export LDFLAGS="$(dpkg-buildflags --get LDFLAGS) -Wl,--build-id=sha1"
 CFLAGS="$CPPFLAGS $CFLAGS"
 CXXFLAGS="$CPPFLAGS $CXXFLAGS"
 
-cmake -S /src -B /out/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S /src -B /out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 cmake --build /out/build --target modem-mbim
 cp /out/build/modem_simulator /out/modem_simulator
 # Shared libraries the binary needs at run time (Abseil is linked in).

@@ -1,0 +1,41 @@
+#!/bin/bash
+# Builds the modem and its unit tests for one Debian release and architecture,
+# and runs them with ctest, in a container with no network.
+#
+#   bookworm  cfvl-build:bookworm  (gcc 12, libmbim 1.28.2)
+#   trixie    cfvl-build:trixie    (clang 19, libmbim 1.32.0)
+#
+# Output: out/test-<distro>-<arch>/ (build tree, ctest log, one gtest XML
+# report per test binary, library versions). CFVL_TEST_JOBS sets the number
+# of tests run at once (default: the number of CPUs).
+set -euo pipefail
+
+usage() {
+  echo "usage: $0 <bookworm|trixie> <arm64|amd64>" >&2
+  exit 2
+}
+
+[[ $# -eq 2 ]] || usage
+distro=$1
+arch=$2
+case "$distro" in
+  bookworm|trixie)
+    image=cfvl-build:$distro
+    dockerfile=Dockerfile.$distro ;;
+  *) usage ;;
+esac
+case "$arch" in arm64|amd64) ;; *) usage ;; esac
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+out=$repo/out/test-$distro-$arch
+
+docker build --platform "linux/$arch" -t "$image" \
+  -f "$repo/build/docker/$dockerfile" "$repo/build/docker"
+
+mkdir -p "$out"
+docker run --rm --name "cfvl-test-$distro-$arch" \
+  --platform "linux/$arch" --network none \
+  --user "$(id -u):$(id -g)" \
+  -e CFVL_TEST_JOBS="${CFVL_TEST_JOBS:-}" \
+  -v "$repo:/src:ro" -v "$out:/out" \
+  -w /src "$image" /src/scripts/container-test.sh

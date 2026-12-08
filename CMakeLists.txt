@@ -195,3 +195,59 @@ add_executable(modem-mbim src/modem/main.cpp)
 set_target_properties(modem-mbim PROPERTIES OUTPUT_NAME modem_simulator)
 target_link_libraries(modem-mbim PRIVATE cfvl_copts modem_core PkgConfig::GFLAGS)
 cfvl_warnings_strict(modem-mbim)
+
+# --- Unit tests (src/modem/unittest), run with ctest. One test binary per
+# *_test.cpp, as the cf_cc_test rules of the former BUILD.bazel. Tests get the
+# compile options of upstream's cf_cc_test (the shared COPTS, no -Werror).
+option(BUILD_TESTING "Build the unit tests" ON)
+if(BUILD_TESTING)
+  enable_testing()
+  find_package(GTest REQUIRED)
+
+  set(CFVL_TEST_HOME ${CMAKE_CURRENT_BINARY_DIR}/test-home)
+  file(MAKE_DIRECTORY ${CFVL_TEST_HOME})
+
+  # cfvl_modem_test(<name> [libraries...]): builds unittest/<name>.cpp and
+  # registers it as one ctest test, so that a binary's test cases share one
+  # process (and its per-suite setup), as under Bazel.
+  function(cfvl_modem_test name)
+    add_executable(${name} src/modem/unittest/${name}.cpp)
+    target_link_libraries(${name} PRIVATE
+      cfvl_copts modem_core GTest::gtest GTest::gtest_main ${ARGN})
+    cfvl_warnings_vendored(${name})
+    add_test(NAME ${name} COMMAND ${name})
+    # A clean environment, as Bazel's test runner gives: no config file,
+    # instance or host-artifact directory inherited from the caller, and an
+    # empty HOME, so DefaultHostArtifactsPath() finds nothing the test did
+    # not set up.
+    set_tests_properties(${name} PROPERTIES
+      TIMEOUT 300
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+      ENVIRONMENT_MODIFICATION
+        "HOME=set:${CFVL_TEST_HOME};ANDROID_HOST_OUT=unset:;CUTTLEFISH_CONFIG_FILE=unset:;CUTTLEFISH_INSTANCE=unset:;USER=unset:")
+  endfunction()
+
+  set(CFVL_MODEM_TESTS
+    at_redact_test
+    call_audio_notifier_test
+    command_parser_test
+    external_modem_config_test
+    mbim_at_test
+    mbim_backend_test
+    mbim_call_test
+    mbim_data_test
+    mbim_radio_test
+    mbim_registration_test
+    mbim_sim_backend_test
+    mbim_sim_identity_test
+    mbim_sim_pin_test
+    mbim_sim_startup_test
+    mbim_sim_test
+    mbim_sms_backend_test
+    mbim_sms_test
+    pdu_parser_test)
+  foreach(test IN LISTS CFVL_MODEM_TESTS)
+    cfvl_modem_test(${test})
+  endforeach()
+  cfvl_modem_test(service_test PkgConfig::GFLAGS)
+endif()

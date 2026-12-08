@@ -1,4 +1,5 @@
-# Build environment for modem-mbim on Debian 12 (bookworm).
+# Build and test environment for modem-mbim on Debian 12 (bookworm).
+# googletest (libgtest-dev) is for the unit tests (scripts/test.sh).
 # gcc 12: clang 14 rejects -ftrivial-auto-var-init=zero without an extra flag.
 # Abseil is not installed: the build uses the pinned tarball in the repository.
 # Base image pinned by its multi-arch index digest (debian:bookworm on 2026-12-08).
@@ -15,6 +16,7 @@ RUN apt-get update \
       libfmt-dev \
       libgflags-dev \
       libglib2.0-dev \
+      libgtest-dev \
       libjsoncpp-dev \
       libmbim-glib-dev \
       libtinyxml2-dev \
