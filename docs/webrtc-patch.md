@@ -9,9 +9,9 @@ upstream's own Bazel build. Bazel stays on the build host and in CI; the
 target VM only receives the binary.
 
 The official `cuttlefish-base` 1.57.15 and its `run_cvd` stay unmodified.
-For a VirtualLTE instance, the dispatcher (T7) runs this `webRTC` in place
-of the official one, with the same arguments and inherited descriptors, and
-adds the `MODEM_*` environment below.
+For a VirtualLTE instance, the dispatcher ([activation.md](activation.md))
+runs this `webRTC` in place of the official one, with the same arguments and
+inherited descriptors, and adds the `MODEM_*` environment below.
 
 ## What the patch changes
 
@@ -89,8 +89,8 @@ without the call audio it was configured for.
 | `-modem_call_audio_state_fd` on the command line, alone or with `MODEM_CALL_AUDIO_STATE_SOCKET` | how the modified `run_cvd` passed the state | fatal | drop the flag; set `MODEM_CALL_AUDIO_STATE_SOCKET` |
 
 The validated path, audio enabled and one complete transport, behaves as in
-the validated build. The dispatcher (T7) validates the same conditions up
-front, before it starts anything (audio enabled, values not empty, exactly
+the validated build. The dispatcher validates the same conditions up
+front ([activation.md](activation.md)), before it starts anything (audio enabled, values not empty, exactly
 one complete transport, the path rules and the per-instance directory), so
 these errors are a second line that a correct launch never reaches.
 
@@ -146,8 +146,8 @@ the socket file is normally left behind and replaced at the next start (step
 removed, unless another listener has replaced it (same device and inode
 check). Removing a stale socket does not check whether another process
 listens on it: two `webRTC` processes given the same path would take it from
-each other, so the dispatcher's per-instance lock (T7) must cover the call
-state socket's path, or its directory.
+each other, so the dispatcher's per-instance webRTC lock covers the call
+state socket's path ([activation.md](activation.md), "Locks").
 
 **Serving** (on the ALSA bridge's thread, which waits on the listening
 socket, the current connection and its own timers in one `select`):

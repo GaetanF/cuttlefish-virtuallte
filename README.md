@@ -18,7 +18,9 @@ real LTE modem exposed through MBIM, instead of the simulated modem.
 |---|---|
 | `src/modem/` | modem_simulator imported from the validated VirtualLTE branch |
 | `src/cuttlefish/` | our own headers that the modem includes under upstream paths |
-| `src/config/` | reader of the Cuttlefish instance configuration used by the modem |
+| `src/config/` | reader of the Cuttlefish instance configuration used by the modem, and the instance number rules shared with the dispatchers |
+| `src/dispatch/` | the dispatchers, activation files, locks and compatibility checks (`docs/activation.md`) |
+| `compat/`, `cmake/` | the compatibility manifest template and its generator (`docs/compatibility.md`) |
 | `src/seam/` | the few upstream library functions the modem calls, copied from v1.57.15 |
 | `src/sandbox/` | the modem's own sandbox: Landlock, seccomp, no_new_privs (`docs/sandbox.md`) |
 | `third_party/cuttlefish/` | Cuttlefish library subset, vendored at v1.57.15 (local fixes listed in `UPSTREAM.md`) |

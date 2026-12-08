@@ -9,7 +9,7 @@ This document is the contract between the two ends.
 
 | | |
 |---|---|
-| Input | `MODEM_CALL_AUDIO_STATE_SOCKET=<absolute path>` in the modem's environment, next to `MODEM_MBIM_DEVICE`. The dispatcher sets it per instance, pointing into the instance's runtime directory. |
+| Input | `MODEM_CALL_AUDIO_STATE_SOCKET=<absolute path>` in the modem's environment, next to `MODEM_MBIM_DEVICE`. The dispatcher sets it per instance, pointing into the instance's runtime directory: `/run/cuttlefish-virtuallte/instance-<N>/call-state.sock` ([activation.md](activation.md)). |
 | Socket | UNIX domain, `SOCK_SEQPACKET`, a filesystem path (not abstract). |
 | Listener | The frontend: it binds and listens on the path. |
 | Client | The modem: it connects to the path. |

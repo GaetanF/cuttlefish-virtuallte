@@ -41,7 +41,11 @@ exits with status 1. Upstream dereferences the missing config and crashes.
 
 A missing key reads as jsoncpp's null value, as upstream: an empty string for
 the string keys and 0 for the numbers. A key of the wrong JSON type makes
-jsoncpp throw, as upstream does.
+jsoncpp throw, as upstream does. For an activated instance the dispatcher
+checks these keys and their types before it starts the modem, and refuses
+to start it when one is missing or of the wrong type
+([compatibility.md](compatibility.md)); the dispatcher and the webRTC
+patch also read `instances.<id>.enable_audio` (boolean).
 
 ## Command line and other environment
 

@@ -15,6 +15,9 @@ repository is mounted read-only. The build tree and the results go to
 - `modem_simulator`: the binary of the `modem-mbim` target, with debug
   information (not stripped);
 - `ldd.txt`: the shared libraries it needs at run time;
+- `dispatch/modem_simulator`, `dispatch/webRTC`: the dispatchers, and
+  `dispatch/ldd.txt`;
+- `compat/manifest.json`: the compatibility manifest;
 - `packages.txt`: the Debian packages of the image, with their versions;
 - `build/`: the CMake build tree, reused by the next build.
 
@@ -138,9 +141,20 @@ CMake targets:
 - `modem_core`: static library with everything of the modem except `main()`;
   tests link it;
 - `modem-mbim`: the binary. Its file is named `modem_simulator`;
+- `cfvl_instance_env`: the instance number and config path rules, shared by
+  `cfvl_config` and the dispatchers (standard library only);
+- `cfvl_dispatch`, `dispatch-modem`, `dispatch-webrtc`: the dispatchers'
+  library and binaries, files `dispatch/modem_simulator` and
+  `dispatch/webRTC`, with libstdc++ and libgcc linked statically and only
+  glibc dynamic ([activation.md](activation.md));
+- `compat-manifest`: `compat/manifest.json`, generated from the vendored
+  run_cvd sources ([compatibility.md](compatibility.md));
 - one target per test binary, named after its source file (`service_test`,
   `mbim_sim_test`, `sandbox_apply_test`, ...), when `BUILD_TESTING` is on,
-  and `sandbox_probe`, a helper that `sandbox_apply_test` runs.
+  and `sandbox_probe`, a helper that `sandbox_apply_test` runs; the
+  dispatcher tests add `dispatch_fake_program` and the test builds
+  `test-dispatch-modem` and `test-dispatch-webrtc`
+  ([activation.md](activation.md), "Tests").
 
 ## Why the file is named modem_simulator
 
@@ -156,11 +170,11 @@ conflict with the official file. The dispatcher runs it by that path.
 
 | Release | Arch | libmbim | Built | Tested | Qualified |
 |---|---|---|---|---|---|
-| bookworm | arm64 | 1.28.2 | yes | unit tests (25 binaries, 480 cases, sandbox tests included and required, none skipped), start-up smoke test (run before the sandbox, not re-run since; `sandbox_modem_test` starts and stops the sandboxed binary) | no |
+| bookworm | arm64 | 1.28.2 | yes | unit tests (28 ctest tests: 27 gtest binaries with 600 cases, sandbox tests included and required, none skipped, and the release dispatcher check; 115 of the cases are the dispatchers'), start-up smoke test (run before the sandbox, not re-run since; `sandbox_modem_test` starts and stops the sandboxed binary) | no |
 | bookworm | amd64 | 1.28.2 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time; run before the call audio state socket tests were added, not re-run since), start-up smoke test. amd64 sandbox: verified on native amd64 only — pending. | no |
-| trixie | arm64 | 1.32.0 | yes | unit tests (25 binaries, 480 cases, sandbox tests included and required, none skipped), start-up smoke test (run before the sandbox, not re-run since; `sandbox_modem_test` starts and stops the sandboxed binary) | no |
+| trixie | arm64 | 1.32.0 | yes | unit tests (28 ctest tests: 27 gtest binaries with 600 cases, sandbox tests included and required, none skipped, and the release dispatcher check; 115 of the cases are the dispatchers'), start-up smoke test (run before the sandbox, not re-run since; `sandbox_modem_test` starts and stops the sandboxed binary) | no |
 | trixie | amd64 | 1.32.0 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time; run before the call audio state socket tests were added, not re-run since), start-up smoke test. amd64 sandbox: verified on native amd64 only — pending. | no |
-| trixie + libmbim 1.31.2 (Ubuntu build) | arm64 | 1.31.2 | yes | unit tests (25 binaries, 480 cases, sandbox tests included and required, none skipped) | no |
+| trixie + libmbim 1.31.2 (Ubuntu build) | arm64 | 1.31.2 | yes | unit tests (28 ctest tests: 27 gtest binaries with 600 cases, sandbox tests included and required, none skipped, and the release dispatcher check; 115 of the cases are the dispatchers') | no |
 
 The patched webRTC (`docs/webrtc-patch.md`), built with Bazel on bookworm
 and run on bookworm and trixie:

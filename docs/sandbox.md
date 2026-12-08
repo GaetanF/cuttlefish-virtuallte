@@ -291,7 +291,7 @@ disables it.
 
 `CFVL_MODEM_SANDBOX=off` in the modem's environment disables the whole
 sandbox. The cuttlefish-virtuallte dispatcher sets it from the instance's
-activation file. The modem then logs one warning:
+activation file (`sandbox=off`, [activation.md](activation.md)). The modem then logs one warning:
 
 ```
 Modem sandbox disabled (CFVL_MODEM_SANDBOX=off): no Landlock, seccomp or no_new_privs restriction
