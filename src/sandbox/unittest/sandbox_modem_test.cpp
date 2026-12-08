@@ -427,7 +427,8 @@ class ModemInstance {
   // The exit request run_cvd sends; the modem saves its state and answers.
   // run_cvd connects with the name's own length and is refused; this
   // connects as the modem binds.
-  std::string Stop() {
+  // A connection to the modem's monitor socket, or -1 with errno.
+  int ConnectMonitor() {
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
@@ -436,16 +437,26 @@ class ModemInstance {
     // The modem binds the abstract name padded with NULs to the whole
     // sun_path (Fd::SocketLocalServer binds sizeof(sockaddr_un)).
     const socklen_t length = sizeof(addr);
-    std::string answer;
     // The monitor socket is the last thing the modem sets up.
     const auto deadline = std::chrono::steady_clock::now() + kTimeout;
     while (connect(fd, reinterpret_cast<sockaddr*>(&addr), length) != 0) {
       if (std::chrono::steady_clock::now() > deadline) {
+        const int error = errno;
         close(fd);
-        return "connect: " + std::string(std::strerror(errno));
+        errno = error;
+        return -1;
       }
       std::this_thread::sleep_for(50ms);
     }
+    return fd;
+  }
+
+  std::string Stop() {
+    const int fd = ConnectMonitor();
+    if (fd < 0) {
+      return "connect: " + std::string(std::strerror(errno));
+    }
+    std::string answer;
     EXPECT_EQ(write(fd, "STOP", 4), 4);
     if (WaitReadable(fd, kTimeout)) {
       char buffer[16];
@@ -1009,6 +1020,11 @@ struct RemoteResults {
   std::string sms;
   bool ring = false;
   bool sms_received = false;
+  bool connect_failure_logged = false;
+  // A remote call sent to B's monitor socket as another modem would if it
+  // could connect: B rings and lists the incoming call.
+  bool injected_ring = false;
+  std::string injected_calls;  // B's AT+CLCC answer
 };
 
 // Modem A calls, then texts, the number 6527: modem B's port. Both modems
@@ -1048,10 +1064,28 @@ RemoteResults CallAndTextAnotherModem(bool sandboxed) {
   results.sms_received =
       at_b.ReadUntil("+CMT:", 3s).find("+CMT:") != std::string::npos;
 
+  // B's incoming remote-call path, reached with the padded name.
+  const int remote = b.ConnectMonitor();
+  EXPECT_GE(remote, 0) << std::strerror(errno);
+  if (remote >= 0) {
+    const std::string request = "REM0AT+REMOTECALL=4,0,0,\"6526\",129\r";
+    EXPECT_EQ(write(remote, request.data(), request.size()),
+              static_cast<ssize_t>(request.size()));
+    results.injected_ring =
+        at_b.ReadUntil("RING", 5s).find("RING") != std::string::npos;
+    at_b.Send("AT+CLCC\r");
+    results.injected_calls = at_b.ReadUntil("OK");
+    close(remote);
+  }
+
   EXPECT_EQ(a.Stop(), "OK");
   EXPECT_EQ(b.Stop(), "OK");
   ExpectCleanExit(modem_a);
   ExpectCleanExit(modem_b);
+  // A really tried: its connect to B was refused.
+  results.connect_failure_logged =
+      modem_a.Output().find("Failed to connect to remote cuttlefish: 6527") !=
+      std::string::npos;
   return results;
 }
 
@@ -1067,20 +1101,31 @@ TEST(SandboxTwoModemsTest, CallAndSmsBetweenSandboxedModems) {
   // (Fd::SocketLocalServer), so the connect is refused, sandbox or not. The
   // dial fails with "no network service" and the SMS is reported sent.
   //
+  // A logs the refused connect. A client using the padded name then sends
+  // B the remote call A would have sent, which runs B's incoming path
+  // (accept, read, AT+REMOTECALL, RING).
+  //
   // The modems run once without the sandbox and once with it: the same
   // results, and both survive. The probe in sandbox_apply_test runs the
-  // client and peer paths past the connect (RemoteCallClientPath,
-  // RemoteCallPeerPath).
+  // client path past the connect (RemoteCallClientPath).
   const RemoteResults off = CallAndTextAnotherModem(/*sandboxed=*/false);
   const RemoteResults on = CallAndTextAnotherModem(/*sandboxed=*/true);
   EXPECT_EQ(off.dial, "+CME ERROR: 30");
   EXPECT_EQ(off.sms, "+CMGS OK");
   EXPECT_FALSE(off.ring);
   EXPECT_FALSE(off.sms_received);
+  EXPECT_TRUE(off.connect_failure_logged);
+  EXPECT_TRUE(off.injected_ring);
+  EXPECT_NE(off.injected_calls.find(",1,4,0,0,6526,129"), std::string::npos)
+      << off.injected_calls;
   EXPECT_EQ(on.dial, off.dial);
   EXPECT_EQ(on.sms, off.sms);
   EXPECT_EQ(on.ring, off.ring);
   EXPECT_EQ(on.sms_received, off.sms_received);
+  EXPECT_TRUE(on.connect_failure_logged);
+  EXPECT_TRUE(on.injected_ring);
+  EXPECT_NE(on.injected_calls.find(",1,4,0,0,6526,129"), std::string::npos)
+      << on.injected_calls;
 }
 
 TEST_F(SandboxModemTest, OffRunsUnsandboxedWithOneWarning) {

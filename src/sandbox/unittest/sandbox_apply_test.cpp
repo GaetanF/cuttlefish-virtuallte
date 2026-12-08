@@ -318,7 +318,9 @@ TEST_P(SandboxApplyTest, ForbiddenSyscallsKillTheProcess) {
 
 // The remote-call paths between two modems, over abstract sockets. The real
 // modems never reach each other (sandbox_modem_test,
-// CallAndSmsBetweenSandboxedModems), so the probe runs both sides here.
+// CallAndSmsBetweenSandboxedModems, which reaches the real peer path with a
+// padded name), so the probe runs the client side past the connect, and the
+// peer side as well.
 TEST_P(SandboxApplyTest, RemoteCallClientPath) {
   const std::string name =
       "cfvl-sbx-remote-client-" + std::to_string(getpid());
