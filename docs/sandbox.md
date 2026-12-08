@@ -305,11 +305,12 @@ is an error: the modem exits with status 2 and names the variable.
 Enabled, on success (one line):
 
 ```
-Modem sandbox enabled: Landlock ABI 10 (12 paths), seccomp allow-list (86 rules; any other system call kills the process), no_new_privs
+Modem sandbox enabled: Landlock ABI 10 (12 paths), seccomp allow-list (84 rules; any other system call kills the process), no_new_privs
 ```
 
 (arm64, from a test run on a kernel with ABI 10.) The counts vary: the paths
-depend on the inputs, and the rules on the architecture's legacy calls.
+depend on the inputs, and the rules on the architecture's legacy calls and
+on stderr (one more, `sendmsg`, when stderr is the journal).
 
 Failures (exit status 2), each followed by
 `Set CFVL_MODEM_SANDBOX=off to run the modem without its sandbox.`:
