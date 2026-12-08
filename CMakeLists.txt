@@ -432,6 +432,14 @@ if(BUILD_TESTING)
     CFVL_COMPAT_MANIFEST="${CMAKE_CURRENT_BINARY_DIR}/compat/manifest.json"
     CFVL_FARM_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/src/dispatch/unittest/farm.json")
 
+  # Against the modem sandbox's checks and jsoncpp's output.
+  cfvl_dispatch_test(dispatch_crosscheck_test)
+  target_link_libraries(dispatch_crosscheck_test PRIVATE
+    cfvl_sandbox PkgConfig::JSONCPP)
+  add_dependencies(dispatch_crosscheck_test compat-manifest)
+  target_compile_definitions(dispatch_crosscheck_test PRIVATE
+    CFVL_COMPAT_MANIFEST="${CMAKE_CURRENT_BINARY_DIR}/compat/manifest.json")
+
   cfvl_dispatch_test(dispatch_exec_test)
   add_dependencies(dispatch_exec_test
     test-dispatch-modem test-dispatch-webrtc dispatch_fake_program
