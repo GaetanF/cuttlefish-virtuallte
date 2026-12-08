@@ -48,6 +48,7 @@ pkg_check_modules(JSONCPP REQUIRED IMPORTED_TARGET jsoncpp)
 pkg_check_modules(GFLAGS REQUIRED IMPORTED_TARGET gflags)
 pkg_check_modules(FMT REQUIRED IMPORTED_TARGET fmt)
 pkg_check_modules(TINYXML2 REQUIRED IMPORTED_TARGET tinyxml2)
+pkg_check_modules(SECCOMP REQUIRED IMPORTED_TARGET libseccomp)
 find_path(TL_EXPECTED_INCLUDE_DIR tl/expected.hpp REQUIRED)
 
 # --- Compile options of the Cuttlefish cf_cc_* rules (build_variables.bzl).
@@ -169,6 +170,16 @@ target_include_directories(cfvl_config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(cfvl_config PRIVATE cfvl_copts PUBLIC cfvl_cuttlefish)
 cfvl_warnings_strict(cfvl_config)
 
+# --- The modem's own sandbox: Landlock, seccomp, no_new_privs (our code,
+# docs/sandbox.md). Landlock is used through its system calls and the kernel
+# uapi header; seccomp through libseccomp.
+add_library(cfvl_sandbox STATIC src/sandbox/modem_sandbox.cpp)
+target_include_directories(cfvl_sandbox PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(cfvl_sandbox
+  PRIVATE cfvl_copts
+  PUBLIC PkgConfig::SECCOMP PkgConfig::FMT)
+cfvl_warnings_strict(cfvl_sandbox)
+
 # --- modem_core: everything of the modem but main(), for the binary and the
 # tests.
 file(GLOB MODEM_SOURCES CONFIGURE_DEPENDS
@@ -257,6 +268,33 @@ if(BUILD_TESTING)
   add_dependencies(call_audio_startup_test modem-mbim)
   target_compile_definitions(call_audio_startup_test PRIVATE
     CFVL_MODEM_BINARY="$<TARGET_FILE:modem-mbim>")
+
+  # The sandbox: its rules and policy (sandbox_policy_test) and its effect on
+  # a process (sandbox_apply_test, through the sandbox_probe helper).
+  function(cfvl_sandbox_test name)
+    add_executable(${name} src/sandbox/unittest/${name}.cpp)
+    target_link_libraries(${name} PRIVATE
+      cfvl_copts cfvl_sandbox GTest::gtest GTest::gtest_main ${ARGN})
+    cfvl_warnings_vendored(${name})
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES
+      TIMEOUT 300
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+      ENVIRONMENT_MODIFICATION
+        "HOME=set:${CFVL_TEST_HOME};ANDROID_HOST_OUT=unset:;CUTTLEFISH_CONFIG_FILE=unset:;CUTTLEFISH_INSTANCE=unset:;USER=unset:;CFVL_MODEM_SANDBOX=unset:")
+  endfunction()
+
+  add_executable(sandbox_probe src/sandbox/unittest/sandbox_probe.cpp)
+  target_link_libraries(sandbox_probe PRIVATE cfvl_copts cfvl_sandbox)
+  cfvl_warnings_strict(sandbox_probe)
+
+  cfvl_sandbox_test(sandbox_policy_test)
+  target_compile_definitions(sandbox_policy_test PRIVATE
+    CFVL_MODEM_ETC_FILES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src/modem/etc/files")
+  cfvl_sandbox_test(sandbox_apply_test)
+  add_dependencies(sandbox_apply_test sandbox_probe)
+  target_compile_definitions(sandbox_apply_test PRIVATE
+    CFVL_SANDBOX_PROBE="$<TARGET_FILE:sandbox_probe>")
 
   # The XML files installed with the modem, parsed with the system tinyxml2.
   cfvl_modem_test(shipped_files_test)
