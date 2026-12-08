@@ -43,7 +43,25 @@ cmake --build out/build --target modem-mbim
 | Debian 13 trixie | clang 19 | The compiler version of the upstream Cuttlefish toolchain (LLVM 19.1.7). |
 
 - From the Cuttlefish build (`build_variables.bzl`): `-std=c++20`,
-  `-ftrivial-auto-var-init=zero`, `-DNODISCARD_EXPECTED`. Plus `-Wall`.
+  `-ftrivial-auto-var-init=zero`, `-DNODISCARD_EXPECTED`.
+
+### Warnings
+
+| Code | Options | Upstream source |
+|---|---|---|
+| The modem (`src/modem/`) and our code (`src/config/`) | `-Wall -Werror -Wno-unused-const-variable` | `modem_simulator/BUILD.bazel` |
+| Vendored Cuttlefish code (`third_party/cuttlefish/`, `src/seam/`) | `-Wall`, plus the `-Wno-*` of libbase on clang. No `-Werror`. | `libbase/BUILD.bazel`; the library rules have no `-Werror` |
+
+- The vendored include directories are SYSTEM includes for the targets that use
+  them. Warnings inside vendored headers therefore do not fail the modem build.
+  Under gcc 12 (bookworm), those headers do warn: `fd.h` declares `Fd` a friend
+  of itself, and `unique_fd.h` uses `[[clang::reinitializes]]`.
+- **gcc exception (bookworm).** gcc's `-Wall` also enables `-Wsign-compare` for
+  C++. clang's `-Wall`, which upstream uses, does not. The modem has 7 such
+  comparisons (`sim_service.cpp`, `main.cpp`). Under gcc they stay warnings
+  (`-Wno-error=sign-compare`). Every other warning is an error on both
+  releases.
+- On trixie (clang 19), the build has no warnings.
 - Like the upstream Debian packages (`base/debian/rules`): `-O2 -DNDEBUG` (Bazel
   `-c opt`), the `dpkg-buildflags` defaults (`-D_FORTIFY_SOURCE=2`,
   `-fstack-protector-strong`, `-Wformat -Werror=format-security`, relro, debug
@@ -66,6 +84,8 @@ Debian's `libabsl-dev` is not used. On bookworm it has no `absl/log`, and on
 both releases its `absl::string_view` is not `std::string_view`.
 
 CMake targets:
+- `cfvl_libbase`, `cfvl_cuttlefish`: the vendored code;
+- `cfvl_config`: the instance configuration reader;
 - `modem_core`: static library with everything of the modem except `main()`;
   tests link it;
 - `modem-mbim`: the binary.
