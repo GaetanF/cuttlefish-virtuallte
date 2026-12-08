@@ -28,10 +28,10 @@
 #include <utility>
 
 #include "absl/log/log.h"
-#include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "json/json.h"
 
+#include "config/instance_env.h"
 #include "cuttlefish/common/libs/utils/environment.h"
 #include "cuttlefish/common/libs/utils/files.h"
 #include "cuttlefish/host/libs/log_names/log_names.h"
@@ -40,12 +40,8 @@ namespace cuttlefish {
 namespace {
 
 // config_constants.h
-constexpr char kCuttlefishConfigEnvVarName[] = "CUTTLEFISH_CONFIG_FILE";
-constexpr char kCuttlefishInstanceEnvVarName[] = "CUTTLEFISH_INSTANCE";
-constexpr char kVsocUserPrefix[] = "vsoc-";
 constexpr char kCvdNamePrefix[] = "cvd-";
 constexpr char kLogDirName[] = "logs";
-constexpr int kDefaultInstance = 1;
 
 // JSON keys, cuttlefish_config.cpp and cuttlefish_config_instance.cpp
 constexpr char kRootDir[] = "root_dir";
@@ -56,19 +52,14 @@ constexpr char kRilPrefixlen[] = "ril_prefixlen";
 constexpr char kRilGateway[] = "ril_gateway";
 constexpr char kRilDns[] = "ril_dns";
 
-// config_utils.cpp: InstanceFromString()
-int InstanceFromString(std::string instance_str) {
-  if (absl::StartsWith(instance_str, kVsocUserPrefix)) {
-    instance_str = instance_str.substr(std::string(kVsocUserPrefix).size());
-  } else if (absl::StartsWith(instance_str, kCvdNamePrefix)) {
-    instance_str = instance_str.substr(std::string(kCvdNamePrefix).size());
-  }
-
-  int instance = std::stoi(instance_str);
-  if (instance <= 0) {
-    LOG(INFO) << "Failed to interpret \"" << instance_str << "\" as an id, "
+// config_utils.cpp: InstanceFromString(), with its logging
+int InstanceFromStringLogged(const std::string& instance_str) {
+  bool defaulted = false;
+  std::string parsed;
+  int instance = InstanceFromString(instance_str, &defaulted, &parsed);
+  if (defaulted) {
+    LOG(INFO) << "Failed to interpret \"" << parsed << "\" as an id, "
               << "using instance id " << kDefaultInstance;
-    return kDefaultInstance;
   }
   return instance;
 }
@@ -77,11 +68,6 @@ int InstanceFromString(std::string instance_str) {
 int GetInstance() {
   static int instance_id = InstanceConfig::InstanceFromEnvironment();
   return instance_id;
-}
-
-// config_utils.cpp: GetGlobalConfigFileLink()
-std::string GetGlobalConfigFileLink() {
-  return StringFromEnv("HOME", ".") + "/.cuttlefish_config.json";
 }
 
 // cuttlefish_config.cpp: CuttlefishConfig::LoadFromFile()
@@ -105,28 +91,26 @@ bool LoadFromFile(const char* file, Json::Value* root) {
 
 // config_utils.cpp: InstanceFromEnvironment()
 int InstanceConfig::InstanceFromEnvironment() {
-  std::string instance_str = StringFromEnv(kCuttlefishInstanceEnvVarName, "");
-  if (instance_str.empty()) {
-    // Try to get it from the user instead
-    instance_str = StringFromEnv("USER", "");
-
-    if (instance_str.empty()) {
+  const InstanceSource source = InstanceSourceFromEnvironment();
+  switch (source.kind) {
+    case InstanceSource::Kind::kUnset:
       VLOG(0) << kCuttlefishInstanceEnvVarName
               << " and USER unset, using instance id " << kDefaultInstance;
       return kDefaultInstance;
-    }
-    if (!absl::StartsWith(instance_str, kVsocUserPrefix)) {
+    case InstanceSource::Kind::kNonVsocUser:
       // No user or we don't recognize this user
       VLOG(0) << "Non-vsoc user, using instance id " << kDefaultInstance;
       return kDefaultInstance;
-    }
+    case InstanceSource::Kind::kInstanceVariable:
+    case InstanceSource::Kind::kVsocUser:
+      break;
   }
-  return InstanceFromString(instance_str);
+  return InstanceFromStringLogged(source.value);
 }
 
 // cuttlefish_config.cpp: CuttlefishConfig::Get()
 std::string InstanceConfig::ConfigFilePath() {
-  return StringFromEnv(kCuttlefishConfigEnvVarName, GetGlobalConfigFileLink());
+  return ConfigFilePathFromEnvironment();
 }
 
 const InstanceConfig* InstanceConfig::Get() {

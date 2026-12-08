@@ -164,10 +164,21 @@ target_link_libraries(cfvl_cuttlefish
     Threads::Threads)
 cfvl_warnings_vendored(cfvl_cuttlefish)
 
+# --- Instance number and config file path from the environment (our code).
+# Standard library only: shared by the modem's config reader and the
+# dispatchers, which link nothing but glibc dynamically.
+add_library(cfvl_instance_env STATIC src/config/instance_env.cpp)
+target_include_directories(cfvl_instance_env
+  PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(cfvl_instance_env PRIVATE cfvl_copts)
+cfvl_warnings_strict(cfvl_instance_env)
+
 # --- Reader of the Cuttlefish instance configuration (our code).
 add_library(cfvl_config STATIC src/config/instance_config.cpp)
 target_include_directories(cfvl_config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(cfvl_config PRIVATE cfvl_copts PUBLIC cfvl_cuttlefish)
+target_link_libraries(cfvl_config
+  PRIVATE cfvl_copts
+  PUBLIC cfvl_cuttlefish cfvl_instance_env)
 cfvl_warnings_strict(cfvl_config)
 
 # --- The modem's own sandbox: Landlock, seccomp, no_new_privs (our code,
