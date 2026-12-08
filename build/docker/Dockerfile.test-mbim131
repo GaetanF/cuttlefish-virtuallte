@@ -22,6 +22,7 @@ RUN apt-get update \
       libgtest-dev \
       libjsoncpp-dev \
       libmbim-glib-dev \
+      libseccomp-dev \
       libtinyxml2-dev \
       ninja-build \
       pkg-config \
