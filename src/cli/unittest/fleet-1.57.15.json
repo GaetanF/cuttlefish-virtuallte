@@ -1,0 +1,33 @@
+{
+	"groups" : 
+	[
+		{
+			"group_name" : "virtuallte_3",
+			"instances" : 
+			[
+				{
+					"assembly_dir" : "/var/tmp/cvd/1000/1796786138852839/home/cuttlefish_assembly",
+					"instance_dir" : "/var/tmp/cvd/1000/1796786138852839/home/cuttlefish_runtime.3",
+					"instance_name" : "3",
+					"status" : "Stopped"
+				}
+			],
+			"metrics_dir" : "/var/tmp/cvd/1000/1796786138852839/home/metrics",
+			"start_time" : "1970-01-01 00:00:00"
+		},
+		{
+			"group_name" : "zz",
+			"instances" : 
+			[
+				{
+					"assembly_dir" : "/var/tmp/cvd/1000/1796786138876182/home/cuttlefish_assembly",
+					"instance_dir" : "/var/tmp/cvd/1000/1796786138876182/home/cuttlefish_runtime.5",
+					"instance_name" : "5",
+					"status" : "Stopped"
+				}
+			],
+			"metrics_dir" : "/var/tmp/cvd/1000/1796786138876182/home/metrics",
+			"start_time" : "1970-01-01 00:00:00"
+		}
+	]
+}

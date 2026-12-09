@@ -1,0 +1,156 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#include "cli/processes.h"
+
+#include <dirent.h>
+#include <limits.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <chrono>
+#include <cstring>
+#include <set>
+#include <string>
+#include <string_view>
+#include <thread>
+
+#include "config/instance_env.h"
+#include "dispatch/files.h"
+#include "dispatch/native_detect.h"
+
+namespace cuttlefish::cli {
+namespace {
+
+// The value of CUTTLEFISH_INSTANCE in an environ file: nullopt when unset,
+// "" when unreadable is reported through *unreadable.
+std::optional<std::string> InstanceVariable(const std::string& path,
+                                            bool* unreadable) {
+  auto text = dispatch::ReadSmallFile(path, 4 * 1024 * 1024);
+  if (!text) {
+    *unreadable = true;
+    return std::nullopt;
+  }
+  const std::string key =
+      std::string(cuttlefish::kCuttlefishInstanceEnvVarName) + "=";
+  std::string_view rest = *text;
+  while (!rest.empty()) {
+    const size_t end = rest.find('\0');
+    const std::string_view entry = rest.substr(0, end);
+    rest = end == std::string_view::npos ? std::string_view()
+                                         : rest.substr(end + 1);
+    if (entry.substr(0, key.size()) == key) {
+      return std::string(entry.substr(key.size()));
+    }
+  }
+  return std::nullopt;
+}
+
+std::string Describe(long pid, const std::string& exe) {
+  return "pid " + std::to_string(pid) + " (" + exe + ")";
+}
+
+tl::expected<InstanceActivity, std::string> LookOnce(const CliHost& host,
+                                                     int instance) {
+  InstanceActivity activity;
+  auto detected =
+      dispatch::DetectNativeUnderActivation(host.host, instance, {});
+  if (!detected) {
+    return tl::unexpected(detected.error());
+  }
+  std::set<long> seen;
+  for (const dispatch::InstanceProcess& p : detected->processes) {
+    seen.insert(p.pid);
+    activity.running.push_back(p.program + " runs for instance " +
+                               std::to_string(instance) + ": " +
+                               Describe(p.pid, p.exe));
+  }
+  activity.undetermined = detected->undetermined;
+  const std::string locks = host.host.run_dir + "/locks/";
+  if (detected->modem_lock_held) {
+    activity.running.push_back(locks + "instance-" +
+                               std::to_string(instance) +
+                               ".modem is held: the activated modem runs");
+  }
+  if (detected->webrtc_lock_held) {
+    activity.running.push_back(locks + "instance-" +
+                               std::to_string(instance) +
+                               ".webrtc is held: the activated webRTC runs");
+  }
+
+  DIR* dir = opendir(host.host.proc_dir.c_str());
+  if (dir == nullptr) {
+    const int error = errno;
+    return tl::unexpected("cannot list " + host.host.proc_dir + ": " +
+                          std::strerror(error));
+  }
+  const long self = static_cast<long>(getpid());
+  while (const dirent* entry = readdir(dir)) {
+    const std::string_view name = entry->d_name;
+    if (name.empty() ||
+        name.find_first_not_of("0123456789") != std::string_view::npos) {
+      continue;
+    }
+    const long pid = std::stol(std::string(name));
+    if (pid == self || seen.count(pid) != 0) {
+      continue;
+    }
+    const std::string base = host.host.proc_dir + "/" + std::string(name);
+    bool unreadable = false;
+    const auto value = InstanceVariable(base + "/environ", &unreadable);
+    if (!value) {
+      // A process that is gone, a kernel thread, or one this user may not
+      // read: only the last hides an instance, and the administrator runs
+      // as root, who reads them all.
+      continue;
+    }
+    bool defaulted = false;
+    int of = 0;
+    try {
+      of = InstanceFromString(*value, &defaulted);
+    } catch (const std::exception&) {
+      continue;
+    }
+    if (of != instance) {
+      continue;
+    }
+    char exe[PATH_MAX];
+    const ssize_t n = readlink((base + "/exe").c_str(), exe, sizeof(exe) - 1);
+    const std::string exe_text =
+        n > 0 ? std::string(exe, static_cast<size_t>(n)) : "exe unreadable";
+    activity.running.push_back(
+        "a process with CUTTLEFISH_INSTANCE=" + *value + " runs: " +
+        Describe(pid, exe_text));
+  }
+  closedir(dir);
+  return activity;
+}
+
+}  // namespace
+
+tl::expected<InstanceActivity, std::string> CheckInstanceActivity(
+    const CliHost& host, int instance) {
+  for (int attempt = 0;; ++attempt) {
+    auto activity = LookOnce(host, instance);
+    if (!activity || activity->undetermined == 0 ||
+        attempt + 1 >= host.settle_tries) {
+      return activity;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+}
+
+}  // namespace cuttlefish::cli
