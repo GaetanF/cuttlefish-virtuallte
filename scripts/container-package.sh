@@ -46,6 +46,10 @@ if [[ "$version" != "$top" ]]; then
 fi
 [[ "$(dpkg-parsechangelog -SVersion)" == "$version" && "$(dpkg-parsechangelog -SDistribution)" == "$CFVL_DISTRO" ]] \
   || fail "debian/changelog: the top entry is not $version for $CFVL_DISTRO"
+# trixie builds with clang 19, as the tested builds (debian/rules).
+if [[ "$CFVL_DISTRO" == trixie ]]; then
+  export DEB_BUILD_PROFILES="pkg.cuttlefish-virtuallte.clang${DEB_BUILD_PROFILES:+ $DEB_BUILD_PROFILES}"
+fi
 echo "$CFVL_SOURCE_REVISION" > debian/source-revision
 
 chown -R "$CFVL_UID:$CFVL_GID" /build

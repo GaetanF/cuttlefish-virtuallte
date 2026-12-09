@@ -11,6 +11,14 @@ include /usr/share/dpkg/pkg-info.mk
 # build system does that), and a GNU build id for the debug symbols.
 export DEB_LDFLAGS_MAINT_APPEND = -Wl,--build-id=sha1
 
+# The compiler of the tested builds: gcc 12 on bookworm (clang 14 rejects
+# -ftrivial-auto-var-init=zero), clang 19 on trixie, which
+# scripts/container-package.sh selects with this build profile.
+ifneq (,$(filter pkg.cuttlefish-virtuallte.clang,$(DEB_BUILD_PROFILES)))
+export CC = clang-19
+export CXX = clang++-19
+endif
+
 PKG := debian/cuttlefish-virtuallte
 B := obj-$(DEB_HOST_GNU_TYPE)
 # Must match CFVL_PREFIX's default and the paths in packaging/ and docs/.
@@ -105,6 +113,12 @@ override_dh_installtmpfiles:
 # so do the licence texts debian/copyright names by path.
 override_dh_compress:
 	dh_compress -X.md -Xwebrtc-licenses/
+
+# Every file gets the changelog's date, whenever the build ran: the same
+# source and webRTC give the same .deb (dpkg-deb only lowers newer mtimes).
+override_dh_builddeb:
+	find $(PKG) debian/.debhelper -depth -exec touch --no-dereference --date=@$(SOURCE_DATE_EPOCH) {} +
+	dh_builddeb
 
 # webRTC must keep the build id build-info.txt records once stripped.
 override_dh_strip:

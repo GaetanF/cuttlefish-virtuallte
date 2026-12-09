@@ -3,6 +3,7 @@ Section: misc
 Priority: optional
 Maintainer: Gaëtan Ferez <gaetan@ferez.fr>
 Build-Depends: debhelper-compat (= 13),
+               clang-19 <pkg.cuttlefish-virtuallte.clang>,
                cmake,
                g++,
                libasound2-dev,
