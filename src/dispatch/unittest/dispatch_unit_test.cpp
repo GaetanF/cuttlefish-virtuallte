@@ -24,6 +24,7 @@
 #include <sys/sysmacros.h>
 #include <unistd.h>
 
+#include <cstdio>
 #include <map>
 #include <set>
 #include <string>
@@ -37,6 +38,8 @@
 #include "dispatch/farm.h"
 #include "dispatch/host.h"
 #include "dispatch/json.h"
+#include "dispatch/locks.h"
+#include "dispatch/native_detect.h"
 #include "dispatch/runtime.h"
 #include "dispatch/sha256.h"
 #include "dispatch/unittest/test_util.h"
@@ -815,6 +818,146 @@ TEST_F(LocateFarmTest, HoldFarmDoesNotFollowALink) {
   WriteFile(dir_.path() + "/elsewhere", "");
   Symlink(dir_.path() + "/elsewhere", Farm() + "/.cfvl/inuse");
   EXPECT_FALSE(HoldFarm(*farm));
+}
+
+// ------------------------------------------------- Native under activation
+
+class NativeDetectTest : public ::testing::Test {
+ protected:
+  NativeDetectTest() {
+    host_ = ReleaseHost();
+    host_.proc_dir = Root() + "/proc";
+    host_.proc_locks = Root() + "/proc-locks";
+    host_.etc_dir = Root() + "/etc";
+    host_.run_dir = Root() + "/run";
+    host_.prefix = Root() + "/prefix";
+    MakeDir(host_.proc_dir + "/self", 0755);  // not a pid
+    MakeDir(host_.run_dir + "/locks", 0755);
+    WriteFile(host_.proc_locks, "");
+    for (bool modem : {true, false}) {
+      WriteFile(host_.run_dir + "/locks/" + InstanceLockName(1, modem), "");
+    }
+  }
+  std::string Root() { return dir_.path(); }
+  void Activate() { WriteFile(host_.etc_dir + "/instance-1.conf", "user=u\n"); }
+  // A process: /proc/<pid>/exe leading to `exe`, and its environment.
+  void Process(int pid, const std::string& exe,
+               const std::vector<std::string>& env) {
+    const std::string base = host_.proc_dir + "/" + std::to_string(pid);
+    Symlink(exe, base + "/exe");
+    std::string text;
+    for (const std::string& e : env) {
+      text += e + std::string(1, '\0');
+    }
+    WriteFile(base + "/environ", text);
+  }
+  std::string Ours(const std::string& p) { return host_.prefix + "/bin/" + p; }
+  std::string Official(const std::string& p) {
+    return "/usr/lib/cuttlefish-common/bin/" + p;
+  }
+  // A flock line for the lock file, as /proc/locks shows it.
+  void Hold(bool modem, int pid) {
+    struct stat st {};
+    ASSERT_EQ(stat((host_.run_dir + "/locks/" + InstanceLockName(1, modem))
+                       .c_str(),
+                   &st),
+              0);
+    char line[160];
+    std::snprintf(line, sizeof(line),
+                  "%d: FLOCK  ADVISORY  WRITE %d %02x:%02x:%llu 0 EOF\n",
+                  modem ? 1 : 2, pid, major(st.st_dev), minor(st.st_dev),
+                  static_cast<unsigned long long>(st.st_ino));
+    WriteFile(host_.proc_locks, ReadFile(host_.proc_locks) + line);
+  }
+  NativeDetection Detect() {
+    auto r = DetectNativeUnderActivation(host_, 1);
+    EXPECT_TRUE(r) << r.error();
+    return r ? *r : NativeDetection{};
+  }
+  Host host_;
+  TempDir dir_;
+};
+
+TEST_F(NativeDetectTest, NotActivatedIsNativeByDesign) {
+  Process(10, Official("modem_simulator"), {"CUTTLEFISH_INSTANCE=1"});
+  const auto r = Detect();
+  EXPECT_FALSE(r.activated);
+  EXPECT_FALSE(r.native);
+  EXPECT_EQ(r.processes.size(), 1u);
+}
+
+TEST_F(NativeDetectTest, OfficialProgramOfAnActivatedInstanceIsNative) {
+  // Both entries relinked: run_cvd started the official programs directly.
+  Activate();
+  Process(10, "/usr/bin/run_cvd", {"CUTTLEFISH_INSTANCE=1"});
+  Process(11, Official("modem_simulator"), {"CUTTLEFISH_INSTANCE=1"});
+  Process(12, Official("webRTC"), {"HOME=/h", "CUTTLEFISH_INSTANCE=1"});
+  const auto r = Detect();
+  EXPECT_TRUE(r.activated);
+  EXPECT_TRUE(r.native) << r.message;
+  EXPECT_EQ(r.processes.size(), 3u);
+  EXPECT_NE(r.message.find("running native"), std::string::npos) << r.message;
+  EXPECT_NE(r.message.find("pid 11 runs " + Official("modem_simulator")),
+            std::string::npos)
+      << r.message;
+  EXPECT_NE(r.message.find("--host_substitutions"), std::string::npos);
+}
+
+TEST_F(NativeDetectTest, DispatchedAndLockedIsNotNative) {
+  Activate();
+  Process(10, "/usr/bin/run_cvd", {"CUTTLEFISH_INSTANCE=1"});
+  Process(11, Ours("modem_simulator"), {"CUTTLEFISH_INSTANCE=1"});
+  Process(12, Ours("webRTC"), {"CUTTLEFISH_INSTANCE=1"});
+  Hold(true, 11);
+  Hold(false, 12);
+  const auto r = Detect();
+  EXPECT_FALSE(r.native) << r.message;
+  EXPECT_TRUE(r.modem_lock_held);
+  EXPECT_TRUE(r.webrtc_lock_held);
+}
+
+TEST_F(NativeDetectTest, RunningProgramWithoutItsLockIsNative) {
+  Activate();
+  Process(11, Ours("modem_simulator"), {"CUTTLEFISH_INSTANCE=1"});
+  Hold(false, 99);  // only webRTC's
+  const auto r = Detect();
+  EXPECT_TRUE(r.native);
+  EXPECT_NE(r.message.find("nothing holds"), std::string::npos) << r.message;
+}
+
+TEST_F(NativeDetectTest, OtherInstancesAndProgramsAreIgnored) {
+  Activate();
+  Process(20, Official("modem_simulator"), {"CUTTLEFISH_INSTANCE=2"});
+  Process(21, Official("webRTC"), {"CUTTLEFISH_INSTANCE=cvd-3"});
+  Process(22, "/usr/bin/bash", {"CUTTLEFISH_INSTANCE=1"});
+  // A process whose exe or environ cannot be read (another user's).
+  MakeDir(host_.proc_dir + "/23", 0755);
+  const auto r = Detect();
+  EXPECT_FALSE(r.native) << r.message;
+  EXPECT_TRUE(r.processes.empty());
+  EXPECT_NE(r.message.find("none of its programs runs"), std::string::npos);
+}
+
+TEST_F(NativeDetectTest, UnsetInstanceIsOneAndDeletedBinariesCount) {
+  Activate();
+  // Upstream's default instance; the binary replaced since it started.
+  Process(30, Official("webRTC") + " (deleted)", {"HOME=/h"});
+  const auto r = Detect();
+  EXPECT_TRUE(r.native);
+  ASSERT_EQ(r.processes.size(), 1u);
+  EXPECT_EQ(r.processes[0].exe, Official("webRTC"));
+}
+
+TEST_F(NativeDetectTest, StartingGroupIsNotNative) {
+  // run_cvd before it starts the modem and webRTC.
+  Activate();
+  Process(10, "/usr/bin/run_cvd", {"CUTTLEFISH_INSTANCE=1"});
+  EXPECT_FALSE(Detect().native);
+}
+
+TEST_F(NativeDetectTest, UnreadableLockTableIsAnError) {
+  std::filesystem::remove(host_.proc_locks);
+  EXPECT_FALSE(DetectNativeUnderActivation(host_, 1));
 }
 
 // ---------------------------------------------------------------- Compat

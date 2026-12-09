@@ -240,6 +240,7 @@ add_library(cfvl_dispatch STATIC
   src/dispatch/host.cpp
   src/dispatch/json.cpp
   src/dispatch/locks.cpp
+  src/dispatch/native_detect.cpp
   src/dispatch/runtime.cpp
   src/dispatch/sha256.cpp
   src/dispatch/sync.cpp)

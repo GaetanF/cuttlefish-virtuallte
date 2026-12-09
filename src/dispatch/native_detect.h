@@ -1,0 +1,63 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "dispatch/host.h"
+#include "tl/expected.hpp"
+
+// Whether an activated instance runs native (docs/farm.md, "Detecting a
+// native instance"). A dispatcher cannot see the case where cvd relinked
+// both farm entries to the official programs: run_cvd then starts them
+// directly. This looks from outside, for the management CLI's status and
+// start, without side effects: it reads /proc and never takes a lock (a
+// dispatcher starting at that moment takes the instance lock with
+// LOCK_NB, and would fail on a probe).
+namespace cuttlefish::dispatch {
+
+struct InstanceProcess {
+  long pid = 0;
+  std::string program;  // run_cvd, modem_simulator or webRTC
+  std::string exe;      // what /proc/<pid>/exe leads to
+  // modem_simulator and webRTC: exe is our binary, <prefix>/bin/<program>.
+  bool ours = false;
+};
+
+struct NativeDetection {
+  bool activated = false;  // <etc_dir>/instance-<N>.conf exists
+  // The instance's processes this user can see (by CUTTLEFISH_INSTANCE in
+  // their environment, 1 when unset, as upstream).
+  std::vector<InstanceProcess> processes;
+  // modem_simulator / webRTC: the instance lock has a flock holder.
+  bool modem_lock_held = false;
+  bool webrtc_lock_held = false;
+  // Activated, and a modem_simulator or webRTC of the instance runs that is
+  // not ours, or runs while its instance lock has no holder.
+  bool native = false;
+  std::string message;  // what was found; with native, what to do
+};
+
+// Scans <proc_dir>/<pid>/exe and environ, and host.proc_locks for the
+// holders of <run_dir>/locks/instance-<N>.{modem,webrtc}. Processes that
+// vanish or cannot be read (another user's) are skipped. An error only
+// when /proc cannot be listed or the lock table cannot be read.
+tl::expected<NativeDetection, std::string> DetectNativeUnderActivation(
+    const Host& host, int instance);
+
+}  // namespace cuttlefish::dispatch
