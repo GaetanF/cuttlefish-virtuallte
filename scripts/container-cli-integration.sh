@@ -45,7 +45,9 @@ dpkg -V cuttlefish-base cuttlefish-user > /out/dpkg-V-baseline.txt 2>&1
 # --- Our files, as the package installs them; the group, as its postinst
 # makes it; the runtime directories, from its tmpfiles.d entry.
 prefix=/usr/lib/cuttlefish-virtuallte
-install -d -m 0755 "$prefix/dispatch" "$prefix/bin" /etc/cuttlefish-virtuallte
+install -d -m 0755 "$prefix/dispatch" "$prefix/bin" "$prefix/compat" \
+  /etc/cuttlefish-virtuallte
+install -m 0644 /build/compat/manifest.json "$prefix/compat/"
 install -m 0755 /build/dispatch/modem_simulator /build/dispatch/webRTC \
   /build/dispatch/cuttlefish-virtuallte-sync "$prefix/dispatch/"
 for p in modem_simulator webRTC; do
@@ -104,6 +106,8 @@ check "the lock files are root:cuttlefish-virtuallte 0640" \
   test "$(stat -c '%U:%G %a' /run/cuttlefish-virtuallte/locks/instance-3.modem)" = "root:cuttlefish-virtuallte 640"
 cvd-virtuallte check > /out/check.log 2>&1
 check "check as root" test $? = 0
+check "... cuttlefish-base $version within the package's line" \
+  grep -qF "cuttlefish-base $version: within the line >= 1.57.15~, << 1.58~" /out/check.log
 
 # --- The user.
 cvd-virtuallte create 3 --host-tools=$tools --product-path=$images >/dev/null 2>&1

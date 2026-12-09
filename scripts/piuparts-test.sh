@@ -17,6 +17,11 @@
 # repository). Not run: piuparts's upgrade test
 # (the package is in no archive); scripts/lifecycle-test.sh covers upgrades.
 # Network needed. Evidence goes to out/piuparts-<release>-<arch>/.
+# The chroot's Cuttlefish repository is [trusted=yes]: its signature is not
+# checked here (the lifecycle, coexistence and compatibility tests use the
+# signed-by key of docs/redeploy.md).
+# CFVL_DEB_DIR and CFVL_EVIDENCE_DIR replace out/deb and out/ (a scratch
+# build tested without touching the release copies).
 set -euo pipefail
 
 usage() {
@@ -33,12 +38,12 @@ case "$arch" in arm64|amd64) ;; *) usage ;; esac
 [[ -f "$virtuallte" ]] || { echo "error: $virtuallte is missing" >&2; exit 1; }
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
-debs=$repo/out/deb/$release-$arch
+debs=${CFVL_DEB_DIR:-$repo/out/deb}/$release-$arch
 shopt -s nullglob
 ours=("$debs"/cuttlefish-virtuallte_*_"$arch".deb)
 [[ ${#ours[@]} -eq 1 ]] \
   || { echo "error: no single package in $debs: run scripts/package.sh $release $arch" >&2; exit 1; }
-out=$repo/out/piuparts-$release-$arch
+out=${CFVL_EVIDENCE_DIR:-$repo/out}/piuparts-$release-$arch
 rm -rf "$out"
 mkdir -p "$out"
 

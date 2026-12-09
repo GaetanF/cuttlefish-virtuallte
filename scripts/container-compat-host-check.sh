@@ -62,7 +62,7 @@ check "apt refuses to install our package" test "$status" -ne 0
 check "... naming the cuttlefish-base range" \
   grep -q "Depends: cuttlefish-base (< 1.58~)" /out/apt-refusal.txt
 check "... nothing of ours installed" \
-  bash -c "! dpkg-query -W -f='\${db:Status-Status}' cuttlefish-virtuallte 2>/dev/null | grep -q installed"
+  bash -c "! dpkg-query -W -f='\${db:Status-Status}' cuttlefish-virtuallte 2>/dev/null | grep -qx installed"
 
 # --- Forced in: its other dependencies with apt, then dpkg --force-depends.
 deps=$(dpkg-deb -f "$ours" Depends | tr ',' '\n' | sed 's/^ *//; s/ *(.*//' \
@@ -74,7 +74,9 @@ check "dpkg --force-depends installs our package over $CFVL_VERSION" test $? -eq
 cat /out/dpkg-force.log | grep -v '^(Reading\|^Selecting\|^Preparing\|^Unpacking'
 dpkg -V cuttlefish-base cuttlefish-user virtuallte cuttlefish-virtuallte \
   > /out/dpkg-V-forced.txt 2>&1
-check "dpkg -V: clean with ours forced in" test ! -s /out/dpkg-V-forced.txt
+status=$?
+check "dpkg -V: clean with ours forced in (exit $status)" \
+  test "$status" -eq 0 -a ! -s /out/dpkg-V-forced.txt
 
 # --- The four binaries the dispatchers fingerprint, against 1.57.15's.
 mkdir -p /tmp/base-1.57.15
@@ -153,10 +155,49 @@ as_alice bash -c "
   echo 'symlinks { link_name: \"bin/modem_simulator\" }' \
     > $pkg/etc/debian_substitution_marker
 "
+# The package's Cuttlefish line (compat/manifest.json): is this host in it?
+line=$(python3 -I -c "import json; b=json.load(open('$prefix/compat/manifest.json'))['cuttlefish_base']; print(b['min_version'], b['below_version'])")
+read -r line_min line_below <<<"$line"
+in_line=0
+dpkg --compare-versions "$CFVL_VERSION" ge "$line_min" \
+  && dpkg --compare-versions "$CFVL_VERSION" lt "$line_below" && in_line=1
+echo "the package's line: >= $line_min, << $line_below; $CFVL_VERSION is $([[ $in_line == 1 ]] && echo within || echo outside)"
+# What refuses another line: the words every refusal must carry.
+refused_line() {  # refused_line <text>
+  grep -qF "cuttlefish-base $CFVL_VERSION is installed, outside" <<<"$1" \
+    && grep -qF ">= $line_min, << $line_below" <<<"$1" \
+    && grep -qF "allow_unqualified_host does not apply" <<<"$1"
+}
+cvd-virtuallte check > /out/check.log 2>&1
+status=$?
+cat /out/check.log
+if [[ $in_line == 1 ]]; then
+  check "cvd-virtuallte check: within the line" \
+    grep -qF "cuttlefish-base $CFVL_VERSION: within the line" /out/check.log
+else
+  check "cvd-virtuallte check reports the line (exit $status)" \
+    bash -c "[[ $status -ne 0 ]] && grep -qF 'cuttlefish-base $CFVL_VERSION is installed, outside' /out/check.log"
+fi
 farm=$(as_alice cuttlefish-virtuallte-farm create --host-package "$pkg" 2> /out/farm-create.err)
 status=$?
 cat /out/farm-create.err
 echo "farm create on $CFVL_VERSION: exit $status ($farm)"
+if [[ $in_line == 0 ]]; then
+  check "farm create refuses the line (exit $status)" \
+    bash -c "[[ $status -ne 0 ]] && grep -qF 'cuttlefish-base $CFVL_VERSION is installed, outside' /out/farm-create.err && grep -qF 'allow_unqualified_host does not apply' /out/farm-create.err"
+  # The dispatchers still need a farm that is not stale for this host, to
+  # show their own refusal: made here with a stand-in dpkg-query that names
+  # the line's version, then the real one put back. Test only.
+  mv /usr/bin/dpkg-query /usr/bin/dpkg-query.real
+  printf '#!/bin/sh\nprintf "installed %%s" 1.57.15\n' > /usr/bin/dpkg-query
+  chmod 0755 /usr/bin/dpkg-query
+  farm=$(as_alice cuttlefish-virtuallte-farm create --host-package "$pkg" 2>> /out/farm-create.err)
+  status=$?
+  mv /usr/bin/dpkg-query.real /usr/bin/dpkg-query
+  check "a farm made for the dispatchers (stand-in dpkg-query, exit $status)" test "$status" -eq 0
+  check "... the real dpkg-query put back" \
+    bash -c "dpkg-query -W -f='\${Version}' cuttlefish-base | grep -qxF '$CFVL_VERSION'"
+fi
 if [[ $status -eq 0 ]]; then
   grep -o '"cuttlefish_base_version": "[^"]*"' "$farm/.cfvl/farm.json"
   as_alice mkdir -p /home/alice/rt/instances/cvd-3/logs
@@ -174,7 +215,7 @@ JSON
     shift
     as_alice env CUTTLEFISH_INSTANCE=3 \
       CUTTLEFISH_CONFIG_FILE=/home/alice/cuttlefish_config.json \
-      timeout 5 "$farm/bin/$program" "$@" 2>&1 < /dev/null | head -3 | cut -c1-400
+      timeout 5 "$farm/bin/$program" "$@" 2>&1 < /dev/null | head -3 | cut -c1-1000
   }
   # Every flag the tag's run_cvd can pass webRTC that ours does not know:
   # the dispatcher must refuse it before our webRTC runs.
@@ -182,16 +223,27 @@ JSON
              | sed 's/.*: -//; s/ is new//'); do
     out=$(dispatch webRTC "-$f=x")
     echo "webRTC -$f=x: $out"
-    check "the webRTC dispatcher refuses -$f, new in $tag" \
-      bash -c "grep -q 'dispatcher: ERROR' <<<\"\$1\" && grep -q -- '$f' <<<\"\$1\"" _ "$out"
+    if [[ $in_line == 1 ]]; then
+      check "the webRTC dispatcher refuses -$f, new in $tag" \
+        bash -c "grep -q 'dispatcher: ERROR' <<<\"\$1\" && grep -q -- '$f' <<<\"\$1\"" _ "$out"
+    else
+      check "the webRTC dispatcher refuses the line, with -$f" refused_line "$out"
+    fi
   done
   # The modem, with the flags the tag's run_cvd passes it.
   out=$(dispatch modem_simulator -sim_type=1 -server_fds=0)
   echo "modem_simulator -sim_type=1 -server_fds=0: $out"
   echo "$out" > /out/dispatch-modem.txt
+  if [[ $in_line == 0 ]]; then
+    check "the modem dispatcher refuses the line (allow_unqualified_host=true)" \
+      refused_line "$out"
+    check "... and runs no modem" bash -c "! grep -q 'Start modem simulator' /out/dispatch-modem.txt"
+  fi
 fi
 dpkg -V cuttlefish-base cuttlefish-user > /out/dpkg-V-end.txt 2>&1
-check "dpkg -V cuttlefish-base cuttlefish-user: clean at the end" test ! -s /out/dpkg-V-end.txt
+status=$?
+check "dpkg -V cuttlefish-base cuttlefish-user: clean at the end (exit $status)" \
+  test "$status" -eq 0 -a ! -s /out/dpkg-V-end.txt
 
 echo "failures: $failures"
 exit "$failures"

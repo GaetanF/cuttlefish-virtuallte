@@ -184,9 +184,16 @@ step "systemd as PID 1"
 check "PID 1 is systemd ($(cat /proc/1/comm))" test "$(cat /proc/1/comm)" = systemd
 check "/run/systemd/system exists (the postinst's systemd path)" test -d /run/systemd/system
 check "no policy-rc.d (as on a host)" test ! -e /usr/sbin/policy-rc.d
+# A control unit without the sandbox must write the file, so that a
+# systemd-run failing for another reason cannot pass for the sandbox.
+systemd-run --wait --quiet touch /usr/cfvl-sandbox-control 2>/dev/null
+check "a transient unit without ProtectSystem writes to /usr (control, exit $?)" \
+  test -e /usr/cfvl-sandbox-control
+rm -f /usr/cfvl-sandbox-control
 systemd-run --wait --quiet -p ProtectSystem=strict touch /usr/cfvl-sandbox-probe 2>/dev/null
-check "the unit sandbox applies here (ProtectSystem=strict refuses a write to /usr)" \
-  test ! -e /usr/cfvl-sandbox-probe
+status=$?
+check "the unit sandbox applies here (ProtectSystem=strict refuses a write to /usr, exit $status)" \
+  test "$status" -ne 0 -a ! -e /usr/cfvl-sandbox-probe
 rm -f /usr/cfvl-sandbox-probe
 systemctl reset-failed  # the probe's failed unit is ours, not the host's
 

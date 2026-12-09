@@ -245,9 +245,8 @@ if [[ -n "$npid" ]]; then
     bash -c "! tr '\0' '\n' < /proc/$npid/environ | grep -q '^MODEM_'"
   check "... and both run at once" kill -0 "$vpid"
 else
-  # The official modem needs a complete instance configuration, which only
-  # assemble_cvd writes: it stops on this one. Its program is what counts.
-  echo "the official modem exited on the stand-in configuration (above)"
+  # Without the native modem process, "both run at once" is not shown.
+  fail "the native instance's modem is running (it exited: see above)"
 fi
 out=$(as bob env CUTTLEFISH_INSTANCE=1 "$native/bin/modem_simulator" --help 2>&1 | head -3)
 check "the native group's modem_simulator is the official program (its --help)" \
@@ -264,7 +263,7 @@ check "cvd-virtuallte status: the VirtualLTE modem holds its instance lock" \
   grep -q 'instance locks: modem held' /out/status.log
 check "... not 'running native'" bash -c "! grep -qi 'running native' /out/status.log"
 check "... bob's native modem is not counted for instance 3" \
-  bash -c "! grep -q 'pid ${npid:-none})' /out/status.log || [[ -z '$npid' ]]"
+  bash -c "[[ -n '$npid' ]] && ! grep -q 'pid $npid)' /out/status.log"
 
 for p in $vpid $npid; do kill "$p" 2>/dev/null; done
 sleep 1

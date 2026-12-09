@@ -30,6 +30,8 @@
 # cfvl-compat-<release>-<arch>) needs the network. Evidence goes to
 # out/compat-<tag>-<release>-<arch>/; the exit status is the number of failed
 # checks (a refusal by the Depends is a pass).
+# CFVL_DEB_DIR and CFVL_EVIDENCE_DIR replace out/deb and out/ (a scratch
+# build tested without touching the release copies).
 set -euo pipefail
 
 usage() {
@@ -52,12 +54,12 @@ git -C "$upstream" rev-parse --verify --quiet "$tag^{commit}" >/dev/null \
   || { echo "error: $tag is not a commit of $upstream" >&2; exit 1; }
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
-debs=$repo/out/deb/$release-$arch
+debs=${CFVL_DEB_DIR:-$repo/out/deb}/$release-$arch
 shopt -s nullglob
 ours=("$debs"/cuttlefish-virtuallte_*_"$arch".deb)
 [[ ${#ours[@]} -eq 1 ]] \
   || { echo "error: no single package in $debs: run scripts/package.sh $release $arch" >&2; exit 1; }
-out=$repo/out/compat-$tag-$release-$arch
+out=${CFVL_EVIDENCE_DIR:-$repo/out}/compat-$tag-$release-$arch
 rm -rf "$out"
 mkdir -p "$out/src/$tag" "$out/src/v1.57.15"
 

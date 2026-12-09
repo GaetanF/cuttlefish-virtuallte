@@ -13,6 +13,7 @@
 # The build dir holds the release binaries (cli/, farm/, dispatch/); default:
 # out/test-<release>-<arch>/build. Evidence goes to
 # out/cli-it-<release>-<arch>/.
+# CFVL_EVIDENCE_DIR replaces out/ for the evidence.
 set -euo pipefail
 
 usage() {
@@ -29,12 +30,14 @@ case "$arch" in arm64|amd64) ;; *) usage ;; esac
 repo=$(cd "$(dirname "$0")/.." && pwd)
 build=${3:-$repo/out/test-$release-$arch/build}
 build=$(cd "$build" && pwd)
+[[ -f "$build/compat/manifest.json" ]] \
+  || { echo "$0: $build/compat/manifest.json is missing" >&2; exit 1; }
 for f in cli/cvd-virtuallte farm/cuttlefish-virtuallte-farm \
          dispatch/modem_simulator dispatch/webRTC \
          dispatch/cuttlefish-virtuallte-sync; do
   [[ -x "$build/$f" ]] || { echo "$0: $build/$f is missing" >&2; exit 1; }
 done
-out=$repo/out/cli-it-$release-$arch
+out=${CFVL_EVIDENCE_DIR:-$repo/out}/cli-it-$release-$arch
 rm -rf "$out"
 mkdir -p "$out"
 

@@ -14,7 +14,11 @@
 # never released: docs/packaging.md says how to make one).
 #
 # The container (cfvl-lc-<release>-<arch>, --rm) runs the cfvl-systemd:<release>
-# image (build/docker/Dockerfile.systemd) with systemd as PID 1. Docker
+# image (build/docker/Dockerfile.systemd) with systemd as PID 1. Each run
+# builds that image first (docker build, cached when the Dockerfile and its
+# debian:<release> base are unchanged): the image is a side effect of the
+# test, kept afterwards; a changed Dockerfile leaves the previous image
+# untagged. The base is not pinned by digest. Docker
 # mounts the cgroup tree read-only in a private cgroup namespace, where
 # systemd cannot start, so the container shares the host's cgroup namespace
 # and gets /sys/fs/cgroup read-write. It gets CAP_SYS_ADMIN: without it
@@ -27,6 +31,8 @@
 #
 # Evidence goes to out/lifecycle-<release>-<arch>/; the exit status is the
 # number of failed checks.
+# CFVL_DEB_DIR and CFVL_EVIDENCE_DIR replace out/deb and out/ (a scratch
+# build tested without touching the release copies).
 set -euo pipefail
 
 usage() {
@@ -46,12 +52,12 @@ for f in "$virtuallte" "$upgrade"; do
 done
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
-debs=$repo/out/deb/$release-$arch
+debs=${CFVL_DEB_DIR:-$repo/out/deb}/$release-$arch
 shopt -s nullglob
 ours=("$debs"/cuttlefish-virtuallte_*_"$arch".deb)
 [[ ${#ours[@]} -eq 1 ]] \
   || { echo "error: no single package in $debs: run scripts/package.sh $release $arch" >&2; exit 1; }
-out=$repo/out/lifecycle-$release-$arch
+out=${CFVL_EVIDENCE_DIR:-$repo/out}/lifecycle-$release-$arch
 rm -rf "$out"
 mkdir -p "$out"
 name=cfvl-lc-$release-$arch
