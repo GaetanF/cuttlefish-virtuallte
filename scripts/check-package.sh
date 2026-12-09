@@ -61,10 +61,15 @@ expected=(
 for doc in README.md NOTICE UPSTREAM.md activation.md call-audio-state.md \
            compatibility.md farm.md instance-config-keys.md \
            known-upstream-issues.md operations.md packaging.md sandbox.md \
-           webrtc-patch.md build-info.txt webrtc-build-info.txt \
+           webrtc-patch.md licenses.md build-info.txt webrtc-build-info.txt \
            copyright changelog.gz; do
   expected+=("usr/share/doc/cuttlefish-virtuallte/$doc f")
 done
+# The licence texts of what webRTC links statically, as committed.
+expected+=("usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/inventory.txt f")
+while IFS= read -r -d '' f; do
+  expected+=("usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/${f#"$src/build/webrtc/licenses/"} f")
+done < <(find "$src/build/webrtc/licenses" -type f -print0)
 printf '%s\n' "${expected[@]}" | sort > "$tmp/expected"
 (cd "$x" && find . \( -type f -o -type l \) -printf '%P %y\n' | sort) > "$tmp/actual"
 if diff "$tmp/expected" "$tmp/actual" > "$tmp/diff"; then
@@ -147,6 +152,24 @@ check "$prefix/bin/webRTC keeps the build id of its build-info.txt" \
   test "$(readelf -n "$x/$prefix/bin/webRTC" | sed -n 's/^ *Build ID: //p')" = \
        "$(sed -n 's/^webRTC build id: //p' "$webrtc_info")"
 doc=$x/usr/share/doc/cuttlefish-virtuallte
+check "the webRTC licence texts are the committed ones, uncompressed" \
+  diff -r -x inventory.txt "$src/build/webrtc/licenses" "$doc/webrtc-licenses"
+check "the webRTC licence inventory is the committed one" \
+  cmp "$src/build/webrtc/licenses.txt" "$doc/webrtc-licenses/inventory.txt"
+# Every component of the inventory has its debian/copyright stanza, with
+# the inventory's licence; every manual or auto one has its texts.
+missing=
+while read -r repo name kind _ licence; do
+  [[ -z "$repo" || "$repo" == \#* || "$kind" == excluded ]] && continue
+  if ! awk -v f="Files: build/webrtc/licenses/$name/*" -v l="License: $licence" \
+      '$0 == f {in_=1; next} in_ && /^License:/ {ok = ($0 == l); exit} END {exit !ok}' \
+      "$doc/copyright"; then
+    missing+=" $name"
+  fi
+  [[ -n "$(ls -A "$doc/webrtc-licenses/$name" 2>/dev/null)" ]] || missing+=" $name(texts)"
+done < "$src/build/webrtc/licenses.txt"
+check "debian/copyright has a stanza, with its licence, for every webRTC component${missing:+ (missing:$missing)}" \
+  test -z "$missing"
 check "webrtc-build-info.txt records the upstream commit and the build id" \
   bash -c "grep -q '^upstream commit: [0-9a-f]\{40\}' '$doc/webrtc-build-info.txt' && grep -q '^artefact build_id: [0-9a-f]\{40\}' '$doc/webrtc-build-info.txt'"
 

@@ -68,6 +68,17 @@ echo "=== checks of the shipped files"
 as_user /build/src/scripts/check-package.sh "$deb" "$dbgsym" /build/src \
   "$version" /webrtc/build-info.txt 2>&1 | tee /build/check.log
 
+echo "=== embedded libraries"
+# Every library lintian finds embedded (overridden or not) must be in the
+# webRTC licence inventory, build/webrtc/licenses.txt (docs/licenses.md).
+known=$(awk '!/^#/ && NF && $4 != "-" {print $4}' src/build/webrtc/licenses.txt | tr ',' '\n' | sort -u)
+found=$(as_user lintian --tags embedded-library --show-overrides "$deb" \
+  | sed -nE 's/^[EWIO]: [^ ]+: embedded-library ([^ ]+) .*/\1/p' | sort -u)
+echo "lintian finds embedded:" $found
+unlisted=$(comm -13 <(echo "$known") <(echo "$found"))
+[[ -z "$unlisted" ]] \
+  || fail "lintian finds embedded libraries the licence inventory does not list: $unlisted (build/webrtc/licenses.txt, docs/licenses.md)"
+
 echo "=== lintian"
 # Errors fail the build; warnings and lower are reported (lintian.txt).
 as_user lintian --info --display-info --pedantic --fail-on error \

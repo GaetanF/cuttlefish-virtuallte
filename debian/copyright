@@ -25,6 +25,299 @@ Files: debian/*
 Copyright: 2026 Gaëtan Ferez
 License: Apache-2.0
 
+Files: patches/webrtc/* build/webrtc/*
+Copyright: 2016-2026 The Android Open Source Project
+           2026 Gaëtan Ferez
+License: Apache-2.0
+Comment: /usr/lib/cuttlefish-virtuallte/bin/webRTC is Cuttlefish v1.57.15's
+ webRTC with the patches in patches/webrtc, built by scripts/build-webrtc.sh
+ with upstream's Bazel, which links the third-party code of the stanzas
+ below statically. build/webrtc/licenses.txt is the inventory, by Bazel
+ repository, generated from the build's dependency graph
+ (scripts/webrtc-licenses.sh, docs/licenses.md); each repository's licence
+ files, with their copyright notices, are installed in
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/<name>/.
+
+Files: build/webrtc/licenses/crosvm/*
+Copyright: 2017 The ChromiumOS Authors
+License: BSD-3-Clause
+Comment: Bazel repository +_repo_rules+crosvm, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/crosvm/.
+
+Files: build/webrtc/licenses/fruit/*
+Copyright: 2014 Google Inc. and the Fruit authors
+License: Apache-2.0
+Comment: Bazel repository +_repo_rules+fruit, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/fruit/.
+
+Files: build/webrtc/licenses/libcbor/*
+Copyright: 2014-2017 Pavel Kalvoda
+License: Expat
+Comment: Bazel repository +_repo_rules+libcbor, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libcbor/.
+
+Files: build/webrtc/licenses/libdrm/*
+Copyright: the libdrm authors (see the source files)
+License: Expat
+Comment: Bazel repository +_repo_rules+libdrm, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libdrm/.
+
+Files: build/webrtc/licenses/libffi/*
+Copyright: 1996-2019 Anthony Green, Red Hat, Inc and others
+License: Expat
+Comment: Bazel repository +_repo_rules+libffi, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libffi/.
+
+Files: build/webrtc/licenses/pffft/*
+Copyright: 2004 University Corporation for Atmospheric Research; 2013 Julien Pommier; 2019 Hayati Ayguen; 2020 Dario Mambro
+License: pffft
+Comment: Bazel repository +_repo_rules+libpffft, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/pffft/.
+
+Files: build/webrtc/licenses/libsrtp2/*
+Copyright: 2001-2017 Cisco Systems, Inc.
+License: BSD-3-Clause
+Comment: Bazel repository +_repo_rules+libsrtp2, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libsrtp2/.
+
+Files: build/webrtc/licenses/libvpx/*
+Copyright: 2010 The WebM Project authors; 2005-2012 x264 project
+License: BSD-3-Clause and ISC
+Comment: Bazel repository +_repo_rules+libvpx, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libvpx/.
+
+Files: build/webrtc/licenses/libwebm/*
+Copyright: 2010 Google Inc.
+License: BSD-3-Clause
+Comment: Bazel repository +_repo_rules+libwebm, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libwebm/.
+
+Files: build/webrtc/licenses/libwebrtc/*
+Copyright: 2011 The WebRTC project authors; others (see the LICENSE files of its third_party directories)
+License: BSD-3-Clause and public-domain and permissive
+Comment: Bazel repository +_repo_rules+libwebrtc, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libwebrtc/.
+
+Files: build/webrtc/licenses/libwebsockets/*
+Copyright: 2010-2020 Andy Green and the libwebsockets authors
+License: Expat and BSD-3-Clause and BSD-2-Clause
+Comment: Bazel repository +_repo_rules+libwebsockets, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libwebsockets/.
+
+Files: build/webrtc/licenses/libyuv/*
+Copyright: 2011 The LibYuv Project Authors
+License: BSD-3-Clause
+Comment: Bazel repository +_repo_rules+libyuv, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libyuv/.
+
+Files: build/webrtc/licenses/vulkan-headers/*
+Copyright: 2015-2023 The Khronos Group Inc.
+License: Apache-2.0
+Comment: Bazel repository +_repo_rules+vulkan_headers, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/vulkan-headers/.
+
+Files: build/webrtc/licenses/wayland/*
+Copyright: 2008-2012 Kristian Høgsberg; 2010-2012 Intel Corporation; 2011 Benjamin Franzke; 2012 Collabora, Ltd.; 2022 Google LLC
+License: Expat
+Comment: Bazel repository +_repo_rules+wayland, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/wayland/.
+
+Files: build/webrtc/licenses/dav1d/*
+Copyright: 2018-2025 VideoLAN and dav1d authors
+License: BSD-2-Clause
+Comment: Bazel repository +_repo_rules2+dav1d, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/dav1d/.
+
+Files: build/webrtc/licenses/nv-codec-headers/*
+Copyright: 2016 the FFmpeg nv-codec-headers authors; 2010-2023 NVIDIA Corporation
+License: Expat
+Comment: Bazel repository +_repo_rules2+nv_codec_headers, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/nv-codec-headers/.
+
+Files: build/webrtc/licenses/abseil/*
+Copyright: 2017-2026 The Abseil Authors
+License: Apache-2.0
+Comment: Bazel repository abseil-cpp+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/abseil/.
+
+Files: build/webrtc/licenses/boringssl/*
+Copyright: the BoringSSL and OpenSSL authors; 2015-2020 the fiat-crypto authors
+License: Apache-2.0
+Comment: Bazel repository boringssl+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/boringssl/.
+
+Files: build/webrtc/licenses/c-ares/*
+Copyright: 2007-2018 Daniel Stenberg and contributors; 1998 Massachusetts Institute of Technology
+License: MIT
+Comment: Bazel repository c-ares+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/c-ares/.
+
+Files: build/webrtc/licenses/cel-spec/*
+Copyright: the CEL authors (Google LLC)
+License: Apache-2.0
+Comment: Bazel repository cel-spec+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/cel-spec/.
+
+Files: build/webrtc/licenses/crc32c/*
+Copyright: 2017 The CRC32C Authors
+License: BSD-3-Clause
+Comment: Bazel repository crc32c+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/crc32c/.
+
+Files: build/webrtc/licenses/envoy-api/*
+Copyright: the Envoy Project Authors
+License: Apache-2.0
+Comment: Bazel repository envoy_api+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/envoy-api/.
+
+Files: build/webrtc/licenses/fmt/*
+Copyright: 2012-present Victor Zverovich and {fmt} contributors
+License: Expat
+Comment: Bazel repository fmt+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/fmt/.
+
+Files: build/webrtc/licenses/freetype/*
+Copyright: 1996-2025 David Turner, Robert Wilhelm, Werner Lemberg and the FreeType authors
+License: FTL
+Comment: Bazel repository freetype+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/freetype/.
+
+Files: build/webrtc/licenses/gflags/*
+Copyright: 2006 Google Inc.
+License: BSD-3-Clause
+Comment: Bazel repository gflags+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/gflags/.
+
+Files: build/webrtc/licenses/googleapis/*
+Copyright: Google LLC
+License: Apache-2.0
+Comment: Bazel repository googleapis+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/googleapis/.
+
+Files: build/webrtc/licenses/grpc/*
+Copyright: 2014 gRPC authors; 1995-1998 WIDE Project; 2012-2020 Yann Collet
+License: Apache-2.0 and BSD-3-Clause and BSD-2-Clause
+Comment: Bazel repository grpc+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/grpc/.
+
+Files: build/webrtc/licenses/jsoncpp/*
+Copyright: 2007-2010 Baptiste Lepilleur and The JsonCpp Authors
+License: public-domain or Expat
+Comment: Bazel repository jsoncpp+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/jsoncpp/.
+
+Files: build/webrtc/licenses/libevent/*
+Copyright: 2000-2007 Niels Provos; 2007-2012 Niels Provos and Nick Mathewson; others (see LICENSE)
+License: BSD-3-Clause and ISC and Expat
+Comment: Bazel repository libevent+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libevent/.
+
+Files: build/webrtc/licenses/libjpeg-turbo/*
+Copyright: 1991-2020 Thomas G. Lane, Guido Vollbeding; 2009-2023 D. R. Commander and the libjpeg-turbo authors
+License: IJG and BSD-3-Clause and Zlib
+Comment: Bazel repository libjpeg_turbo+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libjpeg-turbo/.
+
+Files: build/webrtc/licenses/libpng/*
+Copyright: 1995-2025 The PNG Reference Library Authors and others (see LICENSE)
+License: Libpng-2.0
+Comment: Bazel repository libpng+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libpng/.
+
+Files: build/webrtc/licenses/libxml2/*
+Copyright: 1998-2012 Daniel Veillard and the libxml2 authors
+License: Expat
+Comment: Bazel repository libxml2+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libxml2/.
+
+Files: build/webrtc/licenses/protobuf/*
+Copyright: 2008 Google Inc.; 2019 Yibo Cai
+License: BSD-3-Clause and Expat
+Comment: Bazel repository protobuf+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/protobuf/.
+
+Files: build/webrtc/licenses/protoc-gen-validate/*
+Copyright: the protoc-gen-validate authors (Envoy Project)
+License: Apache-2.0
+Comment: Bazel repository protoc-gen-validate+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/protoc-gen-validate/.
+
+Files: build/webrtc/licenses/re2/*
+Copyright: 2009 The RE2 Authors
+License: BSD-3-Clause
+Comment: Bazel repository re2+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/re2/.
+
+Files: build/webrtc/licenses/cuda-headers/*
+Copyright: NVIDIA Corporation
+License: LicenseRef-NVIDIA-CUDA-EULA
+Comment: Bazel repository rules_cuda++toolchain+cuda_cudart_v12.6.77, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/cuda-headers/.
+
+Files: build/webrtc/licenses/tl-expected/*
+Copyright: 2017 Sy Brand (dedicated to the public domain, CC0)
+License: CC0-1.0
+Comment: Bazel repository tl-expected+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/tl-expected/.
+
+Files: build/webrtc/licenses/llvm-runtime/*
+Copyright: 2003-2024 the LLVM Project contributors
+License: Apache-2.0 WITH LLVM-exception
+Comment: Bazel repository toolchains_llvm++llvm+llvm_toolchain_llvm, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/llvm-runtime/.
+
+Files: build/webrtc/licenses/xds/*
+Copyright: the xDS API authors (CNCF)
+License: Apache-2.0
+Comment: Bazel repository xds+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/xds/.
+
+Files: build/webrtc/licenses/zlib/*
+Copyright: 1995-2022 Jean-loup Gailly and Mark Adler
+License: Zlib
+Comment: Bazel repository zlib+, linked statically into
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/zlib/.
+
 License: Apache-2.0
  Licensed under the Apache License, Version 2.0 (the "License");
  you may not use this file except in compliance with the License.
@@ -40,14 +333,192 @@ License: Apache-2.0
  .
  On Debian systems, the complete text of the Apache License, Version 2.0
  can be found in "/usr/share/common-licenses/Apache-2.0".
-Comment: /usr/lib/cuttlefish-virtuallte/bin/webRTC is not built from this
- source package: it is Cuttlefish v1.57.15's webRTC (Apache-2.0) with the
- patches in patches/webrtc, built by scripts/build-webrtc.sh with upstream's
- Bazel. Like the official cuttlefish-base webRTC, it links statically the
- third-party modules that upstream's MODULE.bazel selects, pinned by
- build/webrtc/MODULE.bazel.lock. The binary carries, among others, strings
- of libwebrtc, libyuv and libvpx (BSD-3-Clause), BoringSSL (ISC and
- OpenSSL), Abseil and gRPC (Apache-2.0), protobuf and gflags
- (BSD-3-Clause), and libsrtp (BSD-3-Clause). Their licences are those of the
- official cuttlefish-base webRTC; webrtc-build-info.txt in this directory
- identifies the build.
+
+License: Apache-2.0 WITH LLVM-exception
+ The Apache License, Version 2.0 ("/usr/share/common-licenses/Apache-2.0"
+ on Debian systems), with the LLVM Exceptions: as an exception, if, as a
+ result of your compiling your source code, portions of this Software are
+ embedded into an Object form of such source code, you may redistribute such
+ embedded portions in such Object form without complying with the
+ conditions of Sections 4(a), 4(b) and 4(d) of the License. The full
+ exception text is in /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/llvm-runtime/LICENSE.TXT.
+
+License: BSD-2-Clause
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions are met:
+ .
+ 1. Redistributions of source code must retain the above copyright notice,
+    this list of conditions and the following disclaimer.
+ 2. Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+ .
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+ LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ POSSIBILITY OF SUCH DAMAGE.
+ .
+ Each component's own text and notices: /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/<name>/.
+
+License: BSD-3-Clause
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions are met:
+ .
+ 1. Redistributions of source code must retain the above copyright notice,
+    this list of conditions and the following disclaimer.
+ 2. Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+ 3. Neither the name of the copyright holder nor the names of its
+    contributors may be used to endorse or promote products derived from
+    this software without specific prior written permission.
+ .
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+ LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ POSSIBILITY OF SUCH DAMAGE.
+ .
+ Each component's own text and notices (some name their authors instead of
+ "the copyright holder"; libvpx, libwebm, libwebrtc and libyuv add a patent
+ grant, in their PATENTS files): /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/<name>/.
+
+License: CC0-1.0
+ To the extent possible under law, the authors have dedicated all copyright
+ and related and neighboring rights to this software to the public domain
+ worldwide. This software is distributed without any warranty.
+ .
+ On Debian systems, the complete text of the CC0 1.0 Universal license can
+ be found in "/usr/share/common-licenses/CC0-1.0".
+
+License: Expat
+ Permission is hereby granted, free of charge, to any person obtaining a
+ copy of this software and associated documentation files (the "Software"),
+ to deal in the Software without restriction, including without limitation
+ the rights to use, copy, modify, merge, publish, distribute, sublicense,
+ and/or sell copies of the Software, and to permit persons to whom the
+ Software is furnished to do so, subject to the following conditions:
+ .
+ The above copyright notice and this permission notice shall be included in
+ all copies or substantial portions of the Software.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ DEALINGS IN THE SOFTWARE.
+ .
+ Each component's own text and notices: /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/<name>/.
+
+License: FTL
+ The FreeType Project LICENSE (FreeType is dual-licensed, FTL or GPL-2;
+ it is used here under the FTL). Portions of this software are copyright
+ The FreeType Project (www.freetype.org). All rights reserved.
+ .
+ The full text: /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/freetype/docs/FTL.TXT; the choice of licence:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/freetype/LICENSE.TXT.
+
+License: IJG
+ The Independent JPEG Group's licence: "this software is based in part on
+ the work of the Independent JPEG Group".
+ .
+ The full text: /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libjpeg-turbo/README.ijg; how it applies:
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libjpeg-turbo/LICENSE.md.
+
+License: ISC
+ Permission to use, copy, modify, and/or distribute this software for any
+ purpose with or without fee is hereby granted, provided that the above
+ copyright notice and this permission notice appear in all copies.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+ SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
+ IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ .
+ Each component's own text and notices (libvpx's x86inc, libevent's
+ parts): /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/<name>/.
+
+License: Libpng-2.0
+ The PNG Reference Library License, version 2.
+ .
+ The full text: /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libpng/LICENSE.
+
+License: LicenseRef-NVIDIA-CUDA-EULA
+ The NVIDIA CUDA Toolkit End User License Agreement. webRTC includes the
+ CUDA runtime's headers (cudart_headers) only: no CUDA library is linked
+ into it; NVIDIA's libraries are loaded at run time when the host has them.
+ .
+ The full text: /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/cuda-headers/cudart/LICENSE.
+
+License: MIT
+ Permission to use, copy, modify, and distribute this software and its
+ documentation for any purpose and without fee is hereby granted, provided
+ that the above copyright notice appear in all copies and that both that
+ copyright notice and this permission notice appear in supporting
+ documentation, and that the name of M.I.T. not be used in advertising or
+ publicity pertaining to distribution of the software without specific,
+ written prior permission. M.I.T. makes no representations about the
+ suitability of this software for any purpose. It is provided "as is"
+ without express or implied warranty.
+ .
+ This is c-ares' licence; its text: /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/c-ares/LICENSE.md.
+
+License: Zlib
+ This software is provided 'as-is', without any express or implied
+ warranty. In no event will the authors be held liable for any damages
+ arising from the use of this software.
+ .
+ Permission is granted to anyone to use this software for any purpose,
+ including commercial applications, and to alter it and redistribute it
+ freely, subject to the following restrictions:
+ .
+ 1. The origin of this software must not be misrepresented; you must not
+    claim that you wrote the original software. If you use this software
+    in a product, an acknowledgment in the product documentation would be
+    appreciated but is not required.
+ 2. Altered source versions must be plainly marked as such, and must not be
+    misrepresented as being the original software.
+ 3. This notice may not be removed or altered from any source distribution.
+ .
+ Each component's own text and notices (zlib, libjpeg-turbo's parts):
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/<name>/.
+
+License: permissive
+ Code under short permissive notices carried in libwebrtc's third_party
+ directories: Ooura's FFT, the spl_sqrt_floor routine, Mark Olesen's FFT,
+ PortAudio's memory barrier header and Bob Withers' base64 code.
+ .
+ The full texts: /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libwebrtc/*/third_party/*/LICENSE.
+
+License: pffft
+ PFFFT's licence, derived from FFTPACK's (UCAR, NCAR): BSD-like, with an
+ acknowledgement of UCAR/NCAR required in the documentation.
+ .
+ The full text: /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/pffft/LICENSE.txt.
+
+License: public-domain
+ Code dedicated to the public domain by its authors: in libwebrtc, the
+ SpanDSP G.711 and G.722 code and sigslot; in jsoncpp, the whole library
+ (where the dedication is not recognised, the Expat licence applies).
+ .
+ The texts: /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libwebrtc/modules/third_party/g711/LICENSE,
+ .../g722/LICENSE, /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libwebrtc/rtc_base/third_party/sigslot/LICENSE and
+ /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/jsoncpp/LICENSE.

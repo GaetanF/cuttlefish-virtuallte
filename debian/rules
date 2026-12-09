@@ -73,6 +73,9 @@ override_dh_auto_install:
 	install -d -m 0755 $(PKG)/etc/cuttlefish-virtuallte
 	install -m 0644 debian/etc-README $(PKG)/etc/cuttlefish-virtuallte/README
 	install -d $(DOC)
+	# The licence texts of what webRTC links statically (docs/licenses.md).
+	cp -R build/webrtc/licenses $(DOC)/webrtc-licenses
+	install -m 0644 build/webrtc/licenses.txt $(DOC)/webrtc-licenses/inventory.txt
 	{ echo "cuttlefish-virtuallte $(DEB_VERSION) $(DEB_HOST_ARCH)"; \
 	  echo "source: $$(cat debian/source-revision 2>/dev/null || echo unknown)"; \
 	  echo "upstream pin: $$(sed -n 's/^upstream_tag: //p' $(B)/webrtc-verified.txt)" \
@@ -98,9 +101,10 @@ override_dh_installsystemduser:
 override_dh_installtmpfiles:
 
 # The systemd units name /usr/share/doc/cuttlefish-virtuallte/operations.md
-# and the CLI points to that directory: the documents stay uncompressed.
+# and the CLI points to that directory: the documents stay uncompressed, and
+# so do the licence texts debian/copyright names by path.
 override_dh_compress:
-	dh_compress -X.md
+	dh_compress -X.md -Xwebrtc-licenses/
 
 # webRTC must keep the build id build-info.txt records once stripped.
 override_dh_strip:
