@@ -79,6 +79,27 @@ struct MbimDevice {
 };
 tl::expected<MbimDevice, std::string> ResolveMbimDevice(const Activation& a);
 
+// An audio_device activation's sound card and MBIM modem are the same USB
+// device: the USB device above <sys_dir>/class/sound/card<index>/device is
+// the one above <sys_dir>/class/usbmisc/<node>/device, <node> being the
+// name mbim_device resolves to (cdc-wdm<N>). Card ids and indexes follow the
+// plug order; this is what keeps a UE's call audio on its own instance.
+// Any other outcome is an error, with no fallback: a card or a modem that
+// is absent, a card that is not on USB, a sysfs entry that cannot be read,
+// or two different USB devices. Precondition: a.transport is kDevice.
+tl::expected<void, std::string> CheckAudioPairing(const Host& host,
+                                                  const Activation& a);
+
+// An audio_socket activation's socket is in a directory only root or the
+// activation's user can write to (no one else can bind the name first):
+// owned by root or that user, neither group- nor world-writable.
+// Precondition: a.transport is kSocket. A directory that does not exist is
+// an error when must_exist, else nullopt is returned (not checked);
+// true: checked.
+tl::expected<bool, std::string> CheckAudioSocketDir(const Host& host,
+                                                    const Activation& a,
+                                                    bool must_exist);
+
 // The canonical path of an audio socket: its directory resolved when it
 // exists (the socket itself may not exist yet), else the path as written,
 // which ParseActivation has checked has no ".", ".." or empty component.

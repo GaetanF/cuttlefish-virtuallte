@@ -575,6 +575,135 @@ TEST_F(AlsaTest, ParsesTheDevice) {
   EXPECT_EQ(name->device, 7);
 }
 
+// ------------------------------------------------- Call audio pairing
+
+// An audio_device activation's card must be its modem's own USB device's.
+class AudioPairingTest : public ::testing::Test {
+ protected:
+  AudioPairingTest() : host_(TestHost(dir_.path())) {
+    host_.sys_dir = dir_.path() + "/sys";
+    const std::string sys = host_.sys_dir;
+    Symlink("/dev/null", host_.dev_dir + "/cuttlefish-virtuallte/UE_A");
+    Symlink("/dev/zero", host_.dev_dir + "/cuttlefish-virtuallte/UE_B");
+    for (const char* card : {"2", "3", "4"}) {
+      WriteFile(host_.proc_dir + "/asound/card" + std::string(card) + "/id",
+                std::string("Card") + card + "\n");
+    }
+    for (const char* usb : {"1-1", "1-2"}) {
+      const std::string dev = sys + "/devices/usb1/" + usb;
+      WriteFile(dev + "/busnum", "1\n");
+      MakeDir(dev + "/" + usb + ":1.0", 0755);
+      MakeDir(dev + "/" + usb + ":1.2", 0755);
+    }
+    MakeDir(sys + "/devices/pci0/0000:00:1f.3", 0755);
+    Symlink(sys + "/devices/usb1/1-1/1-1:1.0", sys + "/class/usbmisc/null/device");
+    Symlink(sys + "/devices/usb1/1-2/1-2:1.0", sys + "/class/usbmisc/zero/device");
+    Symlink(sys + "/devices/usb1/1-1/1-1:1.2", sys + "/class/sound/card2/device");
+    Symlink(sys + "/devices/usb1/1-2/1-2:1.2", sys + "/class/sound/card3/device");
+    Symlink(sys + "/devices/pci0/0000:00:1f.3", sys + "/class/sound/card4/device");
+  }
+
+  Activation Make(const std::string& ue, const std::string& card) {
+    Activation a;
+    a.path = "/etc/x/instance-3.conf";
+    a.instance = 3;
+    a.user = "tester";
+    a.mbim_device = host_.dev_dir + "/cuttlefish-virtuallte/" + ue;
+    a.transport = AudioTransport::kDevice;
+    a.audio = "hw:" + card + ",0";
+    return a;
+  }
+
+  void ExpectRefused(const Activation& a,
+                     std::initializer_list<std::string> words) {
+    auto r = CheckAudioPairing(host_, a);
+    ASSERT_FALSE(r) << a.mbim_device << " " << a.audio;
+    EXPECT_NE(r.error().find(a.path), std::string::npos) << r.error();
+    EXPECT_NE(r.error().find("Fix: "), std::string::npos) << r.error();
+    for (const std::string& word : words) {
+      EXPECT_NE(r.error().find(word), std::string::npos)
+          << "\"" << word << "\" not in: " << r.error();
+    }
+  }
+
+  TempDir dir_;
+  Host host_;
+};
+
+TEST_F(AudioPairingTest, TheModemsOwnCardIsAccepted) {
+  EXPECT_TRUE(CheckAudioPairing(host_, Make("UE_A", "2")));
+  EXPECT_TRUE(CheckAudioPairing(host_, Make("UE_B", "3")));
+}
+
+TEST_F(AudioPairingTest, SwappedCardsAreRefused) {
+  ExpectRefused(Make("UE_A", "3"),
+                {"belongs to the USB device", "1-2", "1-1",
+                 "another UE's call audio"});
+  ExpectRefused(Make("UE_B", "2"), {"another UE's call audio"});
+}
+
+TEST_F(AudioPairingTest, ACardNotOnUsbIsRefused) {
+  ExpectRefused(Make("UE_A", "4"), {"Card4", "is not a USB device"});
+}
+
+TEST_F(AudioPairingTest, MissingSysfsIsRefused) {
+  std::filesystem::remove(host_.sys_dir + "/class/sound/card2/device");
+  ExpectRefused(Make("UE_A", "2"), {"cannot read", "sysfs", "card2"});
+  Symlink(host_.sys_dir + "/devices/usb1/1-1/1-1:1.2",
+          host_.sys_dir + "/class/sound/card2/device");
+  std::filesystem::remove(host_.sys_dir + "/class/usbmisc/null/device");
+  ExpectRefused(Make("UE_A", "2"), {"cannot read", "MBIM device null"});
+}
+
+TEST_F(AudioPairingTest, AbsentCardOrModemIsRefused) {
+  ExpectRefused(Make("UE_A", "7"), {"sound card is absent"});
+  ExpectRefused(Make("GONE", "2"), {"modem is absent"});
+}
+
+// An audio_socket's directory: root's or the user's, not group- or
+// world-writable.
+TEST(AudioSocketDir, OnlyRootOrTheUserMayWriteThere) {
+  TempDir dir;
+  Host host = TestHost(dir.path());  // every uid is "tester"
+  Activation a;
+  a.path = "/etc/x/instance-3.conf";
+  a.user = "tester";
+  a.transport = AudioTransport::kSocket;
+  MakeDir(dir.path() + "/own", 0755);
+  a.audio = dir.path() + "/own/audio.sock";
+  auto ok = CheckAudioSocketDir(host, a, true);
+  ASSERT_TRUE(ok) << ok.error();
+  EXPECT_TRUE(*ok);
+  for (mode_t mode : {0775, 0757, 01777}) {
+    MakeDir(dir.path() + "/shared", mode);
+    a.audio = dir.path() + "/shared/audio.sock";
+    auto r = CheckAudioSocketDir(host, a, false);
+    ASSERT_FALSE(r) << std::oct << mode;
+    EXPECT_NE(r.error().find("writable by its group or by everyone"),
+              std::string::npos)
+        << r.error();
+  }
+  // Another user's directory.
+  host.user_name = [](uid_t) -> std::optional<std::string> {
+    return "outsider";
+  };
+  a.audio = dir.path() + "/own/audio.sock";
+  auto other = CheckAudioSocketDir(host, a, true);
+  ASSERT_FALSE(other);
+  EXPECT_NE(other.error().find("not to root or tester"), std::string::npos)
+      << other.error();
+  // Absent: not checked, or an error when it must exist.
+  host = TestHost(dir.path());
+  a.audio = dir.path() + "/absent/audio.sock";
+  auto absent = CheckAudioSocketDir(host, a, false);
+  ASSERT_TRUE(absent) << absent.error();
+  EXPECT_FALSE(*absent);
+  auto required = CheckAudioSocketDir(host, a, true);
+  ASSERT_FALSE(required);
+  EXPECT_NE(required.error().find("start VirtualLTE"), std::string::npos)
+      << required.error();
+}
+
 // ---------------------------------------------------------------- Farm
 
 // A valid farm.json, with `replace` applied (key -> raw JSON value, or

@@ -58,6 +58,9 @@ struct Host {
   std::string dev_dir = "/dev";
   // Where ALSA cards are listed (<proc_dir>/asound).
   std::string proc_dir = "/proc";
+  // sysfs: where a sound card's and an MBIM device's USB devices are found
+  // (<sys_dir>/class/sound, <sys_dir>/class/usbmisc).
+  std::string sys_dir = "/sys";
   // The flock table (LockHolder, src/dispatch/locks.h).
   std::string proc_locks = "/proc/locks";
   // Owner required of the activation files and of run_dir. run_owner also

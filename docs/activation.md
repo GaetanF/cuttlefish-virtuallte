@@ -146,8 +146,8 @@ line, a NUL byte, and a UTF-8 byte order mark. At most 64 KiB.
 | Key | Required | Value |
 |---|---|---|
 | `user` | yes | The only user allowed to run this instance: the dispatcher compares it with the name of its effective uid. |
-| `mbim_device` | yes | Absolute path under `/dev`, with no space and no `.`, `..` or empty component: the MBIM modem's character device, or a link to it (the udev link `/dev/cuttlefish-virtuallte/<serial>`). It must resolve to a character device outside `/proc`, `/sys`, `/dev/shm` and `/dev/mqueue`. The modem dispatcher resolves it and passes the canonical device path: the modem's sandbox requires one. |
-| `audio_socket` | one of the two | Absolute path, at most 107 bytes, no space, no `.`, `..` or empty component: VirtualLTE's call audio socket (voice contract §4). |
+| `mbim_device` | yes | The udev link of the modem's serial, `/dev/cuttlefish-virtuallte/<serial>`: directly under that directory, with no space and no `.`, `..` or empty component. A kernel name such as `/dev/cdc-wdm0` is refused, by `activate`, `check`, the sync and both dispatchers: it changes with the order modems are plugged in, and could give the instance another UE's modem. It must resolve to a character device outside `/proc`, `/sys`, `/dev/shm` and `/dev/mqueue`. The modem dispatcher resolves it and passes the canonical device path: the modem's sandbox requires one. |
+| `audio_socket` | one of the two | Absolute path, at most 107 bytes, no space, no `.`, `..` or empty component: VirtualLTE's call audio socket (voice contract §4). Its directory must be owned by root or by `user`, and writable by neither its group nor everyone: another user who could write there could bind the socket first and take the call audio. `activate` and `check` check it when the directory exists; the webRTC dispatcher requires it. |
 | `audio_device` | one of the two | ALSA PCM name of one card: `hw:` or `plughw:`, then the card (index, id, or `CARD=<index or id>`), then optionally `,<device>` or `,DEV=<device>`. `default`, `pulse`, `dmix` and other plugins are refused: they do not name one card, so no lock could keep two instances off it. These are the forms the validated build's sandbox accepted. `cvd-virtuallte activate` accepts only `hw:CARD=<id>` and `plughw:CARD=<id>` (optionally `,DEV=<n>`), and `check` reports the others: an index changes with the order cards appear in ([operations.md](operations.md), "Call audio"). |
 | `sandbox` | no | `on` (default) or `off`. `off` makes the dispatcher set `CFVL_MODEM_SANDBOX=off` for the modem ([sandbox.md](sandbox.md)). |
 | `allow_unqualified_host` | no | `false` (default) or `true`: run on official host tools that are not a qualified build, with one warning ([compatibility.md](compatibility.md)). Within the package's Cuttlefish line only: another cuttlefish-base line is refused either way. |
@@ -185,9 +185,11 @@ In this order; the first failure is reported and nothing is executed.
    `-server_fds=`, run_cvd's argument for `--modem_simulator_count=0`, names
    none); `mbim_device` resolves to a character device outside `/proc` and
    `/sys`.
-   webRTC: `audio_device`'s card exists (`/proc/asound`); an
-   `audio_socket` is not looked up (VirtualLTE may create it later; webRTC
-   retries).
+   webRTC: `audio_device`'s card exists (`/proc/asound`) and is on the
+   same USB device as the modem `mbim_device` resolves to (sysfs, below);
+   `audio_socket`'s directory exists, belongs to root or `user` and is
+   writable by no one else; the socket itself is not looked up (VirtualLTE
+   may create it later; webRTC retries).
 6. The official host tools are a qualified build, or the activation allows
    an unqualified one (one WARNING line).
 7. The runtime directory (below).
@@ -378,6 +380,11 @@ an unknown file in `locks/` one `WARNING` line. Exit status:
   pid is reported. A member **cannot block or subvert the sync**: its mutex
   is root's alone, and no lock file a member holds is ever replaced or
   removed.
+- The device nodes (the modems, the sound cards) are open to the whole
+  group that owns them, not to one instance's user: what keeps an instance
+  off another's devices is the dispatchers, which hold the uniqueness locks
+  and refuse a device that is not the activation's; a group member that
+  opens a node directly is not stopped.
 
 ### What the locks do not see
 
@@ -387,9 +394,16 @@ device number it finds. Two names of one device are caught by the sync,
 which compares device numbers (`mbim_device`), card ids (`audio_device`) and
 canonical paths (`audio_socket`) of the devices present when it runs. So:
 
-- name MBIM modems by their by-serial udev link
-  (`/dev/cuttlefish-virtuallte/<serial>`) and sound cards by id
-  (`hw:CARD=<id>`): those follow the device across re-plugs;
+- MBIM modems are named by their by-serial udev link
+  (`/dev/cuttlefish-virtuallte/<serial>`; any other name is refused), and
+  sound cards should be named by id (`hw:CARD=<id>`): those follow the
+  device across re-plugs;
+- the webRTC dispatcher, `activate` and `check` also check that the sound
+  card is on the modem's own USB device (`/sys/class/sound/card<N>/device`
+  and `/sys/class/usbmisc/<cdc-wdm>/device` lead to the same USB device),
+  so a card that came to be another UE's is refused at start, whatever its
+  name; a card not on USB, or sysfs that cannot be read, is refused too.
+  This check is not yet qualified on a real device;
 - after re-plugging a modem or a sound card, or changing a link an
   activation names, run `cuttlefish-virtuallte-sync` again: a name that
   came to mean another instance's device after the last sync is not seen.

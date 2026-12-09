@@ -459,6 +459,143 @@ tl::expected<std::optional<Activation>, std::string> LoadActivation(
   return Load(host, instance, &system);
 }
 
+namespace {
+
+// The USB device (the directory with a busnum file) at or above the sysfs
+// directory `path` resolves to, within <sys_dir>/devices; empty when none.
+tl::expected<std::string, std::string> UsbDeviceAbove(const Host& host,
+                                                      const std::string& link,
+                                                      const std::string& what) {
+  char resolved[PATH_MAX];
+  if (realpath(link.c_str(), resolved) == nullptr) {
+    const int error = errno;
+    return tl::unexpected("cannot read " + what + " in sysfs (" + link +
+                          ": " + std::strerror(error) + ")");
+  }
+  char root[PATH_MAX];
+  if (realpath((host.sys_dir + "/devices").c_str(), root) == nullptr) {
+    const int error = errno;
+    return tl::unexpected("cannot read " + host.sys_dir + "/devices: " +
+                          std::strerror(error));
+  }
+  const std::string top = std::string(root) + "/";
+  std::string dir = resolved;
+  while (dir.size() > top.size() && dir.compare(0, top.size(), top) == 0) {
+    struct stat st {};
+    if (stat((dir + "/busnum").c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
+      return dir;
+    }
+    dir.erase(dir.rfind('/'));
+  }
+  return std::string();
+}
+
+}  // namespace
+
+tl::expected<void, std::string> CheckAudioPairing(const Host& host,
+                                                  const Activation& a) {
+  const std::string fix =
+      ". Fix: give instance " + std::to_string(a.instance) +
+      " the sound card of the modem its mbim_device names (cat "
+      "/proc/asound/cards; ls -l /sys/class/sound/card<N>/device "
+      "/sys/class/usbmisc/cdc-wdm<N>/device), then run cvd-virtuallte "
+      "activate again (docs/operations.md, \"Call audio\")";
+  const std::string head = a.path + ": audio_device " + a.audio +
+                           " and mbim_device " + a.mbim_device + ": ";
+  auto card = ResolveAlsaCard(a.audio, host.proc_dir);
+  if (!card) {
+    return tl::unexpected(head + "the sound card is absent (" + card.error() +
+                          "), so it cannot be checked to be the modem's" +
+                          fix);
+  }
+  auto modem = ResolveMbimDevice(a);
+  if (!modem) {
+    return tl::unexpected(head + "the modem is absent (" + modem.error() +
+                          "), so its sound card cannot be checked" + fix);
+  }
+  const std::string node = modem->canonical.substr(
+      modem->canonical.rfind('/') + 1);
+  const std::string card_link = host.sys_dir + "/class/sound/card" +
+                                std::to_string(card->index) + "/device";
+  const std::string modem_link =
+      host.sys_dir + "/class/usbmisc/" + node + "/device";
+  auto card_usb = UsbDeviceAbove(host, card_link,
+                                 "sound card " + card->id + "'s device");
+  if (!card_usb) {
+    return tl::unexpected(head + card_usb.error() + fix);
+  }
+  if (card_usb->empty()) {
+    return tl::unexpected(head + "the sound card " + card->id +
+                          " is not a USB device (" + card_link +
+                          "), so it is not a VirtualLTE modem's" + fix);
+  }
+  auto modem_usb =
+      UsbDeviceAbove(host, modem_link, "the MBIM device " + node + "'s device");
+  if (!modem_usb) {
+    return tl::unexpected(head + modem_usb.error() + fix);
+  }
+  if (modem_usb->empty()) {
+    return tl::unexpected(head + "the MBIM device " + node +
+                          " is not on a USB device (" + modem_link + ")" + fix);
+  }
+  if (*card_usb != *modem_usb) {
+    return tl::unexpected(head + "the sound card " + card->id +
+                          " belongs to the USB device " + *card_usb +
+                          ", the modem " + node + " to " + *modem_usb +
+                          ": the instance would carry another UE's call "
+                          "audio" + fix);
+  }
+  return {};
+}
+
+tl::expected<bool, std::string> CheckAudioSocketDir(const Host& host,
+                                                    const Activation& a,
+                                                    bool must_exist) {
+  const std::string dir = a.audio.substr(0, std::max<size_t>(
+                                                a.audio.rfind('/'), 1));
+  const std::string head = a.path + ": audio_socket " + a.audio + ": ";
+  const std::string fix =
+      ". Fix: put VirtualLTE's audio socket in a directory owned by root or " +
+      a.user + " that no one else can write to (not /tmp), and correct "
+      "audio_socket";
+  struct stat st {};
+  if (stat(dir.c_str(), &st) != 0) {
+    const int error = errno;
+    if (error == ENOENT && !must_exist) {
+      return false;
+    }
+    return tl::unexpected(head + "its directory " + dir + " cannot be checked (" +
+                          std::strerror(error) + ")" +
+                          (error == ENOENT
+                               ? std::string(". Fix: start VirtualLTE, which "
+                                             "makes it, or correct "
+                                             "audio_socket")
+                               : fix));
+  }
+  if (!S_ISDIR(st.st_mode)) {
+    return tl::unexpected(head + dir + " is not a directory" + fix);
+  }
+  const auto owner =
+      host.user_name ? host.user_name(st.st_uid) : std::nullopt;
+  if (st.st_uid != 0 && owner != a.user) {
+    return tl::unexpected(head + "its directory " + dir + " belongs to uid " +
+                          std::to_string(st.st_uid) +
+                          (owner ? " (" + *owner + ")" : std::string()) +
+                          ", not to root or " + a.user +
+                          ": that user could bind the socket's name first and "
+                          "receive the call audio" + fix);
+  }
+  if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+    char mode[8];
+    snprintf(mode, sizeof(mode), "%04o", st.st_mode & 07777);
+    return tl::unexpected(head + "its directory " + dir + " (mode " + mode +
+                          ") is writable by its group or by everyone: another "
+                          "user could bind the socket's name first and "
+                          "receive the call audio" + fix);
+  }
+  return true;
+}
+
 tl::expected<MbimDevice, std::string> ResolveMbimDevice(const Activation& a) {
   char resolved[PATH_MAX];
   if (realpath(a.mbim_device.c_str(), resolved) == nullptr) {

@@ -21,6 +21,22 @@ creating each VirtualLTE group on its own host tool farm
 .BI "activate " N " \-\-user=" user " \-\-mbim\-device=" path " (\-\-audio\-socket=" path " | \-\-audio\-device=" name ") [\-\-sandbox=on|off] [\-\-allow\-unqualified\-host]"
 Activates instance
 .IR N .
+.I path
+of
+.B \-\-mbim\-device
+must be the modem's per-serial link
+.IR /dev/cuttlefish\-virtuallte/serial ;
+a kernel name such as
+.I /dev/cdc\-wdm0
+is refused.
+The sound card of
+.B \-\-audio\-device
+must be on the modem's own USB device (checked in sysfs when both are
+plugged in; the webRTC dispatcher checks it at every start; not yet
+qualified on a real device).
+The directory of
+.B \-\-audio\-socket
+must belong to root or the user and be writable by no one else.
 .TP
 .BI "deactivate " N
 Removes the activation of instance

@@ -162,6 +162,27 @@ class DispatchExecTest : public ::testing::Test {
     WriteFile(root_ + "/proc/asound/card2/id", "Modem\n");
     Symlink("card2", root_ + "/proc/asound/Modem");
     WriteFile(root_ + "/proc/asound/card3/id", "Other\n");
+    WriteFile(root_ + "/proc/asound/card4/id", "Onboard\n");
+    Symlink("card4", root_ + "/proc/asound/Onboard");
+    // sysfs: SER1 (/dev/null) and card 2 on one USB device, SER2
+    // (/dev/zero) and card 3 on another, card 4 on PCI.
+    WriteFile(Sys() + "/devices/usb1/1-1/busnum", "1\n");
+    MakeDir(Sys() + "/devices/usb1/1-1/1-1:1.0", 0755);
+    MakeDir(Sys() + "/devices/usb1/1-1/1-1:1.2", 0755);
+    WriteFile(Sys() + "/devices/usb1/1-2/busnum", "1\n");
+    MakeDir(Sys() + "/devices/usb1/1-2/1-2:1.0", 0755);
+    MakeDir(Sys() + "/devices/usb1/1-2/1-2:1.2", 0755);
+    MakeDir(Sys() + "/devices/pci0/0000:00:1f.3", 0755);
+    Symlink(Sys() + "/devices/usb1/1-1/1-1:1.0",
+            Sys() + "/class/usbmisc/null/device");
+    Symlink(Sys() + "/devices/usb1/1-2/1-2:1.0",
+            Sys() + "/class/usbmisc/zero/device");
+    Symlink(Sys() + "/devices/usb1/1-1/1-1:1.2",
+            Sys() + "/class/sound/card2/device");
+    Symlink(Sys() + "/devices/usb1/1-2/1-2:1.2",
+            Sys() + "/class/sound/card3/device");
+    Symlink(Sys() + "/devices/pci0/0000:00:1f.3",
+            Sys() + "/class/sound/card4/device");
     MakeDir(root_ + "/virtuallte", 0755);
 
     for (int n : {1, 2}) {
@@ -175,6 +196,7 @@ class DispatchExecTest : public ::testing::Test {
   std::string Etc() { return root_ + "/etc"; }
   std::string Run() { return root_ + "/run/cuttlefish-virtuallte"; }
   std::string Dev() { return root_ + "/dev"; }
+  std::string Sys() { return root_ + "/sys"; }
   std::string Config(int n) {
     return root_ + "/home/cuttlefish_config_" + std::to_string(n) + ".json";
   }
@@ -256,6 +278,7 @@ class DispatchExecTest : public ::testing::Test {
         "CFVL_TEST_PREFIX=" + Prefix(),
         "CFVL_TEST_DEV_DIR=" + Dev(),
         "CFVL_TEST_PROC_DIR=" + root_ + "/proc",
+        "CFVL_TEST_SYS_DIR=" + Sys(),
         "CFVL_TEST_ETC_OWNER=" + std::to_string(geteuid()),
         "CFVL_TEST_RUN_OWNER=" + std::to_string(geteuid()),
         "CFVL_TEST_ROOT_GID=" + std::to_string(getegid()),
@@ -1021,6 +1044,47 @@ TEST_F(DispatchExecTest, MissingSoundCard) {
   Activate(1, DeviceActivation("7"));
   ExpectError(Run(WebRtcArgv(), Env(1, "t")),
               {"audio_device hw:7,0", "no sound card 7"}, "t");
+}
+
+// The webRTC dispatcher starts only with the activation's modem's own sound
+// card: another UE's, a card not on USB, or sysfs it cannot read is an
+// error, with no fallback.
+TEST_F(DispatchExecTest, AudioDeviceOfAnotherUeIsRefused) {
+  Activate(1, "user=tester\n" + Mbim("SER2") +
+                  "audio_device=hw:Modem,0\nallow_unqualified_host=true\n");
+  ExpectError(Run(WebRtcArgv(), Env(1, "t")),
+              {"audio_device hw:Modem,0", "belongs to the USB device",
+               "another UE's call audio"},
+              "t");
+}
+
+TEST_F(DispatchExecTest, AudioDeviceNotOnUsbIsRefused) {
+  Activate(1, DeviceActivation("Onboard"));
+  ExpectError(Run(WebRtcArgv(), Env(1, "t")),
+              {"sound card Onboard", "is not a USB device"}, "t");
+}
+
+TEST_F(DispatchExecTest, AudioDeviceWithoutSysfsIsRefused) {
+  Activate(1, DeviceActivation());
+  std::filesystem::remove(Sys() + "/class/usbmisc/null/device");
+  ExpectError(Run(WebRtcArgv(), Env(1, "t")),
+              {"cannot read the MBIM device null", "sysfs"}, "t");
+}
+
+// The audio socket's directory: only root or the activation's user may
+// write to it, and it must exist when webRTC starts.
+TEST_F(DispatchExecTest, AudioSocketInASharedDirectoryIsRefused) {
+  MakeDir(root_ + "/shared", 01777);
+  Activate(1, "user=tester\n" + Mbim() + "audio_socket=" + root_ +
+                  "/shared/audio.sock\nallow_unqualified_host=true\n");
+  ExpectError(Run(WebRtcArgv(), Env(1, "t")),
+              {"audio_socket", root_ + "/shared", "writable by its group or "
+               "by everyone"},
+              "t");
+  Activate(1, "user=tester\n" + Mbim() + "audio_socket=" + root_ +
+                  "/absent/audio.sock\nallow_unqualified_host=true\n");
+  ExpectError(Run(WebRtcArgv(), Env(1, "w")),
+              {"audio_socket", root_ + "/absent", "start VirtualLTE"}, "w");
 }
 
 TEST_F(DispatchExecTest, MissingManifest) {

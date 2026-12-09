@@ -384,6 +384,17 @@ class CliTest : public ::testing::Test {
     Symlink("/dev/null", Dev() + "/cuttlefish-virtuallte/deadbeef0001");
     Symlink("/dev/zero", Dev() + "/cuttlefish-virtuallte/deadbeef0002");
     MakeDir(Proc(), 0755);
+    // sysfs: modem 1 (/dev/null) on USB device 1-1, modem 2 (/dev/zero) on
+    // 1-2; PlugCard puts a sound card on one of them.
+    for (const char* usb : {"1-1", "1-2"}) {
+      WriteFile(Sys() + "/devices/usb1/" + usb + "/busnum", "1\n");
+      MakeDir(Sys() + "/devices/usb1/" + usb + "/" + usb + ":1.0", 0755);
+      MakeDir(Sys() + "/devices/usb1/" + usb + "/" + usb + ":1.2", 0755);
+    }
+    Symlink(Sys() + "/devices/usb1/1-1/1-1:1.0",
+            Sys() + "/class/usbmisc/null/device");
+    Symlink(Sys() + "/devices/usb1/1-2/1-2:1.0",
+            Sys() + "/class/usbmisc/zero/device");
 
     // The fake cvd.
     MakeDir(Fake(), 0755);
@@ -410,6 +421,7 @@ class CliTest : public ::testing::Test {
     host_.host.prefix = Prefix();
     host_.host.dev_dir = Dev();
     host_.host.proc_dir = Proc();
+    host_.host.sys_dir = Sys();
     host_.host.proc_locks = "/proc/locks";
     host_.host.etc_owner = geteuid();
     host_.host.run_owner = geteuid();
@@ -444,7 +456,17 @@ class CliTest : public ::testing::Test {
   std::string RunDir() { return root_ + "/run/cuttlefish-virtuallte"; }
   std::string Dev() { return root_ + "/dev"; }
   std::string Proc() { return root_ + "/proc"; }
+  std::string Sys() { return root_ + "/sys"; }
   std::string Fake() { return root_ + "/fake"; }
+  // Sound card <index>, id <id>, on modem <modem>'s USB device.
+  void PlugCard(int index, const std::string& id, int modem) {
+    const std::string card = "card" + std::to_string(index);
+    WriteFile(Proc() + "/asound/" + card + "/id", id + "\n");
+    Symlink(card, Proc() + "/asound/" + id);
+    const std::string usb = "1-" + std::to_string(modem);
+    Symlink(Sys() + "/devices/usb1/" + usb + "/" + usb + ":1.2",
+            Sys() + "/class/sound/" + card + "/device");
+  }
   std::string Serial(int n = 1) {
     return Dev() + "/cuttlefish-virtuallte/deadbeef000" + std::to_string(n);
   }
@@ -1402,9 +1424,8 @@ TEST_F(CliTest, ActivateRequiresAStableAlsaName) {
 }
 
 TEST_F(CliTest, StartNeedsAccessToTheSoundCard) {
-  // Card 2, id Modem, as /proc/asound shows it.
-  WriteFile(Proc() + "/asound/card2/id", "Modem\n");
-  Symlink("card2", Proc() + "/asound/Modem");
+  // Card 2, id Modem, as /proc/asound shows it, on modem 1's USB device.
+  PlugCard(2, "Modem", 1);
   AsAdmin();
   ASSERT_EQ(Run({"activate", "3", "--user=alice", "--mbim-device=" + Serial(),
                  "--audio-device=hw:CARD=Modem,DEV=0"}),
@@ -1448,6 +1469,71 @@ TEST_F(CliTest, StartNeedsAccessToTheAudioSocket) {
   EXPECT_NE(Err().find("cannot open " + socket), std::string::npos) << Err();
   EXPECT_NE(Err().find("audio_socket_mode"), std::string::npos) << Err();
   EXPECT_EQ(Calls().find("create"), std::string::npos) << Calls();
+}
+
+// An instance's call audio must be its own UE's: activate and check refuse
+// another modem's sound card, and a socket in a directory others can write.
+TEST_F(CliTest, ActivateRefusesAnotherModemsSoundCard) {
+  PlugCard(2, "UE_A", 1);
+  PlugCard(3, "UE_B", 2);
+  AsAdmin();
+  EXPECT_EQ(Run({"activate", "3", "--user=alice", "--mbim-device=" + Serial(1),
+                 "--audio-device=hw:CARD=UE_B,DEV=0"}),
+            kFailed);
+  EXPECT_NE(Err().find("another UE's call audio"), std::string::npos)
+      << Err();
+  EXPECT_FALSE(fs::exists(Etc() + "/instance-3.conf"));
+  ASSERT_EQ(Run({"activate", "3", "--user=alice", "--mbim-device=" + Serial(1),
+                 "--audio-device=hw:CARD=UE_A,DEV=0"}),
+            kOk)
+      << Err();
+  // The cards trade places (re-plugged): check reports it.
+  fs::remove(Sys() + "/class/sound/card2/device");
+  Symlink(Sys() + "/devices/usb1/1-2/1-2:1.2",
+          Sys() + "/class/sound/card2/device");
+  EXPECT_EQ(Run({"check"}), kFailed);
+  EXPECT_NE(Err().find("another UE's call audio"), std::string::npos)
+      << Err();
+}
+
+TEST_F(CliTest, ActivateWithAbsentCardWarnsThatPairingIsUnchecked) {
+  AsAdmin();
+  ASSERT_EQ(Run({"activate", "3", "--user=alice", "--mbim-device=" + Serial(1),
+                 "--audio-device=hw:CARD=Later,DEV=0"}),
+            kOk)
+      << Err();
+  EXPECT_NE(Err().find("was not checked to be the modem's own"),
+            std::string::npos)
+      << Err();
+}
+
+TEST_F(CliTest, ActivateRefusesASocketOthersCouldBind) {
+  MakeDir(root_ + "/shared", 01777);
+  AsAdmin();
+  EXPECT_EQ(Run({"activate", "3", "--user=alice", "--mbim-device=" + Serial(),
+                 "--audio-socket=" + root_ + "/shared/ue.sock"}),
+            kFailed);
+  EXPECT_NE(Err().find("writable by its group or by everyone"),
+            std::string::npos)
+      << Err();
+  EXPECT_FALSE(fs::exists(Etc() + "/instance-3.conf"));
+}
+
+// A hand-written file naming a kernel cdc-wdm node: check reports it.
+TEST_F(CliTest, CheckRefusesAKernelMbimName) {
+  WriteFile(Etc() + "/instance-3.conf",
+            "user=alice\nmbim_device=" + Dev() +
+                "/cdc-wdm0\naudio_socket=" + root_ + "/run/ue1.sock\n");
+  AsAdmin();
+  EXPECT_EQ(Run({"check"}), kFailed);
+  EXPECT_NE(Err().find("changes with the plug order"), std::string::npos)
+      << Err();
+  EXPECT_EQ(Run({"activate", "4", "--user=alice",
+                 "--mbim-device=" + Dev() + "/cdc-wdm1",
+                 "--audio-socket=" + root_ + "/run/ue2.sock"}),
+            kFailed);
+  EXPECT_NE(Err().find(Dev() + "/cuttlefish-virtuallte/"), std::string::npos)
+      << Err();
 }
 
 // ------------------------------------------------------------ Smaller

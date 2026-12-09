@@ -273,6 +273,37 @@ tl::expected<void, std::string> CheckAudioAccess(
   return {};
 }
 
+// The activation's call audio is its own UE's: the sound card on the
+// modem's USB device (audio_device), or a socket directory no other user
+// can write to (audio_socket). What cannot be checked yet (the modem, the
+// card or the socket's directory absent) is a warning: the webRTC
+// dispatcher checks it again, and refuses, at every start.
+tl::expected<void, std::string> CheckAudioOwnership(
+    const CliHost& host, const Io& io, const dispatch::Activation& a) {
+  const std::string n = std::to_string(a.instance);
+  if (a.transport == dispatch::AudioTransport::kDevice) {
+    if (!dispatch::ResolveMbimDevice(a) ||
+        !dispatch::ResolveAlsaCard(a.audio, host.host.proc_dir)) {
+      io.Warning("instance " + n + ": the modem or the sound card of " +
+                 a.audio + " is absent, so the card was not checked to be "
+                 "the modem's own; webRTC checks it, and refuses to start "
+                 "otherwise, once both are plugged in");
+      return {};
+    }
+    return dispatch::CheckAudioPairing(host.host, a);
+  }
+  auto checked = dispatch::CheckAudioSocketDir(host.host, a, false);
+  if (!checked) {
+    return tl::unexpected(checked.error());
+  }
+  if (!*checked) {
+    io.Warning("instance " + n + ": the directory of " + a.audio +
+               " does not exist yet, so it was not checked; webRTC checks "
+               "it, and refuses to start otherwise");
+  }
+  return {};
+}
+
 // ---------------------------------------------------------- Users
 
 bool RunAsAdmin(const CliHost& host) {
@@ -471,10 +502,13 @@ int Activate(const CliHost& host, const Io& io,
   }
   const std::string path = dispatch::ActivationPath(host.host, *instance);
   const std::string text = FormatActivation(request);
-  if (auto parsed =
-          dispatch::ParseActivation(host.host, path, text, *instance);
-      !parsed) {
+  auto parsed = dispatch::ParseActivation(host.host, path, text, *instance);
+  if (!parsed) {
     io.Error(parsed.error());
+    return kFailed;
+  }
+  if (auto own = CheckAudioOwnership(host, io, *parsed); !own) {
+    io.Error(own.error());
     return kFailed;
   }
   if (auto etc = dispatch::CheckEtcDir(host.host); !etc) {
@@ -647,6 +681,9 @@ int Check(const CliHost& host, const Io& io) {
       if (auto stable = CheckStableAlsaName(a.audio); !stable) {
         problem("instance " + n + ": " + stable.error());
       }
+    }
+    if (auto own = CheckAudioOwnership(host, io, a); !own) {
+      problem("instance " + n + ": " + own.error());
     }
     auto detected = dispatch::DetectNativeUnderActivation(host.host, instance);
     io.out << "instance " << n << ": user " << a.user << ", " << device

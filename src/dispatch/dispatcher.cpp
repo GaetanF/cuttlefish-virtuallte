@@ -310,9 +310,17 @@ tl::expected<ExecPlan, std::string> PlanDispatch(Role role, const Host& host,
                               ". Fix: plug in the call audio device, or "
                               "correct audio_device");
       }
+      // The card must be the activation's modem's own (no fallback).
+      if (auto paired = CheckAudioPairing(host, a); !paired) {
+        return tl::unexpected(paired.error());
+      }
       what_resource = "the sound card " + card->id + " (audio_device=" +
                       a.audio + ")";
     } else {
+      if (auto safe = CheckAudioSocketDir(host, a, /*must_exist=*/true);
+          !safe) {
+        return tl::unexpected(safe.error());
+      }
       what_resource = "the audio socket " + a.audio;
     }
     lock_resource = AudioLockName(a);

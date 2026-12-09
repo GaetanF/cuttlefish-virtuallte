@@ -135,7 +135,16 @@ local udev rule, for example in
 SUBSYSTEM=="sound", KERNEL=="card*", ATTRS{idVendor}=="2c7c", ATTRS{idProduct}=="0800", ATTRS{product}=="Virtual MBIM Modem", ATTRS{serial}=="deadbeef0001", ATTR{id}="VLTEue1"
 ```
 
-(an id: at most 15 letters, digits or `_`). The device nodes `/dev/snd/*`
+(an id: at most 15 letters, digits or `_`). Such a rule gives stable
+names; it is no longer what keeps the call audio on the right UE. The
+pairing is enforced: the webRTC dispatcher refuses to start when the card
+is not on the activation's modem's own USB device (`/sys/class/sound/
+card<N>/device` and `/sys/class/usbmisc/<cdc-wdm>/device`, the cdc-wdm
+node being where `--mbim-device` leads, have different USB devices), when
+the card is not a USB device, or when sysfs cannot be read; there is no
+fallback. `activate` refuses the same when the modem and the card are
+plugged in (a warning when either is absent), and `check` reports it.
+This check is not yet qualified on a real device. The device nodes `/dev/snd/*`
 belong to the group `audio`, mode `0660`; a user logged in at the seat also
 gets access, an ssh user does not. `create` and `start` refuse a user who
 cannot open the card's `/dev/snd/controlC<index>`, naming its group; a card
@@ -145,7 +154,18 @@ that is not there yet is a warning.
 group `virtuallte` (`[voice] audio_socket_mode` in its `ue.conf`; `0666`
 opens it to every local user). `create` and `start` refuse a user who
 cannot open it; a socket that is not there yet (VirtualLTE not running) is
-a warning.
+a warning. Its directory must belong to root or to the instance's user, and
+be writable by neither its group nor everyone (not `/tmp`): another user
+could bind the socket there first. `activate` and `check` refuse such a
+directory when it exists; the webRTC dispatcher refuses to start without
+it.
+
+**The MBIM modem** (`--mbim-device`) is given as the udev link of its
+serial, `/dev/cuttlefish-virtuallte/<serial>` (`ls -l
+/dev/cuttlefish-virtuallte/` lists the modems present). A kernel name such
+as `/dev/cdc-wdm0` changes with the plug order: `activate` refuses it, and
+`check`, the sync and the dispatchers refuse an activation file written
+by hand with one.
 
 ### When an instance counts as running
 
