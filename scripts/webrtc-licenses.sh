@@ -21,6 +21,16 @@
 # - texts that differ are an error, unless --update, which copies the found
 #   texts into build/webrtc/licenses/ (review the diff, then commit);
 # - the same for components.tsv and build/webrtc/components.tsv.
+#
+# Per architecture, build/webrtc/reference/<arch>/ records the graph that
+# architecture was reviewed with: repos.txt (the repositories, one per line)
+# and components.tsv. With a reference, the graph found must be exactly it
+# (--update rewrites it). Without one, this is the first run on that
+# architecture: the graph found is written as a proposed reference to
+# out/webrtc/<arch>/licenses/reference/, its difference with the arm64
+# reference is shown, and the exit status is 3 ("NEW-ARCH INVENTORY":
+# review it, then commit it as build/webrtc/reference/<arch>/ with
+# --update), never 0.
 set -euo pipefail
 
 usage() {
@@ -108,5 +118,33 @@ elif ! diff -u "$repo/build/webrtc/components.tsv" "$out/components.tsv" >&2; th
   status=1
 fi
 
-[[ $status -eq 0 ]] && echo "webRTC licence inventory: $(echo "$found" | wc -l) repositories, all listed"
+# The reference of this architecture.
+reference=$repo/build/webrtc/reference/$arch
+proposed=$out/reference
+mkdir -p "$proposed"
+echo "$found" | LC_ALL=C sort > "$proposed/repos.txt"
+cp "$out/components.tsv" "$proposed/components.tsv"
+if [[ $update == 1 ]]; then
+  mkdir -p "$reference"
+  cp "$proposed/repos.txt" "$proposed/components.tsv" "$reference/"
+elif [[ ! -d "$reference" ]]; then
+  echo "NEW-ARCH INVENTORY: no reference for $arch (build/webrtc/reference/$arch)." >&2
+  echo "The graph found is in $proposed; its difference with the arm64 reference:" >&2
+  for f in repos.txt components.tsv; do
+    diff -u "$repo/build/webrtc/reference/arm64/$f" "$proposed/$f" >&2 || true
+  done
+  echo "Review it (and the errors above, if any), then run $0 $arch --update" \
+       "and commit build/webrtc/: a new architecture's inventory is never" \
+       "accepted without review." >&2
+  exit 3
+else
+  for f in repos.txt components.tsv; do
+    if ! diff -u "$reference/$f" "$proposed/$f" >&2; then
+      echo "error: the $arch graph differs from build/webrtc/reference/$arch/$f (--update)" >&2
+      status=1
+    fi
+  done
+fi
+
+[[ $status -eq 0 ]] && echo "webRTC licence inventory ($arch): $(echo "$found" | wc -l) repositories, all listed, as the $arch reference"
 exit $status

@@ -45,7 +45,9 @@ One run builds and qualifies the whole amd64 set, both releases.
 architecture (the package tests install it); `<android-cuttlefish clone>`
 is a Git clone of `google/android-cuttlefish` with the `v1.59.3` tag (the
 compatibility check reads its sources). `--dry-run` prints every step and
-its command and runs nothing. Options after the two arguments go to
+its command and runs nothing. `--keep-scratch` keeps the scratch directory
+of the upgrade packages, which is otherwise removed at exit when the run
+made it with `mktemp -d`. Options after the two arguments go to
 `build-webrtc.sh`, for example `--upstream /path/to/android-cuttlefish` to
 fetch from a local clone instead of GitHub (`build-info.txt` still records
 `https://github.com/google/android-cuttlefish` and the pinned commit, which
@@ -53,8 +55,9 @@ the clone must have).
 
 The script checks that it runs on Linux, that the Docker daemon has the
 host's architecture, that Landlock is enabled, that this is not a
-Cuttlefish host, that both arguments exist and that the checkout is
-committed. Then, in this order:
+Cuttlefish host, that both arguments exist, that the VirtualLTE package is
+of the host's architecture (`dpkg-deb -f <deb> Architecture`, before
+anything is built) and that the checkout is committed. Then, in this order:
 
 1. `scripts/build-webrtc.sh amd64`: the patched webRTC and the tests of its
    Bazel package, `out/webrtc/amd64/` (see `docs/webrtc-patch.md`). It
@@ -68,10 +71,16 @@ committed. Then, in this order:
    releases, as upstream builds `cuttlefish-base`;
 2. `scripts/webrtc-licenses.sh amd64`: the licence inventory of that
    webRTC, in check mode. The dependency graph of the amd64 build must be
-   exactly `build/webrtc/licenses.txt` (made on arm64), with the same
-   texts and the same versions and origins (`build/webrtc/components.tsv`,
-   for the SBOM); any repository added or gone stops the script. Then
-   review the graph for NVIDIA components as on arm64 (below);
+   exactly `build/webrtc/licenses.txt`, with the same texts and the same
+   versions and origins (`build/webrtc/components.tsv`, for the SBOM), and
+   exactly amd64's own reference, `build/webrtc/reference/amd64/`
+   (`repos.txt`, `components.tsv`). The first run has no amd64 reference
+   (only arm64's exists): it writes the graph found to
+   `out/webrtc/amd64/licenses/reference/`, shows its difference with
+   arm64's, and the step reads **NEW-ARCH INVENTORY — review before
+   release**. That is a must-review result, not a pass: the run goes on
+   with step 3 and exits nonzero. Review it as below, then commit it with
+   `scripts/webrtc-licenses.sh amd64 --update` and run again;
 3. `scripts/test.sh <release> amd64` for bookworm and trixie: the modem's
    unit tests, both passes (as the user, then the `root`-labelled ones as
    root), with the sandbox tests required (native),
@@ -83,8 +92,10 @@ committed. Then, in this order:
    embedded-library gate and lintian;
 5. for each release: the test upgrade package, made by
    `scripts/make-upgrade-deb.sh` in a scratch clone outside the
-   repository, in `$CFVL_SCRATCH/upgrade/<release>/` or a new `mktemp -d`
-   directory the run names (a `+deb12u<n+1>` changelog entry
+   repository, in `<scratch>/upgrade/<release>/`, where `<scratch>` is a
+   new directory under `$CFVL_SCRATCH` at every run (so a reused
+   `CFVL_SCRATCH` never holds a previous run's clones), or a new `mktemp -d`
+   directory the run names and removes at exit unless `--keep-scratch` (a `+deb12u<n+1>` changelog entry
    committed in that clone only; never in this repository, never
    released), then `package-install-test.sh`, `lifecycle-test.sh` (with
    that upgrade package), `coexistence-test.sh`, `piuparts-test.sh` and
@@ -92,11 +103,14 @@ committed. Then, in this order:
    (`docs/packaging.md`, "Tests of the package"). These need network
    access for apt.
 
-Steps 1 to 4 stop the run at the first failure; in step 5 a failed test is
-recorded and the others still run. The run ends with a table of every
-step and its result (`out/native-amd64/summary.md`) and
-`out/native-amd64/SHA256SUMS` (the `.deb`, `-dbgsym` `.deb`, `.buildinfo`,
-`.changes` and SBOM of each release); the logs are in
+Steps 1 to 4 stop the run at the first failure (step 2's NEW-ARCH
+INVENTORY excepted); in step 5 a failed test is recorded and the others
+still run. At exit, whatever happened (an early abort included), the run
+writes a table of every step and its result (`out/native-amd64/summary.md`;
+an abort shows as `(aborted)`) and `out/native-amd64/SHA256SUMS` (webRTC,
+and the `.deb`, `-dbgsym` `.deb`, `.buildinfo`, `.changes` and SBOM of
+each release, as far as this run built them; paths relative to `out/`);
+the logs are in
 `out/native-amd64/logs/`, the tests' evidence in
 `out/native-amd64/evidence/<release>/`. The exit status is 0 only when
 every step passed.
@@ -116,10 +130,13 @@ only adds entries, and commit it as `build/webrtc/MODULE.bazel.lock`; then
 build arm64 again with it, so that both artefacts come from the same
 lockfile (`docs/webrtc-patch.md`).
 
-If step 2 fails, the amd64 graph differs from arm64's: run
+If step 2 reports NEW-ARCH INVENTORY or fails, the amd64 graph is new or
+differs: review `out/webrtc/amd64/licenses/reference/` and the difference
+shown in `out/native-amd64/logs/licences.log`, run
 `scripts/webrtc-licenses.sh amd64 --update` and review the change to
-`build/webrtc/licenses/`, add or remove the repositories in
-`build/webrtc/licenses.txt` and `debian/copyright`, and commit; the
+`build/webrtc/` (the texts, and the new `reference/amd64/`), add or remove
+the repositories in `build/webrtc/licenses.txt` and `debian/copyright`,
+and commit; the
 package's lintian gate (`docs/licenses.md`) checks the result again. No
 repository under an NVIDIA proprietary licence may appear: check with
 

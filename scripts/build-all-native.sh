@@ -3,14 +3,17 @@
 # releases, in one run, on a dedicated native Debian build host with Docker
 # (docs/building-amd64-native.md):
 #
-#   build-all-native.sh [--dry-run] <virtuallte .deb> <upstream clone>
-#                       [build-webrtc.sh options]
+#   build-all-native.sh [--dry-run] [--keep-scratch] <virtuallte .deb>
+#                       <upstream clone> [build-webrtc.sh options]
 #
 #   <virtuallte .deb>  VirtualLTE's lab package of this architecture, for
 #                      the package tests;
 #   <upstream clone>   a Git clone of google/android-cuttlefish with the
 #                      v1.59.3 tag, for the compatibility check;
-#   --dry-run          print the steps and their commands, run nothing.
+#   --dry-run          print the steps and their commands, run nothing;
+#   --keep-scratch     keep the scratch directory of the upgrade packages
+#                      (removed at exit by default when it is a new
+#                      mktemp -d directory).
 #
 # In this order, stopping at the first failure up to step 4:
 #
@@ -21,7 +24,12 @@
 #      cuttlefish-base;
 #   2. its licence inventory (scripts/webrtc-licenses.sh, check mode): the
 #      dependency graph of this architecture must be exactly
-#      build/webrtc/licenses.txt, with the same texts and components.tsv;
+#      build/webrtc/licenses.txt, with the same texts and components.tsv,
+#      and this architecture's reference build/webrtc/reference/<arch>/.
+#      Without a reference (the first run on an architecture), the graph
+#      found is written out with its difference to arm64's, the step is
+#      "NEW-ARCH INVENTORY — review before release", the run goes on with
+#      step 3 and exits nonzero;
 #   3. the modem's unit tests, both passes (as the user, then the "root"
 #      ones), for bookworm and trixie (scripts/test.sh), the sandbox tests
 #      required: on a native host they fail, never skip;
@@ -29,17 +37,21 @@
 #      its unit tests, scripts/check-package.sh (files, licences, SBOM),
 #      the embedded-library gate and lintian;
 #   5. for each release, the test upgrade package (scripts/make-upgrade-deb.sh,
-#      in a scratch clone outside the repository, under CFVL_SCRATCH or a
-#      new mktemp -d directory, never committed),
+#      in a scratch clone outside the repository: a new directory under
+#      CFVL_SCRATCH, or a new mktemp -d directory, never committed),
 #      then the package tests: install, lifecycle, coexistence, piuparts,
 #      and the 1.59.3 compatibility check. A failed test is recorded and the
 #      others still run.
 #
-# Then a summary table (out/native-<arch>/summary.md) and
-# out/native-<arch>/SHA256SUMS (the .deb, dbgsym, .buildinfo, .changes and
-# SBOM of each release). Logs: out/native-<arch>/logs/; the tests' evidence:
-# out/native-<arch>/evidence/<release>/. Exit status 0 only when every step
-# passed.
+# At exit, whatever happened (also on an early abort): a summary table
+# (out/native-<arch>/summary.md) and out/native-<arch>/SHA256SUMS (webRTC,
+# and the .deb, dbgsym, .buildinfo, .changes and SBOM of each release, as
+# far as this run built them; paths relative to out/). Logs: out/native-<arch>/logs/; the tests'
+# evidence: out/native-<arch>/evidence/<release>/. Exit status 0 only when
+# every step passed.
+#
+# The VirtualLTE package must be of the host's architecture: checked
+# before anything is built.
 #
 # The tree must be committed (package.sh refuses uncommitted changes). The
 # architecture is the host's. The 1.59.3 check installs cuttlefish-base from
@@ -53,15 +65,17 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 [--dry-run] <virtuallte .deb> <upstream clone> [build-webrtc.sh options]" >&2
+  echo "usage: $0 [--dry-run] [--keep-scratch] <virtuallte .deb> <upstream clone> [build-webrtc.sh options]" >&2
   exit 2
 }
 
 dry_run=0
-if [[ "${1:-}" == --dry-run ]]; then
-  dry_run=1
+keep_scratch=0
+while [[ "${1:-}" == --dry-run || "${1:-}" == --keep-scratch ]]; do
+  [[ "$1" == --dry-run ]] && dry_run=1
+  [[ "$1" == --keep-scratch ]] && keep_scratch=1
   shift
-fi
+done
 [[ $# -ge 2 ]] || usage
 vlte_deb=$1
 upstream_clone=$2
@@ -113,6 +127,13 @@ host_checks() {
     echo "error: no VirtualLTE package $vlte_deb" >&2
     exit 1
   fi
+  local deb_arch
+  deb_arch=$(dpkg-deb -f "$vlte_deb" Architecture 2>/dev/null) || deb_arch=
+  if [[ "$deb_arch" != "$arch" ]]; then
+    echo "error: $vlte_deb is a package for ${deb_arch:-an unknown architecture}," \
+         "not $arch: give VirtualLTE's $arch package" >&2
+    exit 1
+  fi
   if ! git -C "$upstream_clone" rev-parse -q --verify "refs/tags/${compat[2]}" > /dev/null; then
     echo "error: $upstream_clone has no tag ${compat[2]}" >&2
     exit 1
@@ -136,9 +157,42 @@ summary() {
   done
 }
 
+# The summary and the checksums, written at exit whatever happened.
+finished=0
+scratch=
+scratch_is_new=0
+# What this run built (newer than its start stamp), paths relative to out/.
+checksums() (
+  cd "$repo/out" || exit 0
+  find "webrtc/$arch" -maxdepth 1 -type f -name webRTC -newer "$native/.started" 2>/dev/null \
+    | while read -r f; do sha256sum "$f"; done
+  for distro in "${distros[@]}"; do
+    [[ -d "deb/$distro-$arch" ]] || continue
+    find "deb/$distro-$arch" -maxdepth 1 -type f -newer "$native/.started" \
+      \( -name '*.deb' -o -name '*.buildinfo' -o -name '*.changes' -o -name '*.spdx.json' \) \
+      | sort | while read -r f; do sha256sum "$f"; done
+  done
+)
+at_exit() {
+  local status=$?
+  if [[ $finished == 0 ]]; then
+    results+=("(aborted)|-|FAIL (exit $status)|-")
+  fi
+  checksums > "$native/SHA256SUMS" || true
+  echo
+  summary | tee "$native/summary.md"
+  if [[ -n "$scratch" && $scratch_is_new == 1 && $keep_scratch == 0 ]]; then
+    rm -rf "$scratch"
+  elif [[ -n "$scratch" ]]; then
+    echo "scratch kept: $scratch"
+  fi
+  echo "checksums: $native/SHA256SUMS"
+}
+
 # run <must pass: 1|0> <step> <release|-> <command...>: runs the command, its
 # output in logs/<step>[-<release>].log, and records the result. A failed
-# step that must pass ends the run.
+# step that must pass ends the run. The licence step's status 3 (a new
+# architecture's inventory) is recorded for review, and the run goes on.
 run() {
   local must=$1 name=$2 release=$3
   shift 3
@@ -152,14 +206,18 @@ run() {
   local status=0
   "$@" > "$log" 2>&1 || status=$?
   local verdict=PASS
-  if [[ $status -ne 0 ]]; then
+  if [[ $name == licences && $status -eq 3 ]]; then
+    verdict="NEW-ARCH INVENTORY — review before release"
+    failed=1
+    status=0
+  elif [[ $status -ne 0 ]]; then
     verdict="FAIL (exit $status)"
     failed=1
   fi
   results+=("$name|$release|$verdict|${log#"$repo"/}")
   echo "    $verdict"
   if [[ $status -ne 0 && $must == 1 ]]; then
-    summary
+    finished=1
     echo "error: $name $release failed: see $log" >&2
     exit 1
   fi
@@ -168,17 +226,22 @@ run() {
 # The upgrade packages' clones: outside the repository (make-upgrade-deb.sh
 # refuses a directory inside it).
 if [[ $dry_run == 1 ]]; then
-  scratch=${CFVL_SCRATCH:-<a new mktemp -d directory>}
+  scratch="<a new directory under ${CFVL_SCRATCH:-a new mktemp -d directory}>"
   echo "build-all-native.sh --dry-run: $arch, ${distros[*]}; the host checks, then:"
 else
-  host_checks
   rm -rf "$native"
   mkdir -p "$logs" "$native/evidence"
+  touch "$native/.started"
+  trap at_exit EXIT
+  host_checks
+  # A new directory every run: a reused one would hold the last run's
+  # clones, which make-upgrade-deb.sh refuses.
   if [[ -n "${CFVL_SCRATCH:-}" ]]; then
-    scratch=$CFVL_SCRATCH
-    mkdir -p "$scratch"
+    mkdir -p "$CFVL_SCRATCH"
+    scratch=$(mktemp -d "$CFVL_SCRATCH/run-$arch.XXXXXX")
   else
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/cfvl-native-$arch.XXXXXX")
+    scratch_is_new=1
   fi
   echo "upgrade packages' scratch clones: $scratch"
 fi
@@ -222,22 +285,9 @@ if [[ $dry_run == 1 ]]; then
   exit 0
 fi
 
-# The checksums of what was built, per release.
-(
-  cd "$repo/out/deb"
-  for distro in "${distros[@]}"; do
-    find "$distro-$arch" -maxdepth 1 -type f \
-      \( -name '*.deb' -o -name '*.buildinfo' -o -name '*.changes' -o -name '*.spdx.json' \) \
-      | sort | while read -r f; do sha256sum "$f"; done
-  done
-) > "$native/SHA256SUMS"
-
-echo
-summary | tee "$native/summary.md"
-echo
+finished=1
 echo "webRTC:    $repo/out/webrtc/$arch/"
 echo "packages:  $repo/out/deb/<release>-$arch/"
-echo "checksums: $native/SHA256SUMS"
 if [[ $failed != 0 ]]; then
   echo "error: a step failed (table above)" >&2
   exit 1

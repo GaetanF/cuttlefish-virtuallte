@@ -14,6 +14,7 @@ inventory lives and how to regenerate it when webRTC is rebuilt.
 | `build/webrtc/licenses.txt` | the inventory: one line per Bazel repository of webRTC's dependency graph, with the name of its texts, its kind, the names lintian gives it, and its DEP-5 licence (or why it is not in the binary) |
 | `build/webrtc/licenses/<name>/` | the licence files of each component, as found in its sources (kind `auto`), or written here when its sources have none (kind `manual`: `llvm-runtime`, `nv-codec-headers`) |
 | `build/webrtc/components.tsv` | for the SBOM: each repository of the inventory with its version (or commit), download location, checksum and where that comes from (the lockfile's registry `source.json`, or the `http_archive`, `git_repository` or `git_override` in upstream's `*.MODULE.bazel`), written by `scripts/webrtc-components.py` |
+| `build/webrtc/reference/<arch>/` | the graph each architecture was reviewed with: `repos.txt` (its repositories) and `components.tsv`; arm64's exists, amd64's is written by its first reviewed run |
 | `debian/copyright` | one `Files: build/webrtc/licenses/<name>/*` stanza per component, with its copyright holders and licence, and one `License:` paragraph per licence |
 
 The package installs the texts in
@@ -75,8 +76,13 @@ patches or a new lockfile:
 
 Both architectures build from the same lockfile, but the graph may differ
 by architecture (assembly sources, for example): `licenses.txt` covers both,
-and the check runs for each architecture rebuilt. The current inventory was
-made from the arm64 graph.
+and the check runs for each architecture rebuilt. Each architecture's graph
+must also be exactly its own reference, `build/webrtc/reference/<arch>/`.
+An architecture without one (the first run on it) is never a pass: the
+script writes the graph found to `out/webrtc/<arch>/licenses/reference/`,
+shows its difference with arm64's, and exits 3 ("NEW-ARCH INVENTORY");
+after review, `--update` commits it as that architecture's reference. The
+current inventory was made from the arm64 graph.
 
 ## SBOM
 
