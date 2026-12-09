@@ -87,6 +87,10 @@ known=$(awk '!/^#/ && NF && $4 != "-" {print $4}' src/build/webrtc/licenses.txt 
 found=$(as_user lintian --tags embedded-library --show-overrides "$deb" \
   | sed -nE 's/^[EWIO]: [^ ]+: embedded-library ([^ ]+) .*/\1/p' | sort -u)
 echo "lintian finds embedded:" $found
+# The overrides expect some: none found means the tags were not read.
+if [[ -z "$found" ]] && grep -q '^embedded-library' src/debian/cuttlefish-virtuallte.lintian-overrides; then
+  fail "lintian reports no embedded library, but the overrides expect some: the check reads nothing"
+fi
 unlisted=$(comm -13 <(echo "$known") <(echo "$found"))
 [[ -z "$unlisted" ]] \
   || fail "lintian finds embedded libraries the licence inventory does not list: $unlisted (build/webrtc/licenses.txt, docs/licenses.md)"
