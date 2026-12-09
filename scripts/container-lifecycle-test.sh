@@ -203,7 +203,8 @@ cf=$(apt-cache madison cuttlefish-base | awk '$3 ~ /^1\.57\.15/ {print $3; exit}
 [[ -n "$cf" ]] || { fail "cuttlefish-base 1.57.15 is in the repository"; finish; }
 apt-get install -y "cuttlefish-base=$cf" "cuttlefish-user=$cf" "$vlte" \
   > /out/apt-install-official.log 2>&1
-check "apt installs cuttlefish-base $cf, cuttlefish-user $cf and $(basename "$vlte")" test $? -eq 0
+status=$?
+check "apt installs cuttlefish-base $cf, cuttlefish-user $cf and $(basename "$vlte")" test "$status" -eq 0
 verify_all official
 getent group kvm >/dev/null || groupadd --system kvm
 useradd -m -s /bin/bash -G cvdnetwork,kvm alice
@@ -211,7 +212,8 @@ snapshot > "$state/snapshot-before.txt"
 cp "$state/snapshot-before.txt" /out/snapshot-before.txt
 before=$(unit_prop ExecMainStartTimestampMonotonic)
 apt_ours /out/apt-install.log "$ours"
-check "apt installs $(basename "$ours")" test $? -eq 0
+status=$?
+check "apt installs $(basename "$ours")" test "$status" -eq 0
 check "... without a WARNING or NOTE" \
   bash -c "! grep -q 'cuttlefish-virtuallte: \(WARNING\|NOTE\)' /out/apt-install.log"
 dpkg-query -W cuttlefish-base cuttlefish-user virtuallte cuttlefish-virtuallte \
@@ -417,8 +419,9 @@ from=$(pkg_version cuttlefish-virtuallte)
 before=$(unit_prop ExecMainStartTimestampMonotonic)
 inode_before=$(stat -c %i $prefix/bin/modem_simulator)
 apt_ours /out/apt-upgrade.log "$upgrade"
+status=$?
 check "apt upgrades $from to $(pkg_version cuttlefish-virtuallte)" \
-  bash -c "test $? -eq 0 && dpkg --compare-versions '$(pkg_version cuttlefish-virtuallte)' gt '$from'"
+  bash -c "test $status -eq 0 && dpkg --compare-versions '$(pkg_version cuttlefish-virtuallte)' gt '$from'"
 check "... without a WARNING" no_warning /out/apt-upgrade.log
 check "... the unit ran and exited 0" \
   bash -c "[[ \$(systemctl show -p ExecMainStartTimestampMonotonic --value $UNIT) != $before && \$(systemctl show -p ExecMainStatus --value $UNIT) == 0 ]]"
@@ -436,8 +439,9 @@ ldd_all upgraded
 
 step "rollback (downgrade)"
 apt_ours /out/apt-downgrade.log --allow-downgrades "$ours"
+status=$?
 check "apt downgrades to $(pkg_version cuttlefish-virtuallte)" \
-  bash -c "test $? -eq 0 && test '$(pkg_version cuttlefish-virtuallte)' = '$from'"
+  bash -c "test $status -eq 0 && test '$(pkg_version cuttlefish-virtuallte)' = '$from'"
 check "... without a WARNING" no_warning /out/apt-downgrade.log
 check "... the farm made by this version verifies again" \
   as_alice cuttlefish-virtuallte-farm verify "$farm"
