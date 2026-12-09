@@ -406,6 +406,11 @@ launcher (a host package without the substitution marker keeps its own
 cuttlefish-base, remove and gc, deactivate. Results go to
 `out/cli-it-<release>-<arch>/`.
 
+`scripts/coexistence-test.sh` runs a native group and a VirtualLTE group of
+two users side by side with the installed packages, and
+`scripts/lifecycle-test.sh` the package's install, upgrade and removal
+under systemd ([packaging.md](packaging.md), "Tests of the package").
+
 The units, the tmpfiles.d entry and the udev rule are checked with
 `systemd-analyze verify`, `systemd-tmpfiles --create` and, from systemd 253
 (trixie), `udevadm verify`; the sync unit was run under systemd on bookworm

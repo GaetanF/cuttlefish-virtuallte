@@ -197,6 +197,14 @@ conflict with the official file. The dispatcher runs it by that path.
 | trixie | amd64 | 1.32.0 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time; run before the call audio state socket tests were added, not re-run since), start-up smoke test. amd64 sandbox: verified on native amd64 only — pending. | no |
 | trixie + libmbim 1.31.2 (Ubuntu build) | arm64 | 1.31.2 | yes | unit tests (35 ctest tests: 34 gtest binaries with 784 cases, sandbox tests included and required, none skipped, and the release dispatcher check; 203 of the cases are the dispatchers', 6 of them in the root pass, 41 the farm generator's, 2 of them in the root pass, and 55 the management CLI's, 4 of them in the root pass) | no |
 
+The Debian packages (`docs/packaging.md`):
+
+| Release | Arch | Built | Tested | Qualified |
+|---|---|---|---|---|
+| bookworm | arm64 | yes | in containers, with the official cuttlefish-base and cuttlefish-user 1.57.15 and VirtualLTE's 0.3.0+mbimsim1: install test, lifecycle test under systemd (install, reinstall, the postinst's systemd paths, a reboot, upgrade, rollback, upgrade with a modem running, remove and purge with and without it, reinstall after purge), coexistence of a native and a VirtualLTE group, piuparts (`docs/packaging.md`, "Tests of the package"); no KVM, no Android guest, no VirtualLTE device | no |
+| trixie | arm64 | yes | the same | no |
+| bookworm, trixie | amd64 | no: native amd64 host pending | no | no |
+
 The patched webRTC (`docs/webrtc-patch.md`), built with Bazel on bookworm
 and run on bookworm and trixie:
 

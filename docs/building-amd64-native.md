@@ -61,7 +61,7 @@ whole script for `trixie` also works, and rebuilds webRTC).
 
 Then, with network access for apt, the install test of each package:
 `scripts/package-install-test.sh <distro> amd64 <virtuallte_*_amd64.deb>`
-(`docs/packaging.md`, "Install test").
+(`docs/packaging.md`, "Tests of the package").
 
 Any failure stops the script with a non-zero status. Options after the
 distribution go to `build-webrtc.sh`, for example

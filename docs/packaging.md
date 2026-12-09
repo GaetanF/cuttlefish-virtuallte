@@ -226,7 +226,14 @@ after the removal, the farms are plain directories under
 `~/.local/share/cuttlefish-virtuallte/farms` that the user may delete
 (`chmod -R u+w` first: farms are read-only).
 
-## Install test
+## Tests of the package
+
+Four container tests, each on one release and architecture, with the
+official `cuttlefish-base` and `cuttlefish-user` 1.57.15 from the Cuttlefish
+APT repository and VirtualLTE's package (network needed for apt). Every
+check prints `PASS` or `FAIL`; the exit status is the number of failures.
+
+### Install test
 
 ```
 scripts/package-install-test.sh <bookworm|trixie> <arm64|amd64> <virtuallte_*.deb>
@@ -254,9 +261,124 @@ APT repository, VirtualLTE's package and ours in one apt run, then checks:
   deleted, the group kept, the official packages still installed.
 
 systemd is not PID 1 in the container and udev does not run there: the
-postinst takes its no-systemd path (the sync run directly) and skips udev.
-The systemd path (`deb-systemd-invoke start`, the unit's exit status) and
-the udev reload and trigger need a real host.
+postinst takes its no-systemd path (the sync run directly) and skips udev,
+as in a chroot. The lifecycle test covers the systemd path.
+
+### Lifecycle test
+
+```
+scripts/lifecycle-test.sh <bookworm|trixie> <arm64|amd64> <virtuallte_*.deb> <upgrade .deb>
+```
+
+On a Debian host with systemd as PID 1: the `cfvl-systemd:<release>` image
+(`build/docker/Dockerfile.systemd`: Debian with systemd, udev's tools and
+no `policy-rc.d`), container `cfvl-lc-<release>-<arch>` (`--rm`). Docker
+mounts the cgroup tree read-only in a private cgroup namespace, where
+systemd cannot start, so the container shares the host's cgroup namespace
+with `/sys/fs/cgroup` read-write, `/run` and `/run/lock` on tmpfs. It gets
+`CAP_SYS_ADMIN`, without which systemd silently skips the unit's mount
+namespace (`ProtectSystem=strict` and the rest; the test checks that the
+sandbox applies), and `CAP_SYS_PTRACE`, to read the user's modem's
+`/proc/<pid>/exe`; not `--privileged`. `dpkg -V` on every package and `ldd`
+on every ELF file of ours and VirtualLTE's follow each step. Each step is a
+`CELL` of `out/lifecycle-<release>-<arch>/matrix.txt`:
+
+1. **Install**: the official packages and VirtualLTE's, then ours, in a
+   second apt run (the file list in between is the reference for the purge
+   below). The postinst starts the unit (`deb-systemd-invoke`); it exits 0,
+   with no WARNING or NOTE; the unit is enabled, `systemd-analyze verify`
+   clean.
+2. **Boot ordering**: `systemctl list-dependencies`: after
+   `systemd-tmpfiles-setup.service` and `local-fs.target`, before
+   `cuttlefish-host-resources` and `cuttlefish-operator`, wanted by
+   `multi-user.target`.
+3. **udev**: `udevadm verify` (trixie; bookworm's systemd 252 has none);
+   `udevadm test` on a device that is not VirtualLTE's (`/sys/class/mem/null`):
+   the rule is read and leaves it alone. A container has no udev daemon and
+   no VirtualLTE device, so the rule's matching, link, group and unit start
+   are not tested.
+4. An activation, and a user's VirtualLTE group (`cvd-virtuallte create
+   --nostart`, the real cvd).
+5. **Reinstall**: no WARNING, the unit ran again.
+6. **The postinst's other paths**: an invalid activation (the unit exits 1;
+   the WARNING for status 1 names `journalctl -u`; the package is
+   configured); the unit disabled, then masked, by the administrator, then
+   its start denied by a `policy-rc.d`: each time the NOTE that the sync
+   did not run, the unit not run, the administrator's state kept.
+7. **Reboot** (the container restarted: `/run` empty again): tmpfiles.d
+   makes `/run/cuttlefish-virtuallte` and `locks/` with their modes, the
+   sync starts after `systemd-tmpfiles-setup.service` has finished
+   (monotonic timestamps), exits 0, and makes the instance's lock files
+   for its activation.
+8. **Upgrade** to the test upgrade package (below): the unit ran, exit 0,
+   still enabled, the activation kept, the group's farm stale.
+9. **Rollback** to the tested package (`--allow-downgrades`): the farm
+   verifies again.
+10. **Upgrade with a VirtualLTE instance running**: the group's modem
+    started as run_cvd starts it (the farm's `bin/modem_simulator` with a
+    listening socket; our dispatcher takes the lock files and runs our
+    modem on a stand-in MBIM device), and the activation changed by the
+    administrator meanwhile. The upgrade succeeds with the WARNING for sync
+    status 2 (the unit's `ExecMainStatus` is 2); the modem keeps running
+    from its old inode, holding its locks.
+11. **Remove** with it running: the prerm NOTE, the unit masked, the
+    modem still running; **purge**: the WARNING, `/etc/cuttlefish-virtuallte`
+    and `/run/cuttlefish-virtuallte` kept.
+12. The instance stopped, **install over the leftovers**; **remove** and
+    **purge** with nothing running: both directories deleted, the unit
+    neither enabled nor masked, the group kept; after `apt-get autoremove
+    --purge`, the file list (outside homes, `/var/tmp`, logs and caches;
+    names, types, modes, owners) is the one before the first installation.
+13. **Reinstall after the purge**.
+
+**A test upgrade package.** The upgrade needs the same package with a
+higher version. Make it in a scratch clone, never in this repository: add
+a changelog entry `<version>+deb12u<n+1>` (bookworm; `package.sh` derives
+trixie's `+deb13u<n+1>`) on top of the released one, commit it there, copy
+`out/webrtc/<arch>/` in, and run `scripts/package.sh` (with
+`DEB_BUILD_OPTIONS=nocheck` if the tests already passed on the same
+source). Never release it.
+
+### Coexistence test
+
+```
+scripts/coexistence-test.sh <bookworm|trixie> <arm64|amd64> <virtuallte_*.deb>
+```
+
+The installed packages, two users and the real cvd: bob makes a native
+group (instance 1, no activation) with `cvd`, alice a VirtualLTE group
+(instance 3) with `cvd-virtuallte`, one after the other, then both at once;
+both `cvd start` at once (each stops at the official `assemble_cvd`: no
+images, no KVM). Then both modems run at the same time, started as run_cvd
+starts them. Checks: the native group's `bin/modem_simulator`, `webRTC`
+and `run_cvd` lead to the official binaries and no dispatcher is reachable
+from its host tools; its modem process is the official binary with no
+`MODEM_` variable; the VirtualLTE group's farm leads to our dispatchers,
+its modem process is ours, holds its lock files and has the activation's
+MBIM device; the farm runs the official modem for an instance that is not
+activated; `cvd-virtuallte status` sees the lock held and no "running
+native"; `/usr/lib/cuttlefish-common` unchanged (names, modes, owners,
+sizes, inodes, mtimes, links, file capabilities) and `dpkg -V` clean on the
+four packages. Container `cfvl-coexist-<release>-<arch>` (`--rm`,
+`CAP_SYS_PTRACE` for `/proc/<pid>/exe`); results in
+`out/coexist-<release>-<arch>/`.
+
+### piuparts
+
+```
+scripts/piuparts-test.sh <bookworm|trixie> <arm64|amd64> <virtuallte_*.deb>
+```
+
+piuparts in a `debian:<release>` container (`--rm`, `CAP_SYS_ADMIN` for
+its chroot's mounts; not `--privileged`), on a chroot made by debootstrap
+with systemd and `ca-certificates` (to reach the HTTPS repository):
+installs VirtualLTE's package and ours with their dependencies, removes
+and purges everything, and lists what is left. The official packages alone
+leave some directories (`/var/tmp/cvd/`, `/var/tmp/cvd/lock/` from `cvd`,
+and `/var/empty/`), so piuparts runs on them first; the test fails on any
+file left with ours that is not left without them. Its upgrade test is not
+run (the package is in no archive): the lifecycle test covers upgrades.
+Results in `out/piuparts-<release>-<arch>/`.
 
 ## Not in the package
 
