@@ -578,10 +578,12 @@ tl::expected<void, std::string> Build(const Plan& plan,
   }
   // The rename into place must not publish entries still in flight.
   const int fd = open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if (fd >= 0) {
-    syncfs(fd);
-    close(fd);
+  if (fd < 0 || syncfs(fd) != 0) {
+    const std::string error = Errno(path + ": syncfs");
+    if (fd >= 0) close(fd);
+    return tl::unexpected(error);
   }
+  close(fd);
   return {};
 }
 
@@ -1124,6 +1126,8 @@ tl::expected<Refreshed, std::string> RefreshFarm(const FarmHost& host,
   }
   if (hook) hook("exchanged");
   refreshed.changed = true;
+  // The exchange itself, durable before "refreshed" is said.
+  fsync(farms_fd);
   // The old copy now has the temporary name: out of the way, then removed.
   const std::string trash_name = TempName(".trash-", name);
   std::string old_name = tmp_name;
