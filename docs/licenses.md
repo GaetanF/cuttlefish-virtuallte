@@ -115,11 +115,18 @@ and checks it like the texts (`--update` copies it).
 - `scripts/check-package.sh` (run by `scripts/package.sh`): the shipped
   texts and inventory are the committed ones, and every non-excluded
   component has its `debian/copyright` stanza, with the inventory's licence,
-  and its texts; the SBOM parses as SPDX 2.3, its references resolve, it
-  lists every repository of the inventory (each contained one linked into
-  webRTC, with a version), describes the package's version and
-  architecture, links the modem's Abseil and names the source commit
-  (`scripts/sbom.py check`, also run by `debian/rules`).
+  and its texts; the SBOM parses as SPDX 2.3 and has the document fields
+  SPDX 2.3 requires (`spdxVersion`, `dataLicense`, `SPDXID`, `name`,
+  `documentNamespace`, `creationInfo` with `created` and `creators`), and
+  every package the package fields it requires (`SPDXID`, `name`,
+  `downloadLocation`, `filesAnalyzed` consistent with the files given); its
+  references resolve; the document DESCRIBES exactly the
+  cuttlefish-virtuallte package; it lists every repository of the
+  inventory (each contained one linked into webRTC, with a version),
+  describes the package's version and architecture, links the modem's
+  Abseil and names the source commit (`scripts/sbom.py check`, also run by
+  `debian/rules`). Negative controls break each of those fields in a copy
+  and require the check to fail.
 - `scripts/container-package.sh`: lintian's `embedded-library` tags,
   overridden or not (`--show-overrides`), must all be names of the
   inventory's lintian column. A library lintian finds that the inventory

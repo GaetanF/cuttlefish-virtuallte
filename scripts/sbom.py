@@ -223,23 +223,89 @@ def generate(args):
 
 
 def check(path, inventory):
-    problems = []
     doc = json.load(open(path))
-    for key, value in (("spdxVersion", "SPDX-2.3"), ("dataLicense", "CC0-1.0"),
-                       ("SPDXID", "SPDXRef-DOCUMENT")):
-        if doc.get(key) != value:
-            problems.append("%s is %r, not %r" % (key, doc.get(key), value))
+    problems = check_document(doc)
+    if not isinstance(doc.get("packages"), list) or not isinstance(doc.get("relationships"), list):
+        return problems + ["packages and relationships must be lists"]
+    problems += check_packages(doc)
+    if problems:
+        return problems
     ids = [p["SPDXID"] for p in doc["packages"]]
     if len(ids) != len(set(ids)):
         problems.append("duplicate SPDXIDs")
     known = set(ids) | {"SPDXRef-DOCUMENT"}
     for rel in doc["relationships"]:
-        for end in (rel["spdxElementId"], rel["relatedSpdxElement"]):
+        for end in (rel.get("spdxElementId"), rel.get("relatedSpdxElement")):
             if end not in known:
                 problems.append("relationship to undefined %s" % end)
+    problems += check_describes(doc)
     problems += check_inventory(doc, inventory)
     problems += check_licences(doc)
     return problems
+
+
+# SPDX 2.3, clause 6: the document creation information every document
+# must have.
+def check_document(doc):
+    problems = []
+    for key, value in (("spdxVersion", "SPDX-2.3"), ("dataLicense", "CC0-1.0"),
+                       ("SPDXID", "SPDXRef-DOCUMENT")):
+        if doc.get(key) != value:
+            problems.append("%s is %r, not %r" % (key, doc.get(key), value))
+    if not isinstance(doc.get("name"), str) or not doc["name"].strip():
+        problems.append("the document has no name")
+    namespace = doc.get("documentNamespace")
+    if not isinstance(namespace, str) or not re.match(r"[a-z][a-z0-9+.\-]*://[^#\s]+$", namespace):
+        problems.append("documentNamespace %r is not an absolute URI without '#'" % (namespace,))
+    info = doc.get("creationInfo")
+    if not isinstance(info, dict):
+        return problems + ["the document has no creationInfo"]
+    if not re.match(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$", str(info.get("created", ""))):
+        problems.append("creationInfo.created %r is not YYYY-MM-DDThh:mm:ssZ" % (info.get("created"),))
+    creators = info.get("creators")
+    if (not isinstance(creators, list) or not creators
+            or not all(re.match(r"(Tool|Person|Organization): \S", str(c)) for c in creators)):
+        problems.append("creationInfo.creators %r: one or more Tool:, Person: or Organization:"
+                        % (creators,))
+    return problems
+
+
+# SPDX 2.3, clause 7: the package fields every package must have, and
+# filesAnalyzed consistent with what a package analysed must carry.
+def check_packages(doc):
+    problems = []
+    for index, pkg in enumerate(doc["packages"]):
+        where = pkg.get("SPDXID") or "package %d" % index
+        if not re.match(r"SPDXRef-[A-Za-z0-9.\-]+$", str(pkg.get("SPDXID", ""))):
+            problems.append("%s: SPDXID %r is not SPDXRef-<idstring>" % (where, pkg.get("SPDXID")))
+        if not isinstance(pkg.get("name"), str) or not pkg["name"].strip():
+            problems.append("%s has no name" % where)
+        location = pkg.get("downloadLocation")
+        if not isinstance(location, str) or not location.strip():
+            problems.append("%s has no downloadLocation (NONE or NOASSERTION if unknown)" % where)
+        # Absent, filesAnalyzed means true, which needs the files' verification code.
+        analysed = pkg.get("filesAnalyzed", True)
+        if not isinstance(analysed, bool):
+            problems.append("%s: filesAnalyzed %r is not a boolean" % (where, analysed))
+        elif analysed and "packageVerificationCode" not in pkg:
+            problems.append("%s: filesAnalyzed is true (or absent) without packageVerificationCode"
+                            % where)
+        elif not analysed and ("packageVerificationCode" in pkg or "hasFiles" in pkg):
+            problems.append("%s: filesAnalyzed is false but files are given" % where)
+    return problems
+
+
+# The document describes the package: one DESCRIBES from the document, to
+# the cuttlefish-virtuallte package.
+def check_describes(doc):
+    names = {p["SPDXID"]: p.get("name") for p in doc["packages"]}
+    described = [r["relatedSpdxElement"] for r in doc["relationships"]
+                 if r.get("spdxElementId") == "SPDXRef-DOCUMENT"
+                 and r.get("relationshipType") == "DESCRIBES"]
+    if [names.get(d) for d in described] != ["cuttlefish-virtuallte"]:
+        return ["the document must DESCRIBE exactly the cuttlefish-virtuallte package, "
+                "not %r" % described]
+    return []
 
 
 def check_inventory(doc, inventory):

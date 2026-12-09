@@ -182,6 +182,32 @@ check "webrtc-build-info.txt records the official upstream URL" \
 sbom=$doc/sbom.spdx.json
 check "the SBOM is SPDX 2.3 and lists every webRTC inventory entry" \
   python3 -I "$src/scripts/sbom.py" check "$sbom" "$src/build/webrtc/licenses.txt"
+# Negative controls: each required field or relation removed or broken, the
+# check must fail.
+sbom_bad=$(mktemp -d)
+for mutation in \
+  'del d["name"]' \
+  'd["documentNamespace"] = "spdx-doc#1"' \
+  'del d["creationInfo"]["created"]' \
+  'd["creationInfo"]["creators"] = []' \
+  'd["dataLicense"] = "MIT"' \
+  'd["relationships"] = [r for r in d["relationships"] if r["relationshipType"] != "DESCRIBES"]' \
+  'd["relationships"].append({"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES", "relatedSpdxElement": d["packages"][1]["SPDXID"]})' \
+  'd["packages"][1]["SPDXID"] = "Package-1"' \
+  'del d["packages"][1]["name"]' \
+  'del d["packages"][1]["downloadLocation"]' \
+  'del d["packages"][1]["filesAnalyzed"]' \
+  'd["packages"][1]["filesAnalyzed"] = True' \
+  'd["packages"][1]["hasFiles"] = ["SPDXRef-File-x"]'; do
+  python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+exec(sys.argv[2])
+json.dump(d, open(sys.argv[3], "w"))' "$sbom" "$mutation" "$sbom_bad/sbom.json"
+  check "the SBOM check refuses: $mutation" \
+    bash -c '! python3 -I "$1" check "$2" "$3" 2>/dev/null' _ \
+    "$src/scripts/sbom.py" "$sbom_bad/sbom.json" "$src/build/webrtc/licenses.txt"
+done
+rm -rf "$sbom_bad"
 check "the SBOM describes this package's version and architecture" \
   python3 -I -c 'import json, sys
 d = json.load(open(sys.argv[1]))
