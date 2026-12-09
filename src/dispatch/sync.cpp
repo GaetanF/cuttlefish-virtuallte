@@ -261,6 +261,12 @@ int TakeExclusive(const Host& host, const std::string& locks,
   }
   struct timespec start {};
   clock_gettime(CLOCK_MONOTONIC, &start);
+  const auto elapsed_ms = [&start] {
+    struct timespec now {};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (now.tv_sec - start.tv_sec) * 1000L +
+           (now.tv_nsec - start.tv_nsec) / 1000000L;
+  };
   while (flock(fd, LOCK_EX | LOCK_NB) != 0) {
     const int error = errno;
     if (error != EWOULDBLOCK) {
@@ -270,9 +276,7 @@ int TakeExclusive(const Host& host, const std::string& locks,
                      ". Fix: correct the cause" + Again());
       return -1;
     }
-    struct timespec now {};
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    if (now.tv_sec - start.tv_sec >= options.wait_seconds) {
+    if (elapsed_ms() >= options.wait_seconds * 1000L) {
       const auto pid = LockHolder(host, st.st_dev, st.st_ino);
       close(fd);
       sync->Fail(SyncStatus::kBusy,

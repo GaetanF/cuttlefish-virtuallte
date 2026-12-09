@@ -71,7 +71,9 @@ struct SyncResult {
 //   instance lock files of a removed activation are removed;
 // - a lock file no activation names is removed unless it is held.
 // Files are written whole and renamed into place, and a lock file is
-// replaced or removed only while this process holds its lock.
+// replaced or removed only while this process holds its lock. Every lock
+// file examined stays open until the end (about four descriptors per
+// instance): a caller raises RLIMIT_NOFILE as needed, as the tool does.
 SyncResult SyncLocks(const Host& host, const SyncOptions& options = {});
 
 }  // namespace cuttlefish::dispatch

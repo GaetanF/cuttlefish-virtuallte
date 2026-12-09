@@ -21,6 +21,8 @@
 // running instance, 3 system error, 4 another sync kept running, 5 not
 // root), or 64 on a usage error.
 
+#include <sys/resource.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -71,6 +73,14 @@ int main(int argc, char** argv) {
       return Usage();
     }
     options.wait_seconds = static_cast<int>(seconds);
+  }
+  // The sync keeps every lock file it examines open until it ends (about
+  // four per instance): it may use all the descriptors it is allowed. Out of
+  // descriptors, it stops with nothing changed (status 3).
+  if (struct rlimit limit {}; getrlimit(RLIMIT_NOFILE, &limit) == 0 &&
+                              limit.rlim_cur < limit.rlim_max) {
+    limit.rlim_cur = limit.rlim_max;
+    setrlimit(RLIMIT_NOFILE, &limit);
   }
 #ifdef CFVL_DISPATCH_TEST_SEAMS
   const auto host = cuttlefish::dispatch::TestHostFromEnvironment();
