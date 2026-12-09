@@ -82,6 +82,11 @@ as_alice bash -c "
   chmod 0755 $tools/bin/cvd_internal_start
   echo 'symlinks { link_name: \"bin/modem_simulator\" }' \
     > $tools/etc/debian_substitution_marker
+  # What cvd fetch --host_package_build=... --target_directory=$tools writes
+  # besides the host package (fetch_cvd.cc, target_directories.cc).
+  echo '{\"cvd_files\": {}}' > $tools/fetcher_config.json
+  echo 'fetch log' > $tools/fetch.log
+  mkdir -m 0777 $tools/otatools $tools/test_suites
 "
 
 # --- The administrator.
@@ -110,6 +115,12 @@ echo "$out"
 check "create --nostart with the real cvd" test "$status" = 0
 farm=$(readlink -f /var/tmp/cvd/$(id -u alice)/*/artifacts/host_tools)
 check "the group's host tools are a farm" test -f "$farm/.cfvl/farm.json"
+check "the farm leaves out what cvd fetch added" \
+  test ! -e "$farm/fetcher_config.json" -a ! -e "$farm/fetch.log" -a ! -e "$farm/otatools"
+as_alice cvd-virtuallte create 4 --host-tools='~/fetched/host' \
+  --product-path=$images --nostart > /out/create-tilde.log 2>&1
+check "a literal ~ is refused (exit 1)" test $? = 1
+check "... saying to use \$HOME" grep -q 'HOME' /out/create-tilde.log
 as_alice cvd fleet > /out/fleet.json 2>/out/fleet.err
 check "cvd fleet names the group virtuallte_3" \
   grep -q '"group_name" : "virtuallte_3"' /out/fleet.json
