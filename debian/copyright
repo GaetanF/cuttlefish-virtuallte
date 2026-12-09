@@ -25,12 +25,13 @@ Files: debian/*
 Copyright: 2026 Gaëtan Ferez
 License: Apache-2.0
 
-Files: patches/webrtc/* build/webrtc/*
+Files: patches/webrtc/* patches/webrtc-compat/* build/webrtc/*
 Copyright: 2016-2026 The Android Open Source Project
            2026 Gaëtan Ferez
 License: Apache-2.0
 Comment: /usr/lib/cuttlefish-virtuallte/bin/webRTC is Cuttlefish v1.57.15's
- webRTC with the patches in patches/webrtc, built by scripts/build-webrtc.sh
+ webRTC with the patches in patches/webrtc-compat and patches/webrtc,
+ built by scripts/build-webrtc.sh
  with upstream's Bazel, which links the third-party code of the stanzas
  below statically. build/webrtc/licenses.txt is the inventory, by Bazel
  repository, generated from the build's dependency graph

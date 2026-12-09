@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Ga=C3=ABtan=20Ferez?= <gaetan@ferez.fr>
+Date: Wed, 9 Dec 2026 09:30:02 +0100
+Subject: [PATCH 1/2] gpu: declare the CUDA driver types with ffnvcodec's
+ dynlink_cuda.h
+
+webRTC's NVENC path loads libcuda.so.1 and libnvidia-encode.so.1 with
+dlopen and takes every CUDA driver entry point with dlsym into
+CudaFunctions, whose function-pointer types it declares itself. From
+<cuda.h> it only needs the declarations of CUresult, CUDA_SUCCESS,
+CUdevice, CUcontext, CUstream, CUdeviceptr, CUDA_MEMCPY2D and
+CU_MEMORYTYPE_{HOST,DEVICE}.
+
+Take them from dynlink_cuda.h of nv-codec-headers (Expat), already a
+dependency for nvEncodeAPI.h, instead of the CUDA redist's cuda.h, and
+drop rules_cuda and the @cuda repository from the module graph: no
+header under NVIDIA's CUDA EULA is used any more.
+
+The declarations are ABI-identical on LP64 Linux: same types, CUresult
+and CUmemorytype values and underlying type, CUDA_MEMCPY2D layout and
+struct tags. The dlsym names are unchanged.
+---
+ base/cvd/MODULE.bazel                                  |  1 -
+ base/cvd/build_external/build_external.MODULE.bazel    |  1 -
+ base/cvd/build_external/rules_cuda/BUILD.bazel         | 10 ----------
+ .../build_external/rules_cuda/rules_cuda.MODULE.bazel  |  5 -----
+ .../host/frontend/webrtc/libcommon/BUILD.bazel         |  1 -
+ .../frontend/webrtc/libcommon/nvenc_video_encoder.h    |  2 +-
+ base/cvd/cuttlefish/host/libs/gpu/BUILD.bazel          |  4 ++--
+ base/cvd/cuttlefish/host/libs/gpu/cuda_context.h       |  2 +-
+ base/cvd/cuttlefish/host/libs/gpu/cuda_loader.h        |  2 +-
+ base/cvd/toolchain/cuda.MODULE.bazel                   |  7 -------
+ base/cvd/toolchain/toolchain.MODULE.bazel              |  1 -
+ 11 files changed, 5 insertions(+), 31 deletions(-)
+ delete mode 100644 base/cvd/build_external/rules_cuda/BUILD.bazel
+ delete mode 100644 base/cvd/build_external/rules_cuda/rules_cuda.MODULE.bazel
+ delete mode 100644 base/cvd/toolchain/cuda.MODULE.bazel
+
+diff --git a/base/cvd/MODULE.bazel b/base/cvd/MODULE.bazel
+index 4c88a6a..a56af99 100644
+--- a/base/cvd/MODULE.bazel
++++ b/base/cvd/MODULE.bazel
+@@ -40,7 +40,6 @@ bazel_dep(name = "platforms", version = "1.0.0")
+ bazel_dep(name = "protobuf", version = "33.0")
+ bazel_dep(name = "rootcanal")
+ bazel_dep(name = "rules_cc", version = "0.2.18")
+-bazel_dep(name = "rules_cuda")  # CUDA support for NVENC (hermetic headers via redist_json, runtime dlopen)
+ bazel_dep(name = "rules_flex", version = "0.4")
+ bazel_dep(name = "rules_foreign_cc", version = "0.15.1")  # this is normally an indirect dependency, but for bazel 9 we need a higher version
+ bazel_dep(name = "rules_java", version = "8.16.1")
+diff --git a/base/cvd/build_external/build_external.MODULE.bazel b/base/cvd/build_external/build_external.MODULE.bazel
+index 6a58eeb..5abb4df 100644
+--- a/base/cvd/build_external/build_external.MODULE.bazel
++++ b/base/cvd/build_external/build_external.MODULE.bazel
+@@ -53,7 +53,6 @@ include("//build_external/opengl_headers:opengl_headers.MODULE.bazel")
+ include("//build_external/pyyaml:pyyaml.MODULE.bazel")
+ include("//build_external/re2:re2.MODULE.bazel")
+ include("//build_external/rootcanal:rootcanal.MODULE.bazel")
+-include("//build_external/rules_cuda:rules_cuda.MODULE.bazel")
+ include("//build_external/rules_m4:rules_m4.MODULE.bazel")
+ include("//build_external/sandboxed_api:sandboxed_api.MODULE.bazel")
+ include("//build_external/selinux:selinux.MODULE.bazel")
+diff --git a/base/cvd/build_external/rules_cuda/BUILD.bazel b/base/cvd/build_external/rules_cuda/BUILD.bazel
+deleted file mode 100644
+index fd2eaa0..0000000
+--- a/base/cvd/build_external/rules_cuda/BUILD.bazel
++++ /dev/null
+@@ -1,10 +0,0 @@
+-load("//cuttlefish/bazel:rules.bzl", "cf_build_test")
+-
+-package(
+-    default_visibility = ["//visibility:public"],
+-)
+-
+-cf_build_test(
+-    name = "rules_cuda_build_test",
+-    srcs = ["rules_cuda.MODULE.bazel"],
+-)
+diff --git a/base/cvd/build_external/rules_cuda/rules_cuda.MODULE.bazel b/base/cvd/build_external/rules_cuda/rules_cuda.MODULE.bazel
+deleted file mode 100644
+index 618dd85..0000000
+--- a/base/cvd/build_external/rules_cuda/rules_cuda.MODULE.bazel
++++ /dev/null
+@@ -1,5 +0,0 @@
+-git_override(
+-    module_name = "rules_cuda",
+-    commit = "e10b718bc8d37abcb4c18d721806ef8ad74aa324",
+-    remote = "https://github.com/bazel-contrib/rules_cuda.git",
+-)
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/BUILD.bazel b/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/BUILD.bazel
+index 61eb161..f7e1967 100644
+--- a/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/BUILD.bazel
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/BUILD.bazel
+@@ -129,7 +129,6 @@ cf_cc_library(
+         "//cuttlefish/host/libs/gpu:nvenc_loader",
+         "//cuttlefish/result",
+         "@abseil-cpp//absl/log",
+-        "@cuda//:cudart_headers",
+         "@libdrm//:libdrm_fourcc",
+         "@libwebrtc",
+         "@nv_codec_headers//:nv_headers",
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/nvenc_video_encoder.h b/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/nvenc_video_encoder.h
+index ccf9cf7..4236716 100644
+--- a/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/nvenc_video_encoder.h
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/nvenc_video_encoder.h
+@@ -16,7 +16,7 @@
+ 
+ #pragma once
+ 
+-#include <cuda.h>
++#include <dynlink_cuda.h>
+ #include <nvEncodeAPI.h>
+ 
+ #include <memory>
+diff --git a/base/cvd/cuttlefish/host/libs/gpu/BUILD.bazel b/base/cvd/cuttlefish/host/libs/gpu/BUILD.bazel
+index 96d9c3d..fe733c2 100644
+--- a/base/cvd/cuttlefish/host/libs/gpu/BUILD.bazel
++++ b/base/cvd/cuttlefish/host/libs/gpu/BUILD.bazel
+@@ -12,7 +12,7 @@ cf_cc_library(
+     linkopts = ["-ldl"],
+     deps = [
+         "//cuttlefish/result",
+-        "@cuda//:cudart_headers",
++        "@nv_codec_headers//:nv_headers",
+     ],
+ )
+ 
+@@ -37,7 +37,7 @@ cf_cc_library(
+         ":cuda_loader",
+         "//cuttlefish/result",
+         "@abseil-cpp//absl/log",
+-        "@cuda//:cudart_headers",
++        "@nv_codec_headers//:nv_headers",
+     ],
+ )
+ 
+diff --git a/base/cvd/cuttlefish/host/libs/gpu/cuda_context.h b/base/cvd/cuttlefish/host/libs/gpu/cuda_context.h
+index c1e1a1c..50211de 100644
+--- a/base/cvd/cuttlefish/host/libs/gpu/cuda_context.h
++++ b/base/cvd/cuttlefish/host/libs/gpu/cuda_context.h
+@@ -16,7 +16,7 @@
+ 
+ #pragma once
+ 
+-#include <cuda.h>
++#include <dynlink_cuda.h>
+ 
+ #include <map>
+ #include <memory>
+diff --git a/base/cvd/cuttlefish/host/libs/gpu/cuda_loader.h b/base/cvd/cuttlefish/host/libs/gpu/cuda_loader.h
+index 1e7165c..b124f9e 100644
+--- a/base/cvd/cuttlefish/host/libs/gpu/cuda_loader.h
++++ b/base/cvd/cuttlefish/host/libs/gpu/cuda_loader.h
+@@ -16,7 +16,7 @@
+ 
+ #pragma once
+ 
+-#include <cuda.h>
++#include <dynlink_cuda.h>
+ 
+ #include "cuttlefish/result/result.h"
+ 
+diff --git a/base/cvd/toolchain/cuda.MODULE.bazel b/base/cvd/toolchain/cuda.MODULE.bazel
+deleted file mode 100644
+index 42fc52b..0000000
+--- a/base/cvd/toolchain/cuda.MODULE.bazel
++++ /dev/null
+@@ -1,7 +0,0 @@
+-cuda = use_extension("@rules_cuda//cuda:extensions.bzl", "toolchain")
+-cuda.redist_json(
+-    name = "cuda_redist",
+-    version = "12.6.3",
+-)
+-cuda.toolkit(name = "cuda")
+-use_repo(cuda, "cuda")
+diff --git a/base/cvd/toolchain/toolchain.MODULE.bazel b/base/cvd/toolchain/toolchain.MODULE.bazel
+index 7a28462..b48299c 100644
+--- a/base/cvd/toolchain/toolchain.MODULE.bazel
++++ b/base/cvd/toolchain/toolchain.MODULE.bazel
+@@ -1,6 +1,5 @@
+ include("//toolchain:bazel.MODULE.bazel")
+ include("//toolchain:buildifier.MODULE.bazel")
+-include("//toolchain:cuda.MODULE.bazel")
+ include("//toolchain:llvm.MODULE.bazel")
+ include("//toolchain:python.MODULE.bazel")
+ include("//toolchain:rust.MODULE.bazel")

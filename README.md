@@ -33,7 +33,8 @@ real LTE modem exposed through MBIM, instead of the simulated modem.
 | `build/webrtc/` | the pinned `MODULE.bazel.lock` of the webRTC build |
 | `scripts/` | build scripts |
 | `docs/` | technical documentation (`docs/known-upstream-issues.md`: upstream problems kept as they are) |
-| `patches/webrtc/` | the webRTC patch series applied to v1.57.15 (`docs/webrtc-patch.md`) |
+| `patches/webrtc-compat/` | compatibility patches applied to v1.57.15 first: CUDA driver declarations from nv-codec-headers, no NVIDIA CUDA toolkit (`docs/webrtc-patch.md`) |
+| `patches/webrtc/` | the VirtualLTE webRTC patch series, applied after them (`docs/webrtc-patch.md`) |
 | `patches/reference/` | cumulative diffs of the validated webRTC, run_cvd and sandbox changes |
 | `UPSTREAM.md` | provenance of every vendored source |
 

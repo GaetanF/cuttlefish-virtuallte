@@ -47,10 +47,22 @@ Cuttlefish host. Then:
 2. `scripts/test.sh <distro> amd64`: the modem's unit tests, with the
    sandbox tests required (native), `out/test-<distro>-amd64/`;
 3. `scripts/build-webrtc.sh amd64`: the patched webRTC and the tests of its
-   Bazel package, `out/webrtc/amd64/` (see `docs/webrtc-patch.md`). It is
-   built on bookworm whatever `<distro>` is, as upstream builds
-   `cuttlefish-base`; the binary runs on bookworm and trixie;
-4. `scripts/package.sh <distro> amd64`: the Debian package with that
+   Bazel package, `out/webrtc/amd64/` (see `docs/webrtc-patch.md`). It
+   applies the compatibility patches (`patches/webrtc-compat/`: the CUDA
+   driver declarations from nv-codec-headers, no NVIDIA CUDA toolkit) and
+   then the VirtualLTE patches (`patches/webrtc/`), and `build-info.txt`
+   lists both in that order. Among the tests, `cuda_driver_abi_test`
+   checks at compile time, on amd64 itself, that those declarations have
+   the CUDA driver ABI (so far checked for x86_64 by compiling the
+   assertions with a cross compiler only). It is built on bookworm whatever
+   `<distro>` is, as upstream builds `cuttlefish-base`; the binary runs on
+   bookworm and trixie;
+4. `scripts/webrtc-licenses.sh amd64`: the licence inventory of that
+   webRTC, in check mode. The dependency graph of the amd64 build must be
+   exactly `build/webrtc/licenses.txt` (made on arm64), with the same
+   texts; any repository added or gone stops the script. Then review the
+   graph for NVIDIA components as on arm64 (below);
+5. `scripts/package.sh <distro> amd64`: the Debian package with that
    webRTC, `out/deb/<distro>-amd64/` (`docs/packaging.md`). It builds and
    runs the unit tests again inside the package build. The checkout must
    be committed: `package.sh` refuses uncommitted changes.
@@ -78,12 +90,24 @@ only adds entries, and commit it as `build/webrtc/MODULE.bazel.lock`; then
 build arm64 again with it, so that both artefacts come from the same
 lockfile (`docs/webrtc-patch.md`).
 
+If step 4 fails, the amd64 graph differs from arm64's: run
+`scripts/webrtc-licenses.sh amd64 --update` and review the change to
+`build/webrtc/licenses/`, add or remove the repositories in
+`build/webrtc/licenses.txt` and `debian/copyright`, and commit; the
+package's lintian gate (`docs/licenses.md`) checks the result again. No
+repository under an NVIDIA proprietary licence may appear: check with
+
+```
+grep -ciE 'cuda_cudart|rules_cuda|nvidia' out/webrtc/amd64/licenses/repos.txt   # 0
+strings -n 6 out/webrtc/amd64/webRTC | grep -ciE 'End User License|cudart|CUDA Toolkit'   # 0
+```
+
 ## Results to bring back
 
 - `out/<distro>-amd64/modem_simulator` with `ldd.txt` and `packages.txt`;
 - `out/test-<distro>-amd64/ctest.log` and `gtest/`;
 - `out/webrtc/amd64/webRTC`, `SHA256SUMS`, `build-info.txt`, `test.log`,
-  `testlogs/`, `ldd.txt`;
+  `testlogs/`, `ldd.txt`, and `licenses/` (the inventory run);
 - `out/deb/<distro>-amd64/`: the `.deb`, the `-dbgsym` `.deb`,
   `.buildinfo`, `.changes`, `SHA256SUMS` and the logs (`build.log`,
   `check.log`, `lintian.txt`); `out/pkg-it-<distro>-amd64/` if the install
@@ -94,7 +118,7 @@ lockfile (`docs/webrtc-patch.md`).
 The scripts create only `cfvl-*` resources: the images `cfvl-build:<distro>`
 and `cfvl-webrtc-build:bookworm`, the volume `cfvl-webrtc-bazel-cache`, and
 `--rm` containers named `cfvl-build-*`, `cfvl-test-*`,
-`cfvl-webrtc-build-*`, `cfvl-pkg-*` and `cfvl-pkg-it-*` (the install test,
+`cfvl-webrtc-build-*`, `cfvl-webrtc-licenses-*`, `cfvl-pkg-*` and `cfvl-pkg-it-*` (the install test,
 from the official `debian:<distro>` image). A rebuilt image replaces the old one, which
 `build-webrtc.sh` removes by ID. Nothing is pruned; to free the space, remove
 these by name.

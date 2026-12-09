@@ -16,8 +16,10 @@
 #                      it, the build must resolve exactly to the committed
 #                      lockfile.
 #
-# Steps: obtain v1.57.15 and check its commit; apply patches/webrtc/*.patch;
-# check the shared call_audio_state.h; build //cuttlefish/host/frontend/
+# Steps: obtain v1.57.15 and check its commit; apply the compatibility
+# patches, patches/webrtc-compat/*.patch, then the VirtualLTE series,
+# patches/webrtc/*.patch (docs/webrtc-patch.md); check the shared
+# call_audio_state.h; build //cuttlefish/host/frontend/
 # webrtc:webRTC with the flags of upstream's Debian package; run the tests of
 # //cuttlefish/host/frontend/webrtc/...
 #
@@ -99,10 +101,15 @@ if [[ "$lockfile_mode" == pinned && ! -f "$repo/build/webrtc/MODULE.bazel.lock" 
   exit 1
 fi
 
+# Two series, applied in this order: the compatibility patches (CUDA driver
+# declarations from nv-codec-headers), then the VirtualLTE patches.
 shopt -s nullglob
-patches=("$repo"/patches/webrtc/*.patch)
+compat_patches=("$repo"/patches/webrtc-compat/*.patch)
+vlte_patches=("$repo"/patches/webrtc/*.patch)
 shopt -u nullglob
-[[ ${#patches[@]} -gt 0 ]] || { echo "error: no patch in patches/webrtc" >&2; exit 1; }
+[[ ${#compat_patches[@]} -gt 0 ]] || { echo "error: no patch in patches/webrtc-compat" >&2; exit 1; }
+[[ ${#vlte_patches[@]} -gt 0 ]] || { echo "error: no patch in patches/webrtc" >&2; exit 1; }
+patches=("${compat_patches[@]}" "${vlte_patches[@]}")
 
 # The series must carry the modem's call_audio_state.h unchanged.
 "$repo/scripts/check-call-audio-state-header.sh"
@@ -128,7 +135,8 @@ if [[ "$commit" != "$UPSTREAM_COMMIT" ]]; then
 fi
 git -C "$checkout" archive --format=tar "$UPSTREAM_COMMIT" | tar -x -C "$src"
 
-# --- The patch series, in order. Any patch that does not apply is fatal.
+# --- The patches, compat then VirtualLTE, each series in name order. Any
+# patch that does not apply is fatal.
 # The tree is not a Git repository; the ceiling keeps git apply from taking
 # this repository, around out/, for it.
 for patch in "${patches[@]}"; do
@@ -174,8 +182,11 @@ end=$(date +%s)
   echo "upstream commit: $UPSTREAM_COMMIT"
   dirty=$(git -C "$repo" status --porcelain -- patches build scripts src)
   echo "cuttlefish-virtuallte commit: $(git -C "$repo" rev-parse HEAD)${dirty:+ (with uncommitted changes)}"
+  # In the order applied: patches/webrtc-compat/ first, then patches/webrtc/.
   echo "patches:"
-  (cd "$repo" && sha256sum patches/webrtc/*.patch | sed 's/^/  /')
+  for patch in "${patches[@]}"; do
+    (cd "$repo" && sha256sum "${patch#"$repo"/}" | sed 's/^/  /')
+  done
   echo "call_audio_state.h: $(sha256sum "$repo/src/cuttlefish/host/libs/modem_call_audio/call_audio_state.h" | cut -d' ' -f1)"
   echo "bazel: $(cat "$out/bazel-version.txt" 2>/dev/null || echo unknown)"
   echo "build image: $IMAGE $image"

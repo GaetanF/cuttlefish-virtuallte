@@ -9,8 +9,9 @@
 # - build-info.txt says the build and its tests passed (status: 0), for
 #   <arch>, from the upstream commit compat/manifest.json.in pins;
 # - its "webRTC build id" is the binary's GNU build id;
-# - the patches it lists are exactly patches/webrtc/*.patch, with the same
-#   SHA-256, and its call_audio_state.h is the modem's.
+# - the patches it lists are exactly patches/webrtc-compat/*.patch then
+#   patches/webrtc/*.patch, in that order and with the same SHA-256, and its
+#   call_audio_state.h is the modem's.
 #
 # On success it prints the fields the package records: sha256, build_id,
 # upstream_commit, upstream_tag. Any mismatch is an error (exit 1).
@@ -55,13 +56,17 @@ elf_id=$(readelf -n "$dir/webRTC" | sed -n 's/^ *Build ID: //p' | head -n 1)
 [[ "$build_id" == "$elf_id" ]] \
   || fail "build-info.txt: webRTC build id $build_id, the binary's is $elf_id"
 
-# The patch list of build-info.txt: "  <sha256>  patches/webrtc/<name>".
-recorded=$(awk '$2 ~ /^patches\/webrtc\// {print $1 "  " $2}' "$info" | sort)
-current=$(cd "$src" && sha256sum patches/webrtc/*.patch | sort)
-[[ -n "$recorded" ]] || fail "build-info.txt lists no patch"
+# The patch list of build-info.txt, in the order applied:
+# "  <sha256>  patches/webrtc-compat/<name>", then "  <sha256>  patches/webrtc/<name>".
+recorded=$(awk '$2 ~ /^patches\/webrtc(-compat)?\// {print $1 "  " $2}' "$info")
+current=$(cd "$src" && sha256sum patches/webrtc-compat/*.patch patches/webrtc/*.patch)
+grep -q '  patches/webrtc-compat/' <<<"$recorded" \
+  || fail "build-info.txt lists no patch of patches/webrtc-compat"
+grep -q '  patches/webrtc/' <<<"$recorded" \
+  || fail "build-info.txt lists no patch of patches/webrtc"
 if [[ "$recorded" != "$current" ]]; then
   diff <(echo "$recorded") <(echo "$current") >&2 || true
-  fail "the patches webRTC was built with (<) are not patches/webrtc (>)"
+  fail "the patches webRTC was built with (<) are not patches/webrtc-compat then patches/webrtc (>)"
 fi
 header=$(sha256sum "$src/src/cuttlefish/host/libs/modem_call_audio/call_audio_state.h" | cut -d' ' -f1)
 [[ "$(field call_audio_state.h)" == "$header" ]] \

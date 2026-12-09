@@ -8,10 +8,15 @@
 #   2. the modem's tests for <distro> (scripts/test.sh), with the sandbox
 #      tests required: on a native host they fail, never skip, when the
 #      kernel lacks Landlock or seccomp;
-#   3. the patched webRTC and its tests (scripts/build-webrtc.sh). webRTC is
-#      built on bookworm whatever <distro> is, as upstream builds
+#   3. the patched webRTC and its tests (scripts/build-webrtc.sh): the
+#      compatibility patches (patches/webrtc-compat/) then the VirtualLTE
+#      patches (patches/webrtc/), and the compile-time CUDA driver ABI test.
+#      webRTC is built on bookworm whatever <distro> is, as upstream builds
 #      cuttlefish-base; the binary runs on bookworm and trixie;
-#   4. the Debian package for <distro> (scripts/package.sh), with that
+#   4. the licence inventory of that webRTC (scripts/webrtc-licenses.sh, check
+#      mode): its dependency graph for this architecture must be exactly
+#      build/webrtc/licenses.txt, with the same texts, or the run stops;
+#   5. the Debian package for <distro> (scripts/package.sh), with that
 #      webRTC; it runs the unit tests again, as the package build does.
 #      The tree must be committed (package.sh refuses uncommitted changes).
 #
@@ -78,6 +83,9 @@ step "modem: tests ($distro, $arch, sandbox tests required)"
 step "webRTC: build and tests ($arch)"
 "$repo/scripts/build-webrtc.sh" "$arch" "$@"
 
+step "webRTC: licence inventory ($arch)"
+"$repo/scripts/webrtc-licenses.sh" "$arch"
+
 step "package ($distro, $arch)"
 "$repo/scripts/package.sh" "$distro" "$arch"
 
@@ -85,4 +93,5 @@ step "done"
 echo "modem:   $repo/out/$distro-$arch/modem_simulator"
 echo "tests:   $repo/out/test-$distro-$arch/ctest.log"
 echo "webRTC:  $repo/out/webrtc/$arch/webRTC"
+echo "licences: $repo/out/webrtc/$arch/licenses/"
 echo "package: $repo/out/deb/$distro-$arch/"

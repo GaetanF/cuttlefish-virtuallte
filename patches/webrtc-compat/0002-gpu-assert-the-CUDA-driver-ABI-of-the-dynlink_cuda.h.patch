@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Ga=C3=ABtan=20Ferez?= <gaetan@ferez.fr>
+Date: Wed, 9 Dec 2026 10:21:14 +0100
+Subject: [PATCH 2/2] gpu: assert the CUDA driver ABI of the dynlink_cuda.h
+ declarations
+
+The NVENC path declares the CUDA driver types with nv-codec-headers'
+dynlink_cuda.h and takes every driver entry point with dlsym. Check at
+compile time what crosses that boundary: each CudaFunctions member is the
+header's prototype of the entry point loaded by name, the handle and
+scalar types, the size, underlying type and used values of CUresult and
+CUmemorytype, and the layout of CUDA_MEMCPY2D, with the values cuda.h
+gives on LP64 Linux. A header that differs fails the build.
+---
+ .../frontend/webrtc/libcommon/BUILD.bazel     |  16 ++-
+ .../webrtc/libcommon/cuda_driver_abi_test.cpp | 109 ++++++++++++++++++
+ 2 files changed, 124 insertions(+), 1 deletion(-)
+ create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/libcommon/cuda_driver_abi_test.cpp
+
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/BUILD.bazel b/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/BUILD.bazel
+index f7e1967..c4e01a0 100644
+--- a/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/BUILD.bazel
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/BUILD.bazel
+@@ -1,4 +1,4 @@
+-load("//cuttlefish/bazel:rules.bzl", "cf_cc_library")
++load("//cuttlefish/bazel:rules.bzl", "cf_cc_library", "cf_cc_test")
+ 
+ package(
+     default_visibility = ["//:android_cuttlefish"],
+@@ -135,6 +135,20 @@ cf_cc_library(
+     ],
+ )
+ 
++# The CUDA driver ABI of the declarations above (dynlink_cuda.h), checked at
++# compile time.
++cf_cc_test(
++    name = "cuda_driver_abi_test",
++    srcs = ["cuda_driver_abi_test.cpp"],
++    clang_tidy_enabled = False,
++    depend_on_what_you_use_enabled = False,
++    include_cleaner_enabled = False,
++    deps = [
++        "//cuttlefish/host/libs/gpu:cuda_loader",
++        "@nv_codec_headers//:nv_headers",
++    ],
++)
++
+ # =============================================================================
+ # Per-Codec NVENC Providers
+ # =============================================================================
+diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/cuda_driver_abi_test.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/cuda_driver_abi_test.cpp
+new file mode 100644
+index 0000000..37c3f0d
+--- /dev/null
++++ b/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/cuda_driver_abi_test.cpp
+@@ -0,0 +1,109 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++// The CUDA driver declarations the NVENC path compiles against come from
++// nv-codec-headers' dynlink_cuda.h, not from the CUDA toolkit's cuda.h. The
++// driver is reached only through dlopen/dlsym, so what must hold is the ABI
++// of what crosses that boundary. Each assertion below states one fact the
++// code relies on, with the value cuda.h (CUDA 12.6) gives on LP64 Linux; a
++// header that changes any of them fails the build here.
++
++#include <dynlink_cuda.h>
++#include <gtest/gtest.h>
++
++#include <cstddef>
++#include <type_traits>
++
++#include "cuttlefish/host/libs/gpu/cuda_loader.h"
++
++namespace cuttlefish {
++namespace {
++
++#ifndef FFNV_DYNLINK_CUDA_H
++#error "the CUDA declarations must come from nv-codec-headers' dynlink_cuda.h"
++#endif
++
++// Each CudaFunctions member is the prototype of the entry point that
++// cuda_loader.cpp loads by name ("cuCtxPushCurrent_v2" and so on).
++#define CFVL_SAME_FN(member, prototype)                                      \
++  static_assert(std::is_same_v<decltype(CudaFunctions::member), prototype*>, \
++                #member " is not " #prototype)
++CFVL_SAME_FN(cuInit, tcuInit);
++CFVL_SAME_FN(cuDeviceGet, tcuDeviceGet);
++CFVL_SAME_FN(cuDeviceGetName, tcuDeviceGetName);
++CFVL_SAME_FN(cuDevicePrimaryCtxRetain, tcuDevicePrimaryCtxRetain);
++CFVL_SAME_FN(cuDevicePrimaryCtxRelease, tcuDevicePrimaryCtxRelease);
++CFVL_SAME_FN(cuCtxPushCurrent, tcuCtxPushCurrent_v2);
++CFVL_SAME_FN(cuCtxPopCurrent, tcuCtxPopCurrent_v2);
++CFVL_SAME_FN(cuStreamCreate, tcuStreamCreate);
++CFVL_SAME_FN(cuStreamDestroy, tcuStreamDestroy_v2);
++CFVL_SAME_FN(cuStreamSynchronize, tcuStreamSynchronize);
++CFVL_SAME_FN(cuMemAllocPitch, tcuMemAllocPitch_v2);
++CFVL_SAME_FN(cuMemFree, tcuMemFree_v2);
++CFVL_SAME_FN(cuMemcpy2DAsync, tcuMemcpy2DAsync_v2);
++CFVL_SAME_FN(cuGetErrorString, tcuGetErrorString);
++#undef CFVL_SAME_FN
++static_assert(sizeof(CudaFunctions) == 14 * sizeof(void*));
++
++// Scalar and handle types.
++static_assert(std::is_same_v<CUdevice, int>);
++static_assert(std::is_same_v<CUdeviceptr, unsigned long long>);
++static_assert(sizeof(CUdeviceptr) == 8 && sizeof(void*) == 8);
++static_assert(std::is_same_v<CUcontext, struct CUctx_st*>);
++static_assert(std::is_same_v<CUstream, struct CUstream_st*>);
++static_assert(std::is_same_v<CUarray, struct CUarray_st*>);
++
++// Enumerations: size, underlying type and the values the code uses.
++static_assert(sizeof(CUresult) == 4);
++static_assert(std::is_same_v<std::underlying_type_t<CUresult>, unsigned int>);
++static_assert(CUDA_SUCCESS == 0);
++static_assert(sizeof(CUmemorytype) == 4);
++static_assert(
++    std::is_same_v<std::underlying_type_t<CUmemorytype>, unsigned int>);
++static_assert(CU_MEMORYTYPE_HOST == 1 && CU_MEMORYTYPE_DEVICE == 2);
++
++// CUDA_MEMCPY2D, which nvenc_video_encoder.cpp fills for cuMemcpy2DAsync.
++#define CFVL_OFFSET(field, offset)                        \
++  static_assert(offsetof(CUDA_MEMCPY2D, field) == offset, \
++                "CUDA_MEMCPY2D::" #field)
++CFVL_OFFSET(srcXInBytes, 0);
++CFVL_OFFSET(srcY, 8);
++CFVL_OFFSET(srcMemoryType, 16);
++CFVL_OFFSET(srcHost, 24);
++CFVL_OFFSET(srcDevice, 32);
++CFVL_OFFSET(srcArray, 40);
++CFVL_OFFSET(srcPitch, 48);
++CFVL_OFFSET(dstXInBytes, 56);
++CFVL_OFFSET(dstY, 64);
++CFVL_OFFSET(dstMemoryType, 72);
++CFVL_OFFSET(dstHost, 80);
++CFVL_OFFSET(dstDevice, 88);
++CFVL_OFFSET(dstArray, 96);
++CFVL_OFFSET(dstPitch, 104);
++CFVL_OFFSET(WidthInBytes, 112);
++CFVL_OFFSET(Height, 120);
++#undef CFVL_OFFSET
++static_assert(sizeof(CUDA_MEMCPY2D) == 128 && alignof(CUDA_MEMCPY2D) == 8);
++static_assert(std::is_same_v<decltype(CUDA_MEMCPY2D::srcHost), const void*>);
++static_assert(std::is_same_v<decltype(CUDA_MEMCPY2D::dstDevice), CUdeviceptr>);
++
++// The assertions above are the test; this records that it was built.
++TEST(CudaDriverAbiTest, DeclarationsMatchTheDriverAbi) {
++  EXPECT_EQ(sizeof(CUDA_MEMCPY2D), 128u);
++}
++
++}  // namespace
++}  // namespace cuttlefish

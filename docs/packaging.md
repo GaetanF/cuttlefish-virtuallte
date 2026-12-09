@@ -54,7 +54,8 @@ scripts/package.sh <bookworm|trixie> <arm64|amd64>
      is the one `SHA256SUMS` lists; `build-info.txt` says the build and its
      tests passed, for this architecture, from the upstream commit
      `compat/manifest.json.in` pins, with the binary's GNU build id, the
-     current `patches/webrtc/*.patch` (same SHA-256) and the modem's
+     current `patches/webrtc-compat/*.patch` then `patches/webrtc/*.patch`
+     (same order, same SHA-256) and the modem's
      `call_audio_state.h`. Any difference stops the build;
   4. installs the listed files (below), strips every binary into
      `cuttlefish-virtuallte-dbgsym`, and checks that webRTC kept its build

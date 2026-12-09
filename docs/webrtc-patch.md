@@ -5,7 +5,10 @@ Call audio of the external modem reaches the browser through Cuttlefish's
 speaker. Upstream's `webRTC` has no hook for it, so this repository carries a
 small patch series against Cuttlefish **v1.57.15** (commit `de4c8b9`),
 `patches/webrtc/`, and a recipe that builds the patched binary with
-upstream's own Bazel build. Bazel stays on the build host and in CI; the
+upstream's own Bazel build. A second, separate series,
+`patches/webrtc-compat/`, applied first, changes nothing VirtualLTE-specific:
+it takes the CUDA driver declarations from nv-codec-headers instead of
+NVIDIA's CUDA toolkit ([below](#the-compatibility-patches-patcheswebrtc-compat)). Bazel stays on the build host and in CI; the
 target VM only receives the binary.
 
 The official `cuttlefish-base` 1.57.15 and its `run_cvd` stay unmodified.
@@ -181,6 +184,114 @@ resynchronisation in both directions: a restarted modem connects and sends
 its state; a restarted `webRTC` is reconnected to within the modem's 1 s
 backoff cap.
 
+## The compatibility patches (`patches/webrtc-compat/`)
+
+| Patch | Content |
+|---|---|
+| `0001-gpu-declare-the-CUDA-driver-types-with-ffnvcodec-s-d.patch` | `cuda_loader.h`, `cuda_context.h` and `nvenc_video_encoder.h` include `<dynlink_cuda.h>` (nv-codec-headers) instead of `<cuda.h>`; `@cuda//:cudart_headers` becomes `@nv_codec_headers//:nv_headers` in `host/libs/gpu` and is dropped from `nvenc_video_encoder`, which already has it; `rules_cuda` and its `@cuda` toolkit repository leave the module graph (`MODULE.bazel`, `toolchain/cuda.MODULE.bazel`, `build_external/rules_cuda/`). 11 files, +5/−31. |
+| `0002-gpu-assert-the-CUDA-driver-ABI-of-the-dynlink_cuda.h.patch` | `libcommon:cuda_driver_abi_test`: compile-time assertions (below) on what crosses the driver boundary. One new test file and its `BUILD.bazel` target; nothing linked into `webRTC`. |
+
+They are kept apart from `patches/webrtc/` because they are not VirtualLTE
+code: they would apply, and make sense, to an unpatched v1.57.15. The build
+applies them first, then `patches/webrtc/`; `build-info.txt` lists both, in
+that order, with each file's SHA-256, and
+`scripts/verify-webrtc-artifact.sh` refuses an artefact whose list differs
+from the tree's. `scripts/check-call-audio-state-header.sh` reads
+`patches/webrtc/` only.
+
+### Why
+
+Upstream v1.57.15 compiles webRTC's NVENC path (AV1 hardware encoding on an
+NVIDIA GPU) against `cuda.h` of NVIDIA's CUDA runtime redistributable
+(`rules_cuda`, `cuda_cudart` 12.6.77), which is under NVIDIA's CUDA Toolkit
+EULA. Nothing of CUDA is linked: the code opens `libcuda.so.1` and
+`libnvidia-encode.so.1` with `dlopen` at run time and takes each entry point
+with `dlsym`, by name, into its own table of function pointers
+(`CudaFunctions`). From `cuda.h` it needs declarations only: the types
+`CUresult`, `CUdevice`, `CUcontext`, `CUstream`, `CUdeviceptr`,
+`CUDA_MEMCPY2D`, and the values `CUDA_SUCCESS`, `CU_MEMORYTYPE_HOST` and
+`CU_MEMORYTYPE_DEVICE`. nv-codec-headers (FFmpeg's `ffnvcodec`, n12.1.14.0),
+already in the graph for `nvEncodeAPI.h`, declares all of them in
+`dynlink_cuda.h`, under the MIT (Expat) licence. With the patch, no file
+under an NVIDIA proprietary licence is in webRTC's build graph or in the
+package (`docs/licenses.md`).
+
+What does not change:
+
+- NVENC stays: the same objects are linked, the same 14 CUDA entry points
+  and `NvEncodeAPICreateInstance` are loaded by the same names from the
+  same `libcuda.so.1` and `libnvidia-encode.so.1`, when the host has them.
+- Without an NVIDIA driver, webRTC logs `NVENC capabilities: NVENC not
+  available`, skips the `nvenc_av1` encoder provider and registers the
+  `builtin` (software) providers, as before.
+- `NEEDED` is unchanged; no NVIDIA library is linked or shipped.
+
+### ABI evidence
+
+The replacement is safe if every declaration that crosses the `dlsym`
+boundary is ABI-identical. On LP64 Linux (aarch64 and x86_64):
+
+| Declaration | `cuda.h` 12.6.77 | `dynlink_cuda.h` n12.1.14.0 |
+|---|---|---|
+| `CUresult` | `enum cudaError_enum`, 4 bytes, `unsigned int`, max 999 | same tag, size and underlying type; fewer enumerators (0, 600, 702, 999). The code uses `CUDA_SUCCESS` (0) only and prints the rest as numbers |
+| `CUdevice` / `CUdeviceptr` | `int` / `unsigned long long` | the same |
+| `CUcontext`, `CUstream`, `CUarray` | `struct CUctx_st*`, `struct CUstream_st*`, `struct CUarray_st*` | the same tags |
+| `CUmemorytype` | enum 1..4, `unsigned int` | enum 1..3 (no `UNIFIED`, unused), `unsigned int`; `HOST` 1, `DEVICE` 2 |
+| `CUDA_MEMCPY2D` | 16 fields at 0, 8, …, 120; 128 bytes, alignment 8 | the same |
+| the 14 entry points | prototypes of `cuInit`, …, `cuCtxPushCurrent_v2`, `cuMemcpy2DAsync_v2`, … (`cuda.h` renames to `_v2` by macro) | `tcuInit`, …, `tcuCtxPushCurrent_v2`, `tcuMemcpy2DAsync_v2`, …: the same signatures; `CUDAAPI` is empty off Windows in both |
+
+Evidence (study T12a, and this build):
+
+- `cuda_driver_abi_test` (patch 0002) asserts each line of the table at
+  compile time against `dynlink_cuda.h`: every `CudaFunctions` member has
+  the type of the header's prototype for the name `cuda_loader.cpp`
+  loads, the handle and scalar types, the size, underlying type and used
+  values of both enumerations, each `CUDA_MEMCPY2D` offset, its size and
+  alignment. It runs with the other tests of
+  `//cuttlefish/host/frontend/webrtc/...`, on every architecture the recipe
+  builds; a header that differs fails the build.
+- The same assertions compiled against both headers, for
+  `aarch64-linux-gnu` and `x86_64-linux-gnu`, pass, and give the same
+  Itanium mangling for a function taking these types; a wrong offset fails
+  (negative control).
+- arm64, `-c opt`: the object files of `cuda_context`,
+  `nvenc_capabilities`, `nvenc_video_encoder` (which fills
+  `CUDA_MEMCPY2D`) and `av1_nvenc_encoder_provider` are byte-identical with
+  either header. `cuda_loader.o` differs only in the text of seven
+  `CF_EXPECT` messages, which spell the member (`&f.cuMemFree`, no longer
+  the macro-expanded `&f.cuMemFree_v2`). The `dlsym` names are string
+  literals and do not change.
+- The linked `webRTC` has the same symbols at the same code addresses, the
+  same `dlsym` and library name strings, and the same `NEEDED` entries.
+
+Not verified here: NVENC encoding on an NVIDIA GPU (no such host was
+available). A run with test-double `libcuda.so.1` and
+`libnvidia-encode.so.1` showed the same calls in the same order with either
+header, up to the encoder session.
+
+### On an upstream bump
+
+Rebase the compat series first (step 1 of
+[Porting](#porting-to-a-new-upstream-line), with `patches/webrtc-compat/`
+before `patches/webrtc/`):
+
+- If upstream changed the `rules_cuda` wiring, drop or adapt those hunks;
+  `bazel cquery 'somepath(//cuttlefish/host/frontend/webrtc:webRTC, @cuda//:cudart_headers)'`
+  must fail with "No repository visible as '@cuda'".
+- If upstream code uses a CUDA declaration `dynlink_cuda.h` lacks (another
+  `CUDA_ERROR_*`, `CU_MEMORYTYPE_UNIFIED`, a graphics-interop call), the
+  build fails to compile: it never falls back to another header silently.
+  Declare nothing locally; check what nv-codec-headers' newer tags provide,
+  or stop and decide.
+- `dynlink_cuda.h` declares nothing if `CUDA_VERSION` is already defined:
+  a translation unit that includes a real `cuda.h` first fails to compile
+  as well, and `cuda_driver_abi_test` checks that `dynlink_cuda.h` provided
+  the declarations.
+- If the test fails, the ABI moved: stop; do not adjust the expected values
+  without new evidence that the driver's ABI is what they say.
+- Run `scripts/webrtc-licenses.sh <arch>`: no NVIDIA-licensed repository
+  must come back into the graph.
+
 ## Building
 
 ```
@@ -195,8 +306,9 @@ scripts/build-webrtc.sh <arm64|amd64> [--upstream <path-or-url>] [--update-lockf
    `git archive`, or a URL, shallow-cloned into `out/webrtc/work-<arch>/`;
    default `https://github.com/google/android-cuttlefish.git`) and fails
    unless it is commit `de4c8b977427d96cb387876232f8492e1a765960`.
-3. Applies `patches/webrtc/*.patch` in order (`git apply`; any failure is
-   fatal). The same series applies with `git am` or `patch -p1`.
+3. Applies `patches/webrtc-compat/*.patch`, then `patches/webrtc/*.patch`,
+   each in name order (`git apply`; any failure is fatal). The same series
+   apply with `git am` or `patch -p1`.
 4. Builds the image `cfvl-webrtc-build:bookworm`
    (`build/docker/webrtc.Dockerfile`) and removes the image it replaces, by
    ID.
@@ -207,7 +319,8 @@ scripts/build-webrtc.sh <arm64|amd64> [--upstream <path-or-url>] [--update-lockf
    `bazel test --nocache_test_results //cuttlefish/host/frontend/webrtc/...`
    (upstream's tests of the package and ours, run again every time).
 6. Writes `out/webrtc/<arch>/`: `webRTC`, `SHA256SUMS`, `build-info.txt`
-   (upstream commit, patch hashes, Bazel version, image ID, base image
+   (upstream commit, the patches in the order applied with their SHA-256,
+   Bazel version, image ID, base image
    digest and Debian snapshot, whether the cache was emptied, lockfile hash,
    flags, `webRTC`'s ELF build id, the executed and total test counts,
    time), `testlogs/` (each test's `test.xml` and `test.log`), `build.log`,
@@ -326,14 +439,16 @@ The series touches few upstream files: `webrtc/BUILD.bazel`,
 rest is new files. To port:
 
 1. Extract the new tag with `git archive` into a scratch Git repository,
-   commit it, and `git am` the series. New files apply as they are; conflicts
+   commit it, and `git am` the compat series, then the VirtualLTE series
+   (see [On an upstream bump](#on-an-upstream-bump)). New files apply as they are; conflicts
    come from the four upstream files.
 2. Update `UPSTREAM_TAG`/`UPSTREAM_COMMIT` in `scripts/build-webrtc.sh`, the
    base image, bazelisk and Bazel versions in the Dockerfile (from the new
    tag's `tools/buildutils/` and `base/cvd/.bazelversion`), and the flags in
    `scripts/container-build-webrtc.sh` against the new `base/debian/rules`.
 3. Regenerate the lockfile with `--update-lockfile`.
-4. Re-export the series with `git format-patch --zero-commit --no-signature`.
+4. Re-export each series into its own directory with
+   `git format-patch --zero-commit --no-signature`.
 
 **v1.59.3** (audit A §2.4) changes `audio_handler.cpp` (+203/−45), and the
 series does not apply there without porting:
