@@ -301,4 +301,10 @@ VirtualLTE modem or sound card, the udev rule on a device, amd64; an
 upgrade of `cuttlefish-base` within the line (the stable channel has no
 1.57 version newer than 1.57.15), so the stale farms it should cause; the
 whole of step 8's sequence (stop, remove, create, gc) after an upgrade of
-the add-on: the tests check `cuttlefish-virtuallte-farm verify` only.
+the add-on: the tests check `cuttlefish-virtuallte-farm verify` only; the
+postinst's handling of the sync unit's exit statuses 3, 4 and 5 (its
+`sync_meaning` texts): the tests reach statuses 0 to 2 through the unit, and
+the CLI's texts for 0 to 5 are unit-tested, but nothing makes the sync fail
+with 3, 4 or 5 under systemd. After a purge, the tests compare the names,
+types, modes and owners of the files outside the homes, logs, caches and
+dpkg's database, not their contents.

@@ -563,7 +563,10 @@ echo "files before the first installation vs after the purge:"
 cat /out/snapshot.diff
 check "no file of the package is left (outside homes, /var/tmp, logs, caches)" \
   bash -c "! grep -i 'cuttlefish-virtuallte' /out/snapshot.diff"
-check "... and nothing else changed" test ! -s /out/snapshot.diff
+# snapshot() records each path's name, type, mode and owner, not its
+# contents, and prunes the trees listed there.
+check "... and no other path, type, mode or owner changed (metadata only, pruned trees excluded)" \
+  test ! -s /out/snapshot.diff
 
 step "reinstall after purge"
 apt_ours /out/apt-install-after-purge.log "$ours"
