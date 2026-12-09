@@ -51,7 +51,8 @@ bool CreateDirAtomically(const std::string& path, mode_t mode, gid_t group,
       path + ".tmp." + std::to_string(static_cast<long>(getpid()));
   rmdir(temp.c_str());  // left over by a dispatcher of the same pid
   if (mkdir(temp.c_str(), 0700) != 0) {
-    *error = "cannot create " + temp + ": " + Errno(errno) + kRuntimeFix;
+    const int errnum = errno;
+    *error = "cannot create " + temp + ": " + Errno(errnum) + kRuntimeFix;
     return false;
   }
   if ((group != static_cast<gid_t>(-1) &&
@@ -103,7 +104,8 @@ tl::expected<void, std::string> CheckRunDir(const Host& host, gid_t group) {
                           "--create, or reinstall the package";
   struct stat st {};
   if (lstat(host.run_dir.c_str(), &st) != 0) {
-    return tl::unexpected(host.run_dir + ": " + Errno(errno) + fix);
+    const int errnum = errno;
+    return tl::unexpected(host.run_dir + ": " + Errno(errnum) + fix);
   }
   if (S_ISLNK(st.st_mode)) {
     return tl::unexpected(host.run_dir + ": is a symbolic link" + fix);
@@ -137,7 +139,8 @@ tl::expected<std::string, std::string> EnsureInstanceDir(const Host& host,
       "remove it, and start the instance again as its activation's user";
   struct stat st {};
   if (lstat(path.c_str(), &st) != 0) {
-    return tl::unexpected(path + ": " + Errno(errno));
+    const int errnum = errno;
+    return tl::unexpected(path + ": " + Errno(errnum));
   }
   if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
     return tl::unexpected(path + ": is not a directory" + fix);
@@ -156,7 +159,8 @@ tl::expected<void, std::string> CheckStateSocketDir(const std::string& dir) {
   const std::string what = "the call state socket's directory " + dir;
   char resolved[PATH_MAX];
   if (realpath(dir.c_str(), resolved) == nullptr) {
-    return tl::unexpected(what + ": " + Errno(errno));
+    const int errnum = errno;
+    return tl::unexpected(what + ": " + Errno(errnum));
   }
   if (dir != resolved) {
     return tl::unexpected(what + " is not canonical (it resolves to " +
@@ -236,7 +240,8 @@ tl::expected<void, std::string> RecordActivation(const Host& host,
                       O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
                       0600);
   if (fd < 0) {
-    return tl::unexpected("cannot create " + temp + ": " + Errno(errno) +
+    const int errnum = errno;
+    return tl::unexpected("cannot create " + temp + ": " + Errno(errnum) +
                           kRuntimeFix);
   }
   const std::string content =

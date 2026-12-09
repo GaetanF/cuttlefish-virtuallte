@@ -114,8 +114,9 @@ tl::expected<void, std::string> CheckEtcDir(const Host& host) {
       "it";
   struct stat st {};
   if (lstat(host.etc_dir.c_str(), &st) != 0) {
+    const int error = errno;
     return tl::unexpected("the activation directory " + host.etc_dir + ": " +
-                          std::strerror(errno) + fix);
+                          std::strerror(error) + fix);
   }
   if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
     return tl::unexpected("the activation directory " + host.etc_dir +

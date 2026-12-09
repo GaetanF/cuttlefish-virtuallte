@@ -121,8 +121,9 @@ tl::expected<std::string, std::string> CheckLocksDir(const Host& host) {
       "--create, or reinstall the package";
   struct stat st {};
   if (lstat(path.c_str(), &st) != 0) {
-    return tl::unexpected("the lock directory " + path + ": " + Errno(errno) +
-                          fix);
+    const int errnum = errno;
+    return tl::unexpected("the lock directory " + path + ": " +
+                          Errno(errnum) + fix);
   }
   if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
     return tl::unexpected("the lock directory " + path +
