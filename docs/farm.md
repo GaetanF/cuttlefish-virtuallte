@@ -74,9 +74,9 @@ cuttlefish-virtuallte-farm detect-native <instance> [--farm <farm>]   # an activ
 |---|---|
 | 0 | done; the farm verified; nothing native detected |
 | 1 | error; the farm is not as it was made, or no longer matches its inputs |
-| 2 | usage |
 | 3 | `gc` did nothing, because a farm is being created (see "Garbage collection") |
 | 4 | `detect-native`: the activated instance runs native |
+| 64 | usage (`EX_USAGE`, as `cvd-virtuallte` and the sync) |
 
 `<dir>` is the directory `cvd fetch` put the host tools in. It may already
 contain the links `cvd fetch`'s own substitution made: the farm's result is

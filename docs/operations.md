@@ -351,7 +351,7 @@ Every error says what failed and the fix (`Fix: ...`). Exit statuses:
 | 1 | failed (the message says why) |
 | 2 | refused: the instance runs (activate, deactivate), or the sync refused |
 | 3 | system error from the sync; `gc`: the farms directory was busy, try later |
-| 4 | the instance runs native under activation; another sync was running |
+| 4 | user commands: an activated instance ran the official programs and its group was stopped; administrator commands: another sync kept running |
 | 5 | wrong user: an administrator command as a user, a user command as root |
 | 64 | usage |
 

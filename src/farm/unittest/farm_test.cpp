@@ -1078,12 +1078,12 @@ TEST_F(FarmCommandTest, CreateRefusesAnotherLine) {
 }
 
 TEST_F(FarmCommandTest, UsageAndErrors) {
-  EXPECT_EQ(Tool({}).status, 2);
-  EXPECT_EQ(Tool({"create"}).status, 2);
-  EXPECT_EQ(Tool({"create", "--host-package"}).status, 2);
-  EXPECT_EQ(Tool({"create", "--nope", "x"}).status, 2);
-  EXPECT_EQ(Tool({"gc", "x"}).status, 2);
-  EXPECT_EQ(Tool({"frobnicate"}).status, 2);
+  EXPECT_EQ(Tool({}).status, 64);
+  EXPECT_EQ(Tool({"create"}).status, 64);
+  EXPECT_EQ(Tool({"create", "--host-package"}).status, 64);
+  EXPECT_EQ(Tool({"create", "--nope", "x"}).status, 64);
+  EXPECT_EQ(Tool({"gc", "x"}).status, 64);
+  EXPECT_EQ(Tool({"frobnicate"}).status, 64);
   const Ran missing = Tool({"create", "--host-package", root_ + "/missing"});
   EXPECT_EQ(missing.status, 1);
   EXPECT_EQ(missing.err.find("cuttlefish-virtuallte-farm: ERROR: "), 0u)
@@ -1107,8 +1107,8 @@ TEST_F(FarmCommandTest, VerifyCommand) {
   EXPECT_NE(bad.err.find("LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE"),
             std::string::npos)
       << bad.err;
-  EXPECT_EQ(Tool({"verify"}).status, 2);
-  EXPECT_EQ(Tool({"verify", farm, "x"}).status, 2);
+  EXPECT_EQ(Tool({"verify"}).status, 64);
+  EXPECT_EQ(Tool({"verify", farm, "x"}).status, 64);
 }
 
 TEST_F(FarmCommandTest, DetectNativeCommand) {
@@ -1138,7 +1138,7 @@ TEST_F(FarmCommandTest, DetectNativeCommand) {
   EXPECT_NE(unknown.out.find("unknown origin"), std::string::npos)
       << unknown.out;
   EXPECT_EQ(RunCommand({CFVL_TEST_FARM_TOOL, "detect-native", "x"}, env).status,
-            2);
+            64);
   // With the farm: its official_root is where the official programs are.
   const Ran created = Tool({"create", "--host-package", Package()});
   ASSERT_EQ(created.status, 0) << created.err;

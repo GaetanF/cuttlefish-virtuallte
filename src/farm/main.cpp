@@ -66,7 +66,7 @@ int Usage() {
                "       %s farms-dir\n"
                "       %s detect-native <instance> [--farm <farm>]\n",
                kName, kName, kName, kName, kName);
-  return 2;
+  return 64;  // EX_USAGE, as cvd-virtuallte and cuttlefish-virtuallte-sync
 }
 
 int Fail(const std::string& message) {
