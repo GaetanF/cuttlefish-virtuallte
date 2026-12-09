@@ -31,8 +31,20 @@ ignored, and so are unknown flags. Format and constants:
 
 ## Versions
 
-Version 1 is **frozen**: its packet, flag and timings never change. A
-change to them is a new version, which both ends must refuse to mix.
+Version 1 is **frozen** as it is now, *with* the optional hello below: its
+packet, flags and timings never change. (The hello was added to version 1
+before any release relied on it; a frontend without it is still version 1.)
+A change to them is a new version, which both ends must refuse to mix.
+
+Frozen for **every** version, so that two versions can recognise each
+other: a hello is one packet of exactly 8 bytes, the version as the first
+little-endian `UINT32`, and bit 31 of the second set. A later version may
+add to its own hello only after those 8 bytes, in another packet.
+
+A refusal is not instant: the modem sends its current state as soon as it
+connects, before it can read the frontend's hello, so the first state of
+each connection may reach a frontend of another version before the modem
+refuses it (that frontend refuses it too).
 
 - **Hello.** On every connection the frontend sends one packet of 8 bytes:
   its version, then flags with only bit 31 (`kFlagHello`) set. The modem
@@ -40,7 +52,7 @@ change to them is a new version, which both ends must refuse to mix.
 - **The modem** that receives a hello of another version logs, once per
   version, at ERROR: "Refusing the frontend at <path>: it speaks call audio
   state protocol version X, this modem_simulator version 1; no call state is
-  sent to it", closes the connection and retries later as for a lost
+  sent to it" (nothing after the first state, above), closes the connection and retries later as for a lost
   frontend. A frontend that sends no hello (one built before the hello) gets
   the state as before.
 - **The frontend** that receives a state message of another version logs at

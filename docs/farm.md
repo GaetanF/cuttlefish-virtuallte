@@ -480,9 +480,11 @@ The remedy every one of these errors gives: `Fix: stop the whole group
 (cvd-virtuallte stop <N>, or cvd --group_name=<group> stop), then run
 cvd-virtuallte refresh <N>, which rebuilds its farm in place
 (cvd-virtuallte start <N> also refreshes a farm made for other versions);
-the group keeps its data` (see "Refresh"). `start` does not rebuild a farm
-whose dispatcher entries were relinked: that is reported, and only an
-explicit `refresh` repairs it. The dispatcher never refreshes a farm
+the group keeps its data` (see "Refresh"). In fact `start` rebuilds a
+stopped group's farm that fails verification for any reason (other
+versions, or an entry of it changed by hand) but one: a farm whose
+dispatcher entries were relinked is reported, and only an explicit
+`refresh` repairs it. The dispatcher never refreshes a farm
 itself.
 
 **No device number in the stamp.** `st_dev` is not stable on every host:

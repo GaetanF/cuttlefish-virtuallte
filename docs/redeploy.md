@@ -211,6 +211,14 @@ journalctl -u cuttlefish-virtuallte-sync -b
 
 ## 8. Upgrade and rollback
 
+Before the upgrade, run `cvd-virtuallte check` as root. This release
+accepts only the per-serial MBIM link (`/dev/cuttlefish-virtuallte/<serial>`);
+an activation that names a kernel device (`mbim_device=/dev/cdc-wdm<N>`),
+which earlier releases accepted, makes the postinst's sync fail and that
+instance's dispatchers refuse. Rewrite each such activation first, with
+`cvd-virtuallte activate <N> --mbim-device=/dev/cuttlefish-virtuallte/<serial>
+...` (its instance stopped), then check again.
+
 Upgrade with the new package, checked as in step 3:
 
 ```
@@ -321,8 +329,12 @@ session, once with the official `cuttlefish-base` webRTC and once with
 this package's, then compare); an
 upgrade of `cuttlefish-base` within the line (the stable channel has no
 1.57 version newer than 1.57.15), so the stale farms it should cause; the
-whole of step 8's sequence (stop, remove, create, gc) after an upgrade of
-the add-on: the tests check `cuttlefish-virtuallte-farm verify` only; the
+step 8 with a real launcher and Android guest: the lifecycle test upgrades
+with a stand-in modem running, sees a restart inside the group refused,
+stops it, refreshes its farm with `cvd-virtuallte refresh` and starts the
+modem again from it; `cvd-virtuallte start`, `restart` and `powerwash`
+across an upgrade (refusal while running, refresh then start when
+stopped) are unit-tested only; the
 postinst's handling of the sync unit's exit statuses 3, 4 and 5 (its
 `sync_meaning` texts): the tests reach statuses 0 to 2 through the unit, and
 the CLI's texts for 0 to 5 are unit-tested, but nothing makes the sync fail

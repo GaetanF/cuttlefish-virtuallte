@@ -372,9 +372,11 @@ those `cvd-virtuallte` sets itself (`--enable_audio`,
 - **cuttlefish-virtuallte** upgraded: the same, since farms carry the
   add-on's version. The activation files stay; the package's postinst runs
   the sync.
-- **A new host package** (`cvd fetch` again into the same directory): the
-  same refresh takes it. Into another directory: recreate the group with
-  the new `--host-tools` (its data is deleted).
+- **A new host package** (`cvd fetch` again): recreate the group with the
+  new `--host-tools` (its data is deleted). A refresh plans from the host
+  package the farm records, so fetching again into the same directory
+  might be taken by a refresh; that is **not tested, and not covered** by
+  the upgrade procedure.
 - `cvd-virtuallte gc` removes unused farms, and what an interrupted
   refresh left.
 
