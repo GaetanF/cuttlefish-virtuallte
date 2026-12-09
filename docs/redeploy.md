@@ -223,17 +223,23 @@ installation still succeeds, with a WARNING ("status 2"): stop that
 instance, then `cvd-virtuallte sync`. A group that runs is not disturbed,
 and nothing in its farm changes; a program of it that restarts by itself
 (`cvd restart` outside the CLI, `--restart_subprocesses`) is refused, so
-that old and new versions never mix in one group. Then each user restarts
-each VirtualLTE group **as a whole**; its farm is refreshed in place to
-the new version, and the group keeps its disks and data:
+that old and new versions never mix in one group. `cvd-virtuallte start`,
+`restart` and `powerwash` refuse a running group whose farm is stale: they
+never stop it. When convenient, each user stops each VirtualLTE group **as
+a whole**, then starts it; its farm is refreshed in place to the new
+version first, and the group keeps its disks and data:
 
 ```
-cvd-virtuallte restart 3     # stops the group, refreshes its farm, starts it
+cvd-virtuallte stop 3
+cvd-virtuallte start 3       # refreshes the stopped group's farm, then starts it
 ```
 
-or, for a group already stopped, `cvd-virtuallte start 3` (which refreshes
-first), or `cvd-virtuallte refresh 3` before a raw `cvd start` (which
-otherwise fails, naming the refresh). See [farm.md](farm.md), "Refresh".
+Before it changes anything, `start` checks the activation, the sound card,
+the plan of the new farm (with the Cuttlefish line) and that the farms'
+file system can exchange directories atomically; on a refusal the farm
+and the group are as they were. `cvd-virtuallte refresh 3` refreshes only,
+before a raw `cvd start` (which otherwise fails, naming the refresh). See
+[farm.md](farm.md), "Refresh".
 A real KVM boot of a group across an upgrade and refresh is not yet
 qualified: check the first one on each host.
 

@@ -284,8 +284,11 @@ After an upgrade of cuttlefish-virtuallte or cuttlefish-base, a group's
 farm no longer matches the installed programs (see "Stale farms"). A
 **stopped** group's farm is refreshed in place, and the group keeps its
 data: `cvd-virtuallte refresh <N>`, or `cvd-virtuallte start`, `restart`
-or `powerwash`, which refresh the farm of a stopped group first
-(restart and powerwash stop the group first; [operations.md](operations.md)).
+or `powerwash`, which refresh the farm of a stopped group first. A
+running group with a stale farm is refused by all of them, never stopped
+([operations.md](operations.md)). Before the farm changes, the CLI checks
+what the start after it needs: the activation and the sound card
+(`start`, `restart`, `powerwash`); then the steps below check the rest.
 
 **Why in place.** cvd records the farm's path in the group
 (`artifacts/host_tools`, a link to the `--host_path` of `cvd create`) and
@@ -303,9 +306,11 @@ requires all of:
   held; a process of this user that cannot be read counts as running
   (fail closed). Other users' processes cannot be read by a user and
   cannot be in this user's group: they are not counted;
-- the farm's in-use file locks exclusively (`LOCK_EX|LOCK_NB`): no
-  dispatcher-started program holds it. `cuttlefish-virtuallte-farm
-  refresh` checks this one itself, and holds the lock to the end.
+- the farm's in-use file locks exclusively (`LOCK_EX|LOCK_NB`, retried
+  every 100 ms for up to 3 s, for programs of a group just stopped that are
+  still exiting): no dispatcher-started program holds it.
+  `cuttlefish-virtuallte-farm refresh` checks this one itself, and holds
+  the lock to the end.
 
 **Steps** (`RefreshFarm`, `src/farm/generator.cpp`), under `farms/.lock`
 shared (gc excluded):
@@ -315,17 +320,21 @@ shared (gc excluded):
    cuttlefish-base outside the Cuttlefish line is refused, as by `create`
    ([compatibility.md](compatibility.md));
 2. if the farm already is that plan (with its name): nothing to do;
-3. lock the in-use file exclusively, or refuse;
-4. build the new farm in `farms/.tmp-<name>-…`, with the usual modes
+3. exchange two empty directories `farms/.probe-<name>-…` with
+   `renameat2(RENAME_EXCHANGE)` and remove them: a file system that cannot
+   exchange is refused here, before anything changes;
+4. lock the in-use file exclusively (waiting up to 3 s), or refuse;
+5. build the new farm in `farms/.tmp-<name>-…`, with the usual modes
    (`0500`, `bin/` `0700`, no substitution marker);
-5. exchange it with the farm in one `renameat2(RENAME_EXCHANGE)`;
-6. rename the old copy to `.trash-…` and remove it.
+6. exchange it with the farm in one `renameat2(RENAME_EXCHANGE)`;
+7. rename the old copy to `.trash-…` and remove it.
 
-A crash before step 5 leaves the old farm as it was; after it, the new
-farm. Either is complete; the leftover copy (`.tmp-*` or `.trash-*`) is
-removed by the next gc. A file system that cannot exchange two
-directories (`EINVAL`: NFS, some FUSE file systems) makes the refresh
-fail, the farm unchanged; it is never done in pieces. The tests
+Steps 1 to 4 change nothing: every refusal leaves the farm as it was. A
+crash before step 6 leaves the old farm as it was; after it, the new
+farm. Either is complete; the leftover copy (`.tmp-*`, `.trash-*` or
+`.probe-*`) is removed by the next gc. A file system that cannot exchange
+two directories (`EINVAL`: NFS, some FUSE file systems) is found at step
+3; the refresh is never done in pieces. The tests
 interrupt a refresh at both points (`CFVL_TEST_REFRESH_CRASH_AT`, test
 builds only).
 
@@ -562,11 +571,10 @@ without a farm, is not affected.
 The refusal is deliberate: a relaunched program would otherwise mix the new
 binaries with the old group, inside a running group. What prevents the
 surprise is the management CLI: it verifies the farm before every
-`start`, `restart` and `powerwash` it issues. On a stale farm, `start`
-refreshes the farm of a stopped group and refuses a running one;
-`restart` and `powerwash` stop the group, refresh its farm, and start it
-(powerwash then powerwashes it: cvd's powerwash needs the running
-launcher). A `cvd restart` run outside the CLI is not covered: it fails
+`start`, `restart` and `powerwash` it issues. On a stale farm, all three
+refuse a running group (they never stop it); for a stopped group they
+refresh its farm and start it (powerwash then powerwashes it: cvd's
+powerwash needs the running launcher). A `cvd restart` run outside the CLI is not covered: it fails
 on the dispatcher's refusal, as above.
 
 The group keeps its data: its disks are cvd's, in the group directory,
@@ -880,8 +888,8 @@ What the management CLI and the package must do.
   `cuttlefish-virtuallte-farm verify <the group's farm>` first (the farm is
   where the group's `artifacts/host_tools` leads). On failure: a farm
   whose dispatcher entries were relinked is refused as it is; otherwise
-  the farm is refreshed ("Refresh"), the group stopped first for restart
-  and powerwash, refused while it runs for start. After the cvd command
+  the farm of a stopped group is refreshed ("Refresh") after the
+  activation and sound card checks; a running group is refused. After the cvd command
   returns, run `verify` again and `detect-native <N> --farm <farm>` for
   every activated instance of the group; on exit 4, stop the group (`cvd
   stop`) and report; a `verify` failure is reported, without stopping. Exit 0 with "starting or failing",

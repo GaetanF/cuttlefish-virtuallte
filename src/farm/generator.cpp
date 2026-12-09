@@ -27,11 +27,13 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <map>
 #include <random>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "dispatch/compat.h"
@@ -1030,6 +1032,59 @@ tl::expected<Created, std::string> CreateFarm(
   return created;
 }
 
+namespace {
+
+constexpr int kInUseRetries = 30;
+constexpr auto kInUseRetryDelay = std::chrono::milliseconds(100);
+// LockFarmExclusive's error when a program holds the farm.
+constexpr const char* kHeldByAProgram = "a running program holds it";
+
+int Exchange(const FarmHost& host, int dir_fd, const char* a, const char* b) {
+  if (host.exchange) {
+    return host.exchange(dir_fd, a, b);
+  }
+  return renameat2(dir_fd, a, dir_fd, b, RENAME_EXCHANGE);
+}
+
+std::string NoExchangeFix(const std::string& farms) {
+  return ". The file system of " + farms + " cannot exchange two "
+         "directories atomically (renameat2 RENAME_EXCHANGE), and a refresh "
+         "is never done in pieces. Fix: keep the farms on a local file "
+         "system (ext4, xfs, btrfs, tmpfs)";
+}
+
+// Exchanges two empty directories of its own in the farms directory, then
+// removes them (gc removes them if this is interrupted).
+tl::expected<void, std::string> ProbeExchange(const FarmHost& host,
+                                              int farms_fd,
+                                              const std::string& name,
+                                              const std::string& farms) {
+  const std::string a = TempName(".probe-", name);
+  const std::string b = TempName(".probe-", name);
+  if (mkdirat(farms_fd, a.c_str(), 0700) != 0) {
+    return tl::unexpected(Errno(Join(farms, a)));
+  }
+  if (mkdirat(farms_fd, b.c_str(), 0700) != 0) {
+    const std::string error = Errno(Join(farms, b));
+    unlinkat(farms_fd, a.c_str(), AT_REMOVEDIR);
+    return tl::unexpected(error);
+  }
+  const int status = Exchange(host, farms_fd, a.c_str(), b.c_str());
+  const int error = errno;
+  unlinkat(farms_fd, a.c_str(), AT_REMOVEDIR);
+  unlinkat(farms_fd, b.c_str(), AT_REMOVEDIR);
+  if (status != 0) {
+    return tl::unexpected(
+        std::string("a test exchange of two directories failed: ") +
+        std::strerror(error) +
+        (error == EINVAL || error == ENOSYS ? NoExchangeFix(farms)
+                                            : std::string()));
+  }
+  return {};
+}
+
+}  // namespace
+
 tl::expected<Refreshed, std::string> RefreshFarm(const FarmHost& host,
                                                  const std::string& farms_dir,
                                                  const std::string& farm,
@@ -1095,12 +1150,27 @@ tl::expected<Refreshed, std::string> RefreshFarm(const FarmHost& host,
     return tl::unexpected(Errno(*farms));
   }
   Closer dir{farms_fd};
+  // Before anything changes: the file system must exchange directories
+  // atomically (NFS and some FUSE file systems cannot), tried on two empty
+  // directories of its own.
+  if (auto probed = ProbeExchange(host, farms_fd, name, *farms); !probed) {
+    return tl::unexpected("cannot refresh the farm " + *root + ": " +
+                          probed.error() + "; the farm was not changed");
+  }
+  // The group was just stopped: its programs may still be exiting. Wait
+  // for them a short, bounded time; refuse, unchanged, after it.
   auto in_use = LockFarmExclusive(farms_fd, name);
+  for (int i = 0; i < kInUseRetries && !in_use &&
+                  in_use.error() == kHeldByAProgram;
+       ++i) {
+    std::this_thread::sleep_for(kInUseRetryDelay);
+    in_use = LockFarmExclusive(farms_fd, name);
+  }
   if (!in_use) {
     return tl::unexpected("refusing to refresh the farm " + *root + ": " +
                           in_use.error() + ". Its group runs, or a program "
                           "of it is still exiting. Fix: stop the whole "
-                          "group, then retry");
+                          "group, then retry; the farm was not changed");
   }
   Closer held{*in_use};
   const std::string tmp_name = TempName(".tmp-", name);
@@ -1109,19 +1179,14 @@ tl::expected<Refreshed, std::string> RefreshFarm(const FarmHost& host,
     return tl::unexpected("cannot make the refreshed farm: " + built.error());
   }
   if (hook) hook("built");
-  if (renameat2(farms_fd, tmp_name.c_str(), farms_fd, name.c_str(),
-                RENAME_EXCHANGE) != 0) {
+  if (Exchange(host, farms_fd, tmp_name.c_str(), name.c_str()) != 0) {
     const int error = errno;
     RemoveTree(farms_fd, tmp_name);
     return tl::unexpected(
         "cannot exchange the farm " + *root + " with its refreshed copy: " +
         std::strerror(error) +
-        (error == EINVAL || error == ENOSYS
-             ? ". The file system of " + *farms + " cannot exchange two "
-               "directories atomically (renameat2 RENAME_EXCHANGE), and a "
-               "refresh is never done in pieces. Fix: keep the farms on a "
-               "local file system (ext4, xfs, btrfs, tmpfs)"
-             : std::string()) +
+        (error == EINVAL || error == ENOSYS ? NoExchangeFix(*farms)
+                                            : std::string()) +
         "; the farm was not changed");
   }
   if (hook) hook("exchanged");

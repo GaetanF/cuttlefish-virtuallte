@@ -69,12 +69,13 @@ Validates every activation file.
 .PP
 After an upgrade of cuttlefish-virtuallte or cuttlefish-base, a group's farm
 is stale.
-.B start
-refreshes the farm of a stopped group in place, and refuses a running group;
+.BR start ,
 .B restart
 and
 .B powerwash
-stop the group, refresh its farm and start it;
+refuse a running group (they never stop it); for a stopped group they first
+refresh its farm in place, after checking the activation, the sound card and
+the farms' file system;
 .B refresh
 only refreshes it, and refuses unless the whole group is stopped. The group
 keeps its data. A raw

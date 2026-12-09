@@ -1069,43 +1069,96 @@ TEST_F(CliTest, StartRefusesAStaleFarmOfARunningGroup) {
   EXPECT_EQ(Calls(), "fleet\n");
 }
 
-// restart and powerwash stop the group first, refresh, then start it (and
-// powerwash it, which needs the running launcher).
+// restart and powerwash never stop a running group for a stale farm: they
+// refuse, as start does, and the group keeps running.
 class CliRefreshTest : public CliTest,
-                       public ::testing::WithParamInterface<const char*> {};
-
-TEST_P(CliRefreshTest, RestartAndPowerwashStopRefreshAndStart) {
-  {
-    const char* command = GetParam();
-    const std::string farm = Group(3);
-    WriteFile(Fake() + "/fleet.json",
-              FleetJson("virtuallte_3", 3, "Running"));
-    WriteFile(Fake() + "/stopped.json",
-              FleetJson("virtuallte_3", 3, "Stopped"));
-    WriteFile(Fake() + "/on-stop",
-              "#!/bin/sh\ncp '" + Fake() + "/stopped.json' '" + Fake() +
-                  "/fleet.json'\n",
-              0755);
+                       public ::testing::WithParamInterface<const char*> {
+ protected:
+  void MakeStale() {
     const std::string official = Common() + "/bin/webRTC";
     Copy(official, official + ".new");
     fs::rename(official + ".new", official);
-    ClearCalls();
-    EXPECT_EQ(Run({command, "3"}), kOk) << command << Err();
-    const std::string calls = Calls();
-    const size_t stop = calls.find(" stop");
-    const size_t start = calls.find(" start");
-    ASSERT_NE(stop, std::string::npos) << calls;
-    ASSERT_NE(start, std::string::npos) << calls;
-    EXPECT_LT(stop, start) << calls;
-    EXPECT_EQ(calls.find(" powerwash") != std::string::npos,
-              std::string(command) == "powerwash")
-        << calls;
-    EXPECT_TRUE(farm::VerifyExistingFarm(host_.farm, farm)) << command;
   }
+};
+
+TEST_P(CliRefreshTest, ARunningGroupWithAStaleFarmIsRefusedNotStopped) {
+  const char* command = GetParam();
+  const std::string farm = Group(3);
+  WriteFile(Fake() + "/fleet.json", FleetJson("virtuallte_3", 3, "Running"));
+  MakeStale();
+  ClearCalls();
+  EXPECT_EQ(Run({command, "3"}), kFailed) << command;
+  EXPECT_NE(Err().find("the group runs: refusing to " + std::string(command)),
+            std::string::npos)
+      << Err();
+  EXPECT_NE(Err().find("then cvd-virtuallte start 3"), std::string::npos)
+      << Err();
+  EXPECT_EQ(Calls(), "fleet\n") << "nothing stopped";
+  EXPECT_FALSE(farm::VerifyExistingFarm(host_.farm, farm));
+}
+
+// A stopped group: refreshed, then started (and powerwashed: cvd's
+// powerwash needs the running launcher). Nothing is stopped.
+TEST_P(CliRefreshTest, AStoppedGroupIsRefreshedThenStarted) {
+  const char* command = GetParam();
+  const std::string farm = Group(3);
+  MakeStale();
+  ClearCalls();
+  EXPECT_EQ(Run({command, "3"}), kOk) << command << Err();
+  const std::string calls = Calls();
+  EXPECT_EQ(calls.find(" stop"), std::string::npos) << calls;
+  EXPECT_NE(calls.find(" start"), std::string::npos) << calls;
+  EXPECT_EQ(calls.find(" powerwash") != std::string::npos,
+            std::string(command) == "powerwash")
+      << calls;
+  EXPECT_TRUE(farm::VerifyExistingFarm(host_.farm, farm)) << command;
 }
 
 INSTANTIATE_TEST_SUITE_P(Commands, CliRefreshTest,
                          ::testing::Values("restart", "powerwash"));
+
+// Every check that can refuse runs before the farm changes.
+TEST_F(CliTest, AnActivationThatCannotStartIsRefusedBeforeTheRefresh) {
+  const std::string farm = Group(3);
+  const std::string official = Common() + "/bin/modem_simulator";
+  Copy(official, official + ".new");
+  fs::rename(official + ".new", official);
+  const std::string json = ReadFile(farm + "/.cfvl/farm.json");
+  fs::remove(Etc() + "/instance-3.conf");
+  for (const char* command : {"start", "restart", "powerwash"}) {
+    ClearCalls();
+    EXPECT_EQ(Run({command, "3"}), kFailed) << command;
+    EXPECT_NE(Err().find("was not refreshed"), std::string::npos) << Err();
+    EXPECT_EQ(Calls(), "fleet\n") << command;
+    EXPECT_EQ(ReadFile(farm + "/.cfvl/farm.json"), json) << command;
+  }
+}
+
+TEST_F(CliTest, AFileSystemThatCannotExchangeIsRefusedBeforeTheRefresh) {
+  const std::string farm = Group(3);
+  const std::string official = Common() + "/bin/modem_simulator";
+  Copy(official, official + ".new");
+  fs::rename(official + ".new", official);
+  const std::string json = ReadFile(farm + "/.cfvl/farm.json");
+  host_.farm.exchange = [](int, const char*, const char*) {
+    errno = EINVAL;  // as NFS
+    return -1;
+  };
+  EXPECT_EQ(Run({"start", "3"}), kFailed);
+  EXPECT_NE(Err().find("cannot exchange two directories atomically"),
+            std::string::npos)
+      << Err();
+  EXPECT_NE(Err().find("the farm was not changed"), std::string::npos);
+  EXPECT_EQ(Calls().find(" start"), std::string::npos) << Calls();
+  EXPECT_EQ(Calls().find(" stop"), std::string::npos) << Calls();
+  EXPECT_EQ(ReadFile(farm + "/.cfvl/farm.json"), json);
+  for (const auto& entry :
+       fs::directory_iterator(fs::path(farm).parent_path())) {
+    const std::string name = entry.path().filename().string();
+    EXPECT_NE(name.rfind(".probe-", 0), 0u) << name;
+    EXPECT_NE(name.rfind(".tmp-", 0), 0u) << name;
+  }
+}
 
 // cvd-virtuallte refresh: only a stopped group, fail closed.
 TEST_F(CliTest, RefreshNeedsTheWholeGroupStopped) {

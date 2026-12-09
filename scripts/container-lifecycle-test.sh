@@ -521,9 +521,12 @@ status=$?
 cat /out/refresh-running.log | cut -c1-300
 check "cvd-virtuallte refresh 3 is refused while the instance runs (exit $status)" \
   bash -c "test $status = 1 && grep -q 'instance 3 still runs' /out/refresh-running.log"
-as_alice cvd-virtuallte start 3 > /out/start-running-stale.log 2>&1
-status=$?
-check "cvd-virtuallte start 3 is refused too (exit $status)" test "$status" = 1
+for command in start restart powerwash; do
+  as_alice cvd-virtuallte $command 3 > /out/$command-running-stale.log 2>&1
+  status=$?
+  check "cvd-virtuallte $command 3 is refused too (exit $status), nothing stopped" \
+    bash -c "test $status = 1 && kill -0 $pid && ! grep -q 'refreshed the farm' /out/$command-running-stale.log"
+done
 check "... the farm is unchanged" \
   test "$(sha256sum "$farm/.cfvl/farm.json")" = "$farm_json"
 check "... the instance's modem still runs" kill -0 "$pid"

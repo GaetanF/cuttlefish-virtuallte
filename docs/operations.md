@@ -259,8 +259,9 @@ may change or go.
   --modem_simulator_count=1 [flags]`, checks again;
 - `restart <N>`, `powerwash <N>`: the same checks, around `cvd
   --group_name=virtuallte_<N> --instance_name=<N> restart|powerwash`; on a
-  stale farm, the group is stopped, its farm refreshed, then started (and
-  then powerwashed, for powerwash);
+  stale farm, a running group is refused (never stopped); a stopped group's
+  farm is refreshed, then the group started (and then powerwashed, for
+  powerwash);
 - `refresh <N>`, or `refresh --group=virtuallte_<N>`: refreshes the farm of
   the stopped group in place ("Upgrades");
 - `stop <N>`, or `stop --group=<name>` for any group of this user:
@@ -355,12 +356,17 @@ those `cvd-virtuallte` sets itself (`--enable_audio`,
   the dispatchers refuse every activated instance): every farm is stale.
   Running groups keep running, untouched; a program of a running group that
   restarts by itself is refused ("farm built for another cuttlefish-base"),
-  never mixed with the old ones. Restart each group as a whole:
-  `cvd-virtuallte restart <N>` stops it, refreshes its farm in place and
-  starts it; `cvd-virtuallte start <N>` refreshes the farm of a stopped
-  group first, and refuses a running one; `cvd-virtuallte refresh <N>`
-  only refreshes (for a raw `cvd start` afterwards, which otherwise fails
-  naming the refresh). The group keeps its disks and data
+  never mixed with the old ones. `start`, `restart` and `powerwash` refuse
+  a running group whose farm is stale; they never stop it. Stop each group
+  as a whole (`cvd-virtuallte stop <N>`), then `cvd-virtuallte start <N>`,
+  which refreshes the farm of the stopped group first (`restart` and
+  `powerwash` of a stopped group do the same, then start it, and
+  powerwash it); `cvd-virtuallte refresh <N>` only refreshes (for a raw
+  `cvd start` afterwards, which otherwise fails naming the refresh). Every
+  check runs before the farm changes: the activation, the sound card, the
+  plan with the Cuttlefish line, a test exchange on the farms' file system,
+  and the farm's in-use lock (waited for up to 3 s, for programs still
+  exiting). The group keeps its disks and data
   ([farm.md](farm.md), "Refresh"). Not yet qualified with a real KVM boot
   across an upgrade.
 - **cuttlefish-virtuallte** upgraded: the same, since farms carry the

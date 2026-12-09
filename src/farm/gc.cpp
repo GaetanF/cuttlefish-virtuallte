@@ -300,7 +300,8 @@ tl::expected<GcReport, std::string> CollectGarbage(
       continue;
     }
     const bool leftover = name.rfind(".tmp-", 0) == 0 ||
-                          name.rfind(".trash-", 0) == 0;
+                          name.rfind(".trash-", 0) == 0 ||
+                          name.rfind(".probe-", 0) == 0;
     if (leftover) {
       // An interrupted creation or removal: no creation runs now (the lock).
       if (auto ok = RemoveTree(farms_fd, name); !ok) {

@@ -37,6 +37,9 @@ struct FarmHost {
   std::vector<std::string> cvd_dirs = {"/var/tmp/cvd", "/tmp/cvd"};
   // The installed cuttlefish-base version (dpkg-query), or why not.
   std::function<tl::expected<std::string, std::string>()> base_version;
+  // renameat2(dir, a, dir, b, RENAME_EXCHANGE); empty: the real one. Tests
+  // replace it to stand for a file system that cannot exchange (NFS).
+  std::function<int(int dir_fd, const char* a, const char* b)> exchange;
 };
 
 // The installed paths, and dpkg-query.

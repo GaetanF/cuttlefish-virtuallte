@@ -1021,6 +1021,48 @@ TEST_F(FarmTest, RefreshIsRefusedWhileAProgramHoldsTheFarm) {
   EXPECT_EQ(Snapshot(created.path), before);
 }
 
+// A file system that cannot exchange two directories (NFS: EINVAL) is
+// found by a test exchange before anything changes.
+TEST_F(FarmTest, RefreshProbesTheExchangeBeforeAnyChange) {
+  const Created created = Create();
+  Reinstall(Common() + "/bin/webRTC");
+  const auto before = Snapshot(created.path);
+  FarmHost host = Host();
+  int calls = 0;
+  host.exchange = [&calls](int, const char*, const char*) {
+    ++calls;
+    errno = EINVAL;
+    return -1;
+  };
+  auto r = RefreshFarm(host, Farms(), created.path);
+  ASSERT_FALSE(r);
+  EXPECT_EQ(calls, 1) << "only the probe";
+  EXPECT_NE(r.error().find("cannot exchange two directories atomically"),
+            std::string::npos)
+      << r.error();
+  EXPECT_NE(r.error().find("the farm was not changed"), std::string::npos);
+  EXPECT_EQ(Snapshot(created.path), before);
+  EXPECT_EQ(FarmNames(),
+            std::set<std::string>{fs::path(created.path).filename().string()})
+      << "no probe or temporary copy left";
+}
+
+// Programs of a group just stopped may still be exiting: the refresh waits
+// for the in-use lock a short, bounded time.
+TEST_F(FarmTest, RefreshWaitsBrieflyForProgramsStillExiting) {
+  const Created created = Create();
+  Reinstall(Common() + "/bin/webRTC");
+  const int held = HoldShared(created.path);
+  std::thread release([held] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    close(held);
+  });
+  auto r = RefreshFarm(Host(), Farms(), created.path);
+  release.join();
+  ASSERT_TRUE(r) << r.error();
+  EXPECT_TRUE(r->changed);
+}
+
 TEST_F(FarmTest, RefreshKeepsTheCuttlefishLine) {
   const Created created = Create();
   Reinstall(Common() + "/bin/webRTC");

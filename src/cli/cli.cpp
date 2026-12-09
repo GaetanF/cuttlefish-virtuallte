@@ -935,10 +935,14 @@ int RefreshGroup(const CliHost& host, const Io& io, int instance) {
 // Before a launch: the group's farm verifies, or it is refreshed. A farm
 // whose dispatcher entries were relinked (cvd's development substitutions)
 // is never refreshed silently: LaunchWithChecks reports it. A running group
-// is stopped first only when `may_stop` (restart, powerwash); start refuses
-// it. *refreshed tells that the group was stopped and its farm refreshed.
+// is never stopped for a stale farm: start, restart and powerwash refuse
+// it. For a stopped group, every check that does not need the refreshed
+// farm runs before anything changes (the activation, the sound card; then,
+// in RefreshFarm, the plan with the Cuttlefish line, a test exchange on
+// the farms' file system and the in-use lock). *refreshed tells that the
+// farm was refreshed.
 int EnsureCurrentFarm(const CliHost& host, const Io& io, int instance,
-                      const VirtualLteGroup* group, bool may_stop,
+                      const VirtualLteGroup* group, const std::string& command,
                       bool* refreshed) {
   *refreshed = false;
   if (farm::VerifyExistingFarm(host.farm, group->farm)) {
@@ -953,23 +957,29 @@ int EnsureCurrentFarm(const CliHost& host, const Io& io, int instance,
       return kOk;  // LaunchWithChecks refuses it, with the cause
     }
   }
+  const std::string n = std::to_string(instance);
   if (!AllStopped(group->group)) {
-    if (!may_stop) {
-      io.Error("the farm of group " + group->group.name + " was made for "
-               "other versions of the host tools than the installed ones, "
-               "and the group runs: refusing to start it, a running group "
-               "never mixes versions" + RefreshFix(instance));
-      return kFailed;
-    }
-    io.Say("stopping group " + group->group.name + " to refresh its farm");
-    auto stop = RunCvd(host, {"--group_name=" + group->group.name, "stop"},
-                       /*capture=*/false);
-    if (!stop || stop->status != 0) {
-      io.Error("cvd stop of group " + group->group.name + " failed (" +
-               (stop ? "exit " + std::to_string(stop->status) : stop.error()) +
-               "), so its farm was not refreshed" + RefreshFix(instance));
-      return kFailed;
-    }
+    io.Error("the farm of group " + group->group.name + " was made for "
+             "other versions of the host tools than the installed ones, "
+             "and the group runs: refusing to " + command + " it, a running "
+             "group is never stopped or mixed with other versions. Fix: stop "
+             "the group (cvd-virtuallte stop " + n + "), then cvd-virtuallte "
+             "start " + n + ", which refreshes its farm first (or "
+             "cvd-virtuallte refresh " + n + "); the group keeps its data");
+    return kFailed;
+  }
+  auto ready = ReadyActivation(host, instance);
+  if (!ready) {
+    io.Error(ready.error());
+    io.Error("the stale farm of group " + group->group.name + " was not "
+             "refreshed: the group could not start after it");
+    return kFailed;
+  }
+  if (auto audio = CheckAudioAccess(host, io, *ready, ready->user); !audio) {
+    io.Error(audio.error());
+    io.Error("the stale farm of group " + group->group.name + " was not "
+             "refreshed: the group could not start after it");
+    return kFailed;
   }
   if (int status = RefreshGroup(host, io, instance); status != kOk) {
     return status;
@@ -1496,9 +1506,8 @@ int GroupCommand(const CliHost& host, const Io& io,
     return kFailed;
   }
   bool refreshed = false;
-  if (int status = EnsureCurrentFarm(host, io, *instance, &*found,
-                                     /*may_stop=*/command != "start",
-                                     &refreshed);
+  if (int status =
+          EnsureCurrentFarm(host, io, *instance, &*found, command, &refreshed);
       status != kOk) {
     return status;
   }
