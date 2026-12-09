@@ -143,3 +143,92 @@ architecture, tested with this add-on build):
 
 A new `cuttlefish-base` build (a security update with the same version, for
 instance) changes the SHA-256: it is unqualified until added the same way.
+
+## Checking another Cuttlefish line
+
+```
+scripts/compat-host-check.sh <bookworm|trixie> <arm64|amd64> <channel> \
+    <cuttlefish-base version> <upstream tag> <upstream clone> <virtuallte .deb>
+```
+
+In a clean Debian container, it installs that line's official
+`cuttlefish-base` and `cuttlefish-user` from the Cuttlefish APT repository
+(`<channel>`: `android-cuttlefish`, `android-cuttlefish-unstable` or
+`android-cuttlefish-nightly`), tries to install this package, then forces it
+in (`dpkg --force-depends`) and compares:
+
+- the argv flags the tag's run_cvd passes: `cmake/generate-compat-manifest.cmake`
+  run on the tag's `launch/modem.cpp` and `launch/streamer.cpp`, against
+  this package's manifest; then the dispatchers, run as run_cvd runs them,
+  with each new flag;
+- the configuration keys our programs read, by name in the tag's
+  `cuttlefish_config.cpp` and `cuttlefish_config_instance.cpp` (a real
+  configuration needs `assemble_cvd` and images; types are not checked);
+- the SHA-256 of the four fingerprinted binaries, against 1.57.15's;
+- the abstract monitor socket lengths of
+  [known-upstream-issues.md](known-upstream-issues.md), by the lines of the
+  tag's `common/libs/fs/fd.cc`.
+
+Results go to `out/compat-<tag>-<release>-<arch>/`. It declares nothing
+supported: a line is supported once a package is built for it and the
+combination is qualified.
+
+## 1.59.3: not supported
+
+Checked on 2026-12-09, arm64, bookworm, with the official
+`cuttlefish-base`/`cuttlefish-user` `1.59~git202612032038.b9bcd432` of the
+`android-cuttlefish-unstable` channel (upstream `v1.59.3`, `b9bcd43`; the
+stable channel has no 1.58 or 1.59 build). **Not supported.** Differences:
+
+- **The package's Depends refuses it.** `apt-get install` of this package
+  on that host stops (exit 100) with:
+
+  ```
+   cuttlefish-virtuallte : Depends: cuttlefish-base (< 1.58~) but 1.59~git202612032038.b9bcd432 is to be installed
+  E: Unable to correct problems, you have held broken packages.
+  ```
+
+  The same channel's build of v1.57.15 itself, `1.57~git202611170015.de4c8b97`,
+  is refused too: it sorts below `1.57.15~`. Only the stable channel's
+  `1.57.15` is accepted.
+- **argv, webRTC: incompatible.** v1.59.3's run_cvd passes input devices
+  by socket path instead of descriptor. New flags: `gamepad_server_path`,
+  `keyboard_server_path`, `mouse_server_path`, `rotary_server_path`,
+  `switches_server_path`, `touch_server_paths`, `tuner_pcm_socket_path`.
+  No longer passed: `confui_in_fd`, `confui_out_fd`, `gamepad_fd`,
+  `keyboard_fd`, `mouse_fd`, `rotary_fd`, `switches_fd`, `touch_fds`. Our
+  webRTC is v1.57.15's and does not know the new ones; forced onto that host,
+  the webRTC dispatcher refuses each of them ("is not a flag that run_cvd
+  v1.57.15 passes to webRTC"), so an activated instance cannot start there.
+- **argv, modem: the same** two flags (`server_fds`, `sim_type`). Forced
+  onto that host with `allow_unqualified_host=true`, the modem dispatcher
+  runs our modem, with the unqualified-host WARNING: neither the farm
+  generator nor the dispatchers check the `cuttlefish-base` version (the
+  Depends does).
+- **Configuration keys:** every key our programs read is still named in
+  v1.59.3's config sources (`root_dir`, `modem_simulator_host_id`,
+  `ril_ipaddr`, `ril_prefixlen`, `ril_gateway`, `ril_dns`, `enable_audio`,
+  `enable_modem_simulator`, `modem_simulator_instance_number`). Their types
+  and values were not checked: that needs a configuration written by
+  v1.59.3's `assemble_cvd`.
+- **Binaries:** all four fingerprinted binaries differ from 1.57.15's
+  (arm64 SHA-256):
+
+  | Binary | 1.59~git202612032038.b9bcd432 | 1.57.15 |
+  |---|---|---|
+  | `assemble_cvd` | `bbfda20eff8d56757746b34c25ca402885332a41c0552bfe4d3490b4260f29d6` | `fc10cd2ab430bc791dfaeaf611ed99d73619c65bafcdd3943ddde9e598f5e02f` |
+  | `modem_simulator` | `e91eed618caa3a4a699c90cf664cd920c7e3744c5beda25958e6a6f70aef5084` | `65458736ce7291318aaba5bda4306adf9b566d4e7fbf5c2e17ee7ff1b4252a26` |
+  | `run_cvd` | `aeb91bcaa0902f1d9bfb0c99ef04381a0c2d2bc374e0cfdeafe85bdf43e745f4` | `664b21d6172141b7d4d56ed647bbe1eb7858624c006f76725536fe416a35d811` |
+  | `webRTC` | `d2a35258f9d7a7537517d210a51539cd0207158115d3b66b89cca8d3c5359b53` | `2b9fd0d2e57c8c9496498099375f4717141550e9066ae648f08a311a03f0389e` |
+
+  Neither is qualified (`qualified_hosts` is empty).
+- **The abstract monitor socket bug is still there** in v1.59.3: the
+  server binds with `sizeof(addr)` (`common/libs/fs/fd.cc:397`,
+  `Fd::SocketLocalServer(name, …)`), the clients connect with the name's
+  length (`fd.cc:118`, `MakeAddress`; `fd.cc:272`, `Fd::SocketLocalClient`).
+  run_cvd's `STOP`, calls and SMS between instances and `cvd_send_sms` stay
+  refused as in [known-upstream-issues.md](known-upstream-issues.md).
+
+Supporting 1.59 would take a package built from v1.59.3 (its webRTC patched
+again, the vendored run_cvd sources and manifest updated, the Depends range
+moved), then qualification.
