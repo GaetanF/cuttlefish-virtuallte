@@ -13,7 +13,7 @@ This document is the contract between the two ends.
 | Socket | UNIX domain, `SOCK_SEQPACKET`, a filesystem path (not abstract). |
 | Listener | The frontend: it binds and listens on the path. |
 | Client | The modem: it connects to the path. |
-| Direction | Modem to frontend only. The frontend sends nothing. |
+| Direction | Modem to frontend, but for one hello from the frontend on each connection ("Versions"). |
 
 The modem also accepts `-call_audio_state_fd=<fd>`, an inherited socket that
 is already connected. In that mode none of the connection rules below apply:
@@ -27,7 +27,31 @@ flags. Flag bit 0, `AUDIO_REQUIRED`, is set when a call is active, or when the
 modem reported early media for it. A packet of another size or version is
 ignored, and so are unknown flags. Format and constants:
 `src/cuttlefish/host/libs/modem_call_audio/call_audio_state.h`
-(`Encode`/`Decode`, `kHeartbeat`, `kTimeout`).
+(`Encode`/`Decode`, `kHeartbeat`, `kTimeout`, `EncodeHello`).
+
+## Versions
+
+Version 1 is **frozen**: its packet, flag and timings never change. A
+change to them is a new version, which both ends must refuse to mix.
+
+- **Hello.** On every connection the frontend sends one packet of 8 bytes:
+  its version, then flags with only bit 31 (`kFlagHello`) set. The modem
+  reads it without blocking, before each send.
+- **The modem** that receives a hello of another version logs, once per
+  version, at ERROR: "Refusing the frontend at <path>: it speaks call audio
+  state protocol version X, this modem_simulator version 1; no call state is
+  sent to it", closes the connection and retries later as for a lost
+  frontend. A frontend that sends no hello (one built before the hello) gets
+  the state as before.
+- **The frontend** that receives a state message of another version logs at
+  ERROR: "Refusing the call state connection from modem_simulator: it
+  speaks call audio state protocol version X, this frontend version 1: no
+  call audio", closes that connection, and plays no call audio until a
+  modem of its version connects.
+- With `-call_audio_state_fd`, the modem reads no hello: the descriptor's
+  other end is the launcher's choice.
+
+The AT commands and the call behaviour do not depend on this channel.
 
 ## When the modem sends
 
@@ -91,8 +115,10 @@ Implemented by the patched webRTC (`CallAudioStateListener` and
   the directory must not be writable by its group either. A directory of
   its own per instance, owned by the user both run as with mode 0700, passes
   both (`docs/webrtc-patch.md`).
-- Until the first message of a connection arrives, the call state is
-  unknown, and the frontend plays no call audio.
+- On each connection it sends its hello ("Versions"). Until the first
+  message of a connection arrives, the call state is unknown, and the
+  frontend plays no call audio. A message of another version closes the
+  connection ("Versions").
 - Staleness: when no message arrives for `kTimeout` (3 s, three heartbeats),
   the frontend treats call audio as not required and releases the
   microphone. A modem that is gone therefore never keeps it.

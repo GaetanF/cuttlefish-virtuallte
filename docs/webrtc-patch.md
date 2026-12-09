@@ -166,8 +166,12 @@ socket, the current connection and its own timers in one `select`):
   user.
 - On a new connection the state is **unknown**: call audio is released at
   once, and stays off until the first valid message of that connection.
-- A valid message sets the state and refreshes it; an invalid one (wrong
-  size or version) is logged and ignored, and does not make the state known.
+- Each accepted connection gets the frontend's hello (its version,
+  `call-audio-state.md`, "Versions").
+- A valid message sets the state and refreshes it; one of the wrong size is
+  logged and ignored, and does not make the state known; one of another
+  version is refused: logged at ERROR with both versions, the connection
+  closed, call audio off.
 - **Staleness:** when the state says "required" and no message has come for
   `kTimeout` (3 s), call audio is released. The next message brings it back.
 - **EOF** (the modem exited): call audio is released until the modem

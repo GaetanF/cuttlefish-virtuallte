@@ -237,6 +237,50 @@ TEST_F(CallAudioSocketTest, ListenBeforeConnect) {
   EXPECT_EQ(Next(), true);
 }
 
+// The frontend's hello: one of this version changes nothing; one of
+// another version makes the modem refuse the frontend, logging both
+// versions once, and keep refusing it on every reconnection.
+TEST_F(CallAudioSocketTest, AFrontendOfThisVersionGetsTheState) {
+  LogCapture errors(absl::LogSeverity::kError);
+  Listen();
+  auto notifier = Notifier(20ms);
+  ASSERT_TRUE(Accept());
+  const auto hello = modem_call_audio::EncodeHello();
+  ASSERT_EQ(send(connection_.get(), hello.data(), hello.size(), 0),
+            static_cast<ssize_t>(hello.size()));
+  EXPECT_EQ(Next(), false);
+  notifier->OnCalls(ActiveCall());
+  std::optional<bool> state;
+  for (int i = 0; i < 10 && state != true; ++i) {
+    state = Next();
+  }
+  EXPECT_EQ(state, true);
+  EXPECT_EQ(errors.Count("Refusing the frontend"), 0);
+}
+
+TEST_F(CallAudioSocketTest, AFrontendOfAnotherVersionIsRefused) {
+  LogCapture errors(absl::LogSeverity::kError);
+  Listen();
+  auto notifier = Notifier(20ms);
+  auto hello = modem_call_audio::EncodeHello();
+  hello[0] = 2;  // version 2
+  for (int connection = 0; connection < 2; ++connection) {
+    ASSERT_TRUE(Accept());
+    ASSERT_EQ(send(connection_.get(), hello.data(), hello.size(), 0),
+              static_cast<ssize_t>(hello.size()));
+    // Read until the modem closes the connection: no state after the
+    // hello was read.
+    std::optional<bool> state = false;
+    for (int i = 0; i < 50 && state; ++i) {
+      state = Next(200ms);
+    }
+    EXPECT_FALSE(state);
+  }
+  EXPECT_EQ(errors.Count("it speaks call audio state protocol version 2, "
+                         "this modem_simulator version 1"),
+            1);
+}
+
 TEST_F(CallAudioSocketTest, ConnectBeforeListen) {
   LogCapture errors(absl::LogSeverity::kError);
   auto notifier = Notifier(kNoHeartbeat);

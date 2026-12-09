@@ -134,6 +134,9 @@ void CallAudioNotifier::Send() {
     if (!fd_->IsOpen()) {
       return;  // sent on the next connection
     }
+    if (!CheckFrontendVersion()) {
+      return;
+    }
     const ssize_t sent = fd_->Send(message.data(), message.size(),
                                    MSG_NOSIGNAL | MSG_DONTWAIT);
     if (sent == static_cast<ssize_t>(message.size())) {
@@ -204,6 +207,50 @@ void CallAudioNotifier::Connect() {
   connect_error_ = 0;
   LOG(INFO) << "Connected to the call audio state socket " << socket_path_;
   Send();  // the current state, at once
+}
+
+bool CallAudioNotifier::CheckFrontendVersion() {
+  // The frontend sends one hello on each connection it accepts, and
+  // nothing else; a frontend of the first V1 builds sends none. Reads never
+  // block (the socket is non-blocking).
+  for (;;) {
+    uint8_t packet[modem_call_audio::kMessageSize + 1];
+    // read(2), which the modem's sandbox allows (recv is not needed).
+    const auto read = fd_->Read(packet, sizeof(packet));
+    if (!read.has_value() || *read == 0) {
+      return true;  // nothing (EAGAIN), or a loss the next send reports
+    }
+    const auto size = static_cast<ssize_t>(*read);
+    const auto version =
+        modem_call_audio::VersionOf(packet, static_cast<size_t>(size));
+    if (!version || !modem_call_audio::IsHello(packet, static_cast<size_t>(size))) {
+      LOG(ERROR) << "Ignoring a packet of " << size << " bytes from the "
+                 << "call audio state socket " << socket_path_
+                 << ": the frontend sends only its hello";
+      continue;
+    }
+    if (*version == modem_call_audio::kVersion) {
+      if (refused_version_ != 0) {
+        LOG(INFO) << "The frontend at " << socket_path_ << " speaks call "
+                  << "audio state version " << *version << " again";
+        refused_version_ = 0;
+      }
+      continue;
+    }
+    if (refused_version_ != *version) {
+      LOG(ERROR) << "Refusing the frontend at " << socket_path_
+                 << ": it speaks call audio state protocol version "
+                 << *version << ", this modem_simulator version "
+                 << modem_call_audio::kVersion
+                 << "; no call state is sent to it";
+      refused_version_ = *version;
+    }
+    delivered_ = false;  // back off: the same frontend refuses again
+    Disconnect("call audio state protocol version " +
+               std::to_string(*version) + ", not " +
+               std::to_string(modem_call_audio::kVersion));
+    return false;
+  }
 }
 
 bool CallAudioNotifier::ListenerAbsent(int error) {

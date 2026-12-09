@@ -85,6 +85,9 @@ class CallAudioNotifier {
   // Socket path mode only, on the looper.
   void Connect();
   void ConnectFailed(const char* call, int error);
+  // Reads what the frontend sent on the connection (its hello): false, and
+  // disconnected, when it speaks another version of the protocol.
+  bool CheckFrontendVersion();
   void Disconnect(const std::string& reason);
   // Stands for a failure that reported no errno.
   static constexpr int kUnknownError = -1;
@@ -104,6 +107,8 @@ class CallAudioNotifier {
   // The errno of the last failed connection attempt, 0 after a connection.
   // Looper only.
   int connect_error_ = 0;
+  // A frontend's version this modem refused (logged once per version), 0.
+  uint32_t refused_version_ = 0;  // looper only
   std::mutex mutex_;
   bool audio_required_ = false;       // guarded by mutex_
   bool send_failure_logged_ = false;  // looper only

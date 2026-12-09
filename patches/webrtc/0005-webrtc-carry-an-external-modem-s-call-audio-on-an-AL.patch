@@ -19,10 +19,10 @@ valid message; a closed connection means no call audio until modem_simulator
 connects again.
 ---
  .../host/frontend/webrtc/BUILD.bazel          |  32 ++
- .../frontend/webrtc/modem_alsa_bridge.cpp     | 363 +++++++++++++++++
+ .../frontend/webrtc/modem_alsa_bridge.cpp     | 384 ++++++++++++++++
  .../host/frontend/webrtc/modem_alsa_bridge.h  | 123 ++++++
- .../webrtc/modem_alsa_bridge_test.cpp         | 384 ++++++++++++++++++
- 4 files changed, 902 insertions(+)
+ .../webrtc/modem_alsa_bridge_test.cpp         | 415 ++++++++++++++++++
+ 4 files changed, 954 insertions(+)
  create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.cpp
  create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.h
  create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge_test.cpp
@@ -72,10 +72,10 @@ index 21874ce..1a4d591 100644
      srcs = ["modem_audio_bridge_test.cpp"],
 diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.cpp
 new file mode 100644
-index 0000000..4c88e13
+index 0000000..09ad125
 --- /dev/null
 +++ b/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge.cpp
-@@ -0,0 +1,363 @@
+@@ -0,0 +1,384 @@
 +//
 +// Copyright (C) 2026 The Android Open Source Project
 +//
@@ -266,6 +266,15 @@ index 0000000..4c88e13
 +    LOG(INFO) << "Call state connection from modem_simulator";
 +  }
 +  call_state_ = std::move(connection);
++  // This frontend's version, so that a modem_simulator of another version
++  // refuses it rather than mis-read it (docs/call-audio-state.md).
++  const auto hello = modem_call_audio::EncodeHello();
++  if (call_state_->Send(hello.data(), hello.size(),
++                        MSG_NOSIGNAL | MSG_DONTWAIT) !=
++      static_cast<ssize_t>(hello.size())) {
++    LOG(WARNING) << "Cannot send the call audio state hello to "
++                    "modem_simulator: " << call_state_->StrError();
++  }
 +  // Unknown until the connection's first message: no call audio.
 +  if (audio_required_) {
 +    LOG(INFO) << "Modem call audio idle until modem_simulator sends its state";
@@ -290,6 +299,18 @@ index 0000000..4c88e13
 +  auto required =
 +      modem_call_audio::Decode(buffer.data(), static_cast<size_t>(size));
 +  if (!required) {
++    const auto version =
++        modem_call_audio::VersionOf(buffer.data(), static_cast<size_t>(size));
++    if (version && *version != modem_call_audio::kVersion) {
++      LOG(ERROR) << "Refusing the call state connection from "
++                    "modem_simulator: it speaks call audio state protocol "
++                    "version " << *version << ", this frontend version "
++                 << modem_call_audio::kVersion << ": no call audio";
++      call_state_->Close();
++      call_state_ = SharedFD();
++      audio_required_ = false;
++      return;
++    }
 +    LOG(ERROR) << "Ignoring an invalid call state message of " << size
 +               << " bytes";
 +    return;
@@ -570,10 +591,10 @@ index 0000000..66a0e83
 +}  // namespace cuttlefish
 diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge_test.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge_test.cpp
 new file mode 100644
-index 0000000..0bd0b03
+index 0000000..7f31ffc
 --- /dev/null
 +++ b/base/cvd/cuttlefish/host/frontend/webrtc/modem_alsa_bridge_test.cpp
-@@ -0,0 +1,384 @@
+@@ -0,0 +1,415 @@
 +//
 +// Copyright (C) 2026 The Android Open Source Project
 +//
@@ -768,12 +789,27 @@ index 0000000..0bd0b03
 +  SendState(true);
 +  ASSERT_TRUE(Active());
 +  auto message = modem_call_audio::Encode(false);
-+  message[0] = 9;  // unknown version
-+  ASSERT_TRUE(modem_->Write(message.data(), message.size()).has_value());
 +  ASSERT_TRUE(modem_->Write(message.data(), 3).has_value());
 +  std::this_thread::sleep_for(200ms);
 +  std::lock_guard lock(endpoint_.mutex_);
 +  EXPECT_TRUE(endpoint_.active_);
++}
++
++// A message of another protocol version is never read as this one: the
++// connection is refused and the call audio released.
++TEST_F(ModemAlsaBridgeTest, AnotherVersionIsRefused) {
++  auto bridge = Start();
++  SendState(true);
++  ASSERT_TRUE(Active());
++  auto message = modem_call_audio::Encode(true);
++  message[0] = 2;  // version 2
++  ASSERT_TRUE(modem_->Write(message.data(), message.size()).has_value());
++  ASSERT_TRUE(Idle());
++  // The connection is closed: nothing more is read from it.
++  SendState(true);
++  std::this_thread::sleep_for(200ms);
++  std::lock_guard lock(endpoint_.mutex_);
++  EXPECT_FALSE(endpoint_.active_);
 +}
 +
 +TEST_F(ModemAlsaBridgeTest, MissingDeviceNeverTakesTheMicrophone) {
@@ -861,6 +897,22 @@ index 0000000..0bd0b03
 +  ASSERT_TRUE(Active());
 +  SendState(modem, false);
 +  EXPECT_TRUE(Idle());
++}
++
++// Every accepted connection first gets this frontend's hello, with its
++// version.
++TEST_F(ModemAlsaBridgeListenerTest, EachConnectionGetsTheHello) {
++  Start();
++  for (int i = 0; i < 2; ++i) {
++    SharedFD modem = Connect();
++    SendState(modem, false);
++    uint8_t packet[modem_call_audio::kMessageSize + 1];
++    const ssize_t size = modem->Read(packet, sizeof(packet));
++    ASSERT_EQ(size, static_cast<ssize_t>(modem_call_audio::kMessageSize));
++    EXPECT_TRUE(modem_call_audio::IsHello(packet, static_cast<size_t>(size)));
++    EXPECT_EQ(modem_call_audio::VersionOf(packet, static_cast<size_t>(size)),
++              modem_call_audio::kVersion);
++  }
 +}
 +
 +TEST_F(ModemAlsaBridgeListenerTest, NoAudioUntilTheFirstMessage) {
