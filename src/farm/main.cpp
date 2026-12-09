@@ -49,6 +49,7 @@
 
 #ifdef CFVL_DISPATCH_TEST_SEAMS
 #include "dispatch/test_host.h"
+#include "farm/test_farm_host.h"
 #endif
 
 namespace {
@@ -74,37 +75,11 @@ int Fail(const std::string& message) {
 }
 
 FarmHost HostFromEnvironment() {
-  FarmHost host = cuttlefish::farm::ReleaseFarmHost();
 #ifdef CFVL_DISPATCH_TEST_SEAMS
-  // Test builds only: a fake cuttlefish-common, installation and cvd
-  // directories, and the cuttlefish-base version.
-  if (const char* v = std::getenv("CFVL_TEST_COMMON_DIR")) {
-    host.common_dir = v;
-  }
-  if (const char* v = std::getenv("CFVL_TEST_PREFIX")) {
-    host.prefix = v;
-  }
-  if (const char* v = std::getenv("CFVL_TEST_CVD_DIRS")) {
-    host.cvd_dirs.clear();
-    std::string dirs = v;
-    for (size_t start = 0; start <= dirs.size();) {
-      const size_t colon = dirs.find(':', start);
-      const size_t end = colon == std::string::npos ? dirs.size() : colon;
-      if (end > start) {
-        host.cvd_dirs.push_back(dirs.substr(start, end - start));
-      }
-      start = end + 1;
-    }
-  }
-  if (const char* v = std::getenv("CFVL_TEST_BASE_VERSION")) {
-    const std::string version = v;
-    host.base_version =
-        [version]() -> tl::expected<std::string, std::string> {
-      return version;
-    };
-  }
+  return cuttlefish::farm::TestFarmHostFromEnvironment();
+#else
+  return cuttlefish::farm::ReleaseFarmHost();
 #endif
-  return host;
 }
 
 cuttlefish::dispatch::Host DispatchHostFromEnvironment() {
