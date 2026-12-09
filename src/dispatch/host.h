@@ -16,8 +16,10 @@
 
 #pragma once
 
+#include <dirent.h>
 #include <sys/types.h>
 
+#include <cerrno>
 #include <functional>
 #include <optional>
 #include <string>
@@ -69,7 +71,17 @@ struct Host {
   std::function<std::optional<std::string>(uid_t)> user_name;
   // A user by name, for the validator.
   std::function<UserInfo(const std::string&)> user_info;
+  // readdir(3), replaceable by the tests to make a listing fail midway;
+  // empty: readdir.
+  std::function<struct dirent*(DIR*)> read_dir;
 };
+
+// The next entry of `dir` (host.read_dir, else readdir), with errno cleared
+// first: nullptr with errno 0 is the end, nullptr with errno set an error.
+inline struct dirent* ReadDir(const Host& host, DIR* dir) {
+  errno = 0;
+  return host.read_dir ? host.read_dir(dir) : readdir(dir);
+}
 
 // The installed paths and owners, and the system's user and group database.
 Host ReleaseHost();

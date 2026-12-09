@@ -54,8 +54,9 @@ std::string Again() {
 // A lock file as found, opened and try-locked.
 struct Opened {
   int fd = -1;
-  bool valid = false;   // IsLockFile
-  bool locked = false;  // this process holds it now
+  bool valid = false;    // IsLockFile
+  bool regular = true;   // a regular file (else: replaced, never locked)
+  bool locked = false;   // this process holds it now
   long holder = 0;      // when held by another: its pid, if known
   std::string content;
 };
@@ -110,6 +111,7 @@ class Sync {
       if (error == ELOOP || error == ENXIO) {
         // No dispatcher can open it either (O_NOFOLLOW), so none holds it.
         Opened opened;
+        opened.regular = false;
         opened.locked = true;
         found_[name] = opened;
         return true;
@@ -125,27 +127,38 @@ class Sync {
     Opened& o = *found_[name];
     struct stat st {};
     if (fstat(fd, &st) != 0) {
+      const int errnum = errno;
       return Fail(SyncStatus::kSystemError,
-                  "cannot stat " + path + ": " + Errno(errno) +
+                  "cannot stat " + path + ": " + Errno(errnum) +
                       ". Fix: correct the cause" + Again());
     }
+    if (S_ISDIR(st.st_mode)) {
+      return Fail(SyncStatus::kSystemError, DirectoryProblem(name));
+    }
     o.valid = IsLockFile(host_, group_, st);
-    if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+    if (!S_ISREG(st.st_mode)) {
+      // No dispatcher takes it (it requires a regular file), so none holds
+      // it; renaming a lock file over it works.
+      o.regular = false;
+      o.locked = true;
+    } else if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
       o.locked = true;
     } else if (errno == EWOULDBLOCK) {
       const auto pid = LockHolder(host_, st.st_dev, st.st_ino);
       o.holder = pid && *pid > 0 ? *pid : 0;
     } else {
+      const int errnum = errno;
       return Fail(SyncStatus::kSystemError,
-                  "cannot lock " + path + ": " + Errno(errno) +
+                  "cannot lock " + path + ": " + Errno(errnum) +
                       ". Fix: correct the cause" + Again());
     }
     if (o.valid) {
       char buffer[128];
       const ssize_t n = pread(fd, buffer, sizeof(buffer), 0);
       if (n < 0) {
+        const int errnum = errno;
         return Fail(SyncStatus::kSystemError,
-                    "cannot read " + path + ": " + Errno(errno) +
+                    "cannot read " + path + ": " + Errno(errnum) +
                         ". Fix: correct the cause" + Again());
       }
       o.content.assign(buffer, static_cast<size_t>(n));
@@ -154,6 +167,27 @@ class Sync {
   }
 
   const Found& Get(const std::string& name) const { return found_.at(name); }
+
+  std::string DirectoryProblem(const std::string& name) const {
+    return Path(name) + " is a directory, which " + kSyncToolName +
+           " cannot replace or remove; nothing was changed. Fix: remove it "
+           "(rm -r)" + Again();
+  }
+
+  // Why a change failed midway: what was already changed, and a hint when
+  // the descriptors ran out.
+  std::string Midway(int error) const {
+    std::string text;
+    if (error == EMFILE || error == ENFILE) {
+      text = " (no file descriptor left: raise the open-file limit)";
+    }
+    if (changed_ == 0) {
+      return text + "; nothing was changed";
+    }
+    return text + "; " + std::to_string(changed_) +
+           " file(s) in the lock directory were already changed, and a "
+           "dispatcher refuses an instance whose lock files do not match";
+  }
 
   // Writes `name` with `content` as a lock file and renames it into place.
   bool Write(const std::string& name, const std::string& content) {
@@ -165,9 +199,10 @@ class Sync {
         open(temp.c_str(),
              O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) {
+      const int errnum = errno;
       return Fail(SyncStatus::kSystemError,
-                  "cannot create " + temp + ": " + Errno(errno) +
-                      ". Fix: correct the cause" + Again());
+                  "cannot create " + temp + ": " + Errno(errnum) +
+                      Midway(errnum) + ". Fix: correct the cause" + Again());
     }
     bool ok = fchown(fd, host_.run_owner, group_) == 0 &&
               fchmod(fd, kLockFileMode) == 0;
@@ -182,20 +217,24 @@ class Sync {
       unlink(temp.c_str());
       return Fail(SyncStatus::kSystemError,
                   "cannot write the lock file " + Path(name) + ": " +
-                      Errno(saved) +
-                      "; some lock files may already be changed, and a "
-                      "dispatcher refuses those that do not match. Fix: "
-                      "correct the cause" + Again());
+                      Errno(saved) + Midway(saved) +
+                      ". Fix: correct the cause" + Again());
     }
+    ++changed_;
     return true;
   }
 
   bool Remove(const std::string& name) {
-    if (unlink(Path(name).c_str()) != 0 && errno != ENOENT) {
+    if (unlink(Path(name).c_str()) != 0) {
+      const int errnum = errno;
+      if (errnum == ENOENT) {
+        return true;
+      }
       return Fail(SyncStatus::kSystemError,
-                  "cannot remove the lock file " + Path(name) + ": " +
-                      Errno(errno) + ". Fix: correct the cause" + Again());
+                  "cannot remove " + Path(name) + ": " + Errno(errnum) +
+                      Midway(errnum) + ". Fix: correct the cause" + Again());
     }
+    ++changed_;
     return true;
   }
 
@@ -205,6 +244,7 @@ class Sync {
   std::string locks_;
   SyncResult* r_;
   std::map<std::string, Found> found_;
+  int changed_ = 0;
 };
 
 // instance-<N>.modem or instance-<N>.webrtc: N, else 0.
@@ -244,8 +284,9 @@ int TakeExclusive(const Host& host, const std::string& locks,
                                         O_CLOEXEC | O_NOCTTY | O_NONBLOCK,
                       0600);
   if (fd < 0) {
+    const int errnum = errno;
     sync->Fail(SyncStatus::kSystemError,
-               "cannot open " + path + ": " + Errno(errno) +
+               "cannot open " + path + ": " + Errno(errnum) +
                    ". Fix: correct the cause" + Again());
     return -1;
   }
@@ -342,16 +383,24 @@ SyncResult SyncLocks(const Host& host, const SyncOptions& options) {
   } closer{exclusive};
 
   // Every activation, read once: what is recorded is what was validated.
+  // A file or directory that could not be read is the system's failure
+  // (status 3), reported first; the rest are invalid activations.
   std::map<int, Activation> activations;
-  if (std::vector<std::string> invalid =
-          ValidateActivations(host, &activations);
-      !invalid.empty()) {
-    for (const std::string& problem : invalid) {
-      sync.Fail(SyncStatus::kInvalid, problem);
-    }
+  std::vector<std::string> unreadable;
+  const std::vector<std::string> invalid =
+      ValidateActivations(host, &activations, &unreadable);
+  for (const std::string& problem : unreadable) {
+    sync.Fail(SyncStatus::kSystemError, problem);
+  }
+  for (const std::string& problem : invalid) {
+    sync.Fail(SyncStatus::kInvalid, problem);
+  }
+  if (!unreadable.empty() || !invalid.empty()) {
     sync.Fail(SyncStatus::kInvalid,
-              "no lock file was changed. Fix: correct the activation files "
-              "above" + Again());
+              std::string("no lock file was changed. Fix: ") +
+                  (unreadable.empty() ? "correct the activation files above"
+                                      : "correct the causes above") +
+                  Again());
     return result;
   }
 
@@ -360,15 +409,34 @@ SyncResult SyncLocks(const Host& host, const SyncOptions& options) {
   std::vector<std::string> leftovers;
   DIR* d = opendir(locks->c_str());
   if (d == nullptr) {
+    const int errnum = errno;
     sync.Fail(SyncStatus::kSystemError,
-              *locks + " cannot be listed: " + Errno(errno) +
+              *locks + " cannot be listed: " + Errno(errnum) +
                   ". Fix: correct the cause" + Again());
     return result;
   }
-  errno = 0;
-  while (const struct dirent* entry = readdir(d)) {
+  std::vector<std::string> directories;
+  int stat_error = 0;
+  std::string stat_failed;
+  while (const struct dirent* entry = ReadDir(host, d)) {
     const std::string name = entry->d_name;
     if (name == "." || name == ".." || name == kExclusiveName) {
+      continue;
+    }
+    const bool ours = name.rfind(kTempPrefix, 0) == 0 ||
+                      InstanceOfLockName(name) != 0 ||
+                      IsResourceLockName(name);
+    struct stat st {};
+    if (ours &&
+        fstatat(dirfd(d), name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
+      if (errno != ENOENT && stat_error == 0) {
+        stat_error = errno;
+        stat_failed = name;
+      }
+      continue;
+    }
+    if (ours && S_ISDIR(st.st_mode)) {
+      directories.push_back(name);
       continue;
     }
     if (name.rfind(kTempPrefix, 0) == 0) {
@@ -386,7 +454,20 @@ SyncResult SyncLocks(const Host& host, const SyncOptions& options) {
   if (list_error != 0) {
     sync.Fail(SyncStatus::kSystemError,
               *locks + " cannot be listed: " + Errno(list_error) +
-                  ". Fix: correct the cause" + Again());
+                  "; nothing was changed. Fix: correct the cause" + Again());
+    return result;
+  }
+  if (stat_error != 0) {
+    sync.Fail(SyncStatus::kSystemError,
+              "cannot stat " + sync.Path(stat_failed) + ": " +
+                  Errno(stat_error) +
+                  "; nothing was changed. Fix: correct the cause" + Again());
+    return result;
+  }
+  for (const std::string& name : directories) {
+    sync.Fail(SyncStatus::kSystemError, sync.DirectoryProblem(name));
+  }
+  if (!directories.empty()) {
     return result;
   }
 
@@ -511,7 +592,11 @@ SyncResult SyncLocks(const Host& host, const SyncOptions& options) {
     if (!sync.Write(name, "")) {
       return result;
     }
-    result.changes.push_back((f ? "replaced " : "created ") + sync.Path(name));
+    result.changes.push_back(
+        !f ? "created " + sync.Path(name)
+           : "replaced " + sync.Path(name) +
+                 (f->regular ? std::string()
+                             : std::string(", which was not a regular file")));
   }
   for (const std::string& name : existing) {
     if (resources.count(name) != 0 || InstanceOfLockName(name) != 0) {

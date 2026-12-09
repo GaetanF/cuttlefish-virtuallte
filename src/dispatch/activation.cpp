@@ -351,8 +351,14 @@ tl::expected<Activation, std::string> ParseActivation(const Host& host,
   return a;
 }
 
-tl::expected<std::optional<Activation>, std::string> LoadActivation(
-    const Host& host, int instance) {
+namespace {
+
+// LoadActivation; *system set when the file could not be opened, stated or
+// read for a reason other than what it is.
+tl::expected<std::optional<Activation>, std::string> Load(const Host& host,
+                                                          int instance,
+                                                          bool* system) {
+  *system = false;
   const std::string path = ActivationPath(host, instance);
   const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
                                         O_CLOEXEC | O_NOCTTY);
@@ -367,12 +373,20 @@ tl::expected<std::optional<Activation>, std::string> LoadActivation(
           ": is a symbolic link. Fix: make the activation file a regular "
           "file owned by root");
     }
+    *system = error != ENXIO;  // ENXIO: a socket, what it is
     return tl::unexpected(path + ": cannot be read: " + std::strerror(error) +
                           ". Fix: make it a regular file owned by root and "
                           "readable by the instance's user (mode 0644)");
   }
   struct stat st {};
-  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+  if (fstat(fd, &st) != 0) {
+    const int error = errno;
+    close(fd);
+    *system = true;
+    return tl::unexpected(path + ": cannot be read: " + std::strerror(error) +
+                          ". Fix: correct the cause");
+  }
+  if (!S_ISREG(st.st_mode)) {
     close(fd);
     return tl::unexpected(path +
                           ": is not a regular file. Fix: make the activation "
@@ -407,8 +421,9 @@ tl::expected<std::optional<Activation>, std::string> LoadActivation(
     if (n < 0) {
       const int error = errno;
       close(fd);
+      *system = true;
       return tl::unexpected(path + ": cannot be read: " +
-                            std::strerror(error));
+                            std::strerror(error) + ". Fix: correct the cause");
     }
     if (n == 0) {
       break;
@@ -427,6 +442,14 @@ tl::expected<std::optional<Activation>, std::string> LoadActivation(
   }
   parsed->sha256 = Sha256Hex(text);
   return std::optional<Activation>(std::move(*parsed));
+}
+
+}  // namespace
+
+tl::expected<std::optional<Activation>, std::string> LoadActivation(
+    const Host& host, int instance) {
+  bool system = false;
+  return Load(host, instance, &system);
 }
 
 tl::expected<MbimDevice, std::string> ResolveMbimDevice(const Activation& a) {
@@ -469,18 +492,22 @@ std::string CanonicalSocketPath(const std::string& path) {
   return out + path.substr(slash + 1);
 }
 
-std::vector<int> ActivationInstances(const Host& host,
-                                     std::vector<std::string>* problems) {
+std::vector<int> ActivationInstances(
+    const Host& host, std::vector<std::string>* problems,
+    std::vector<std::string>* system_errors) {
+  std::vector<std::string>* failed =
+      system_errors != nullptr ? system_errors : problems;
   std::vector<int> instances;
   DIR* dir = opendir(host.etc_dir.c_str());
   if (dir == nullptr) {
-    if (errno != ENOENT) {
-      problems->push_back(host.etc_dir + ": cannot be listed: " +
-                          std::strerror(errno));
+    const int error = errno;
+    if (error != ENOENT) {
+      failed->push_back(host.etc_dir + ": cannot be listed: " +
+                        std::strerror(error) + ". Fix: correct the cause");
     }
     return instances;
   }
-  while (const struct dirent* entry = readdir(dir)) {
+  while (const struct dirent* entry = ReadDir(host, dir)) {
     const std::string_view name(entry->d_name);
     constexpr std::string_view kPrefix = "instance-";
     constexpr std::string_view kSuffix = ".conf";
@@ -504,26 +531,42 @@ std::vector<int> ActivationInstances(const Host& host,
     }
     instances.push_back(instance);
   }
+  const int list_error = errno;
   closedir(dir);
+  if (list_error != 0) {
+    failed->push_back(host.etc_dir + ": cannot be listed: " +
+                      std::strerror(list_error) +
+                      "; the list of activations is incomplete. Fix: correct "
+                      "the cause");
+    instances.clear();
+  }
   std::sort(instances.begin(), instances.end());
   return instances;
 }
 
 std::vector<std::string> ValidateActivations(const Host& host) {
-  return ValidateActivations(host, nullptr);
+  std::vector<std::string> system_errors;
+  std::vector<std::string> problems =
+      ValidateActivations(host, nullptr, &system_errors);
+  problems.insert(problems.begin(), system_errors.begin(),
+                  system_errors.end());
+  return problems;
 }
 
 std::vector<std::string> ValidateActivations(
-    const Host& host, std::map<int, Activation>* activations) {
+    const Host& host, std::map<int, Activation>* activations,
+    std::vector<std::string>* system_errors) {
   std::vector<std::string> problems;
-  const std::vector<int> instances = ActivationInstances(host, &problems);
+  const std::vector<int> instances =
+      ActivationInstances(host, &problems, system_errors);
 
   std::map<std::string, std::string> mbim_owner;   // key -> file
   std::map<std::string, std::string> audio_owner;  // key -> file
   for (int instance : instances) {
-    auto loaded = LoadActivation(host, instance);
+    bool system = false;
+    auto loaded = Load(host, instance, &system);
     if (!loaded) {
-      problems.push_back(loaded.error());
+      (system ? *system_errors : problems).push_back(loaded.error());
       continue;
     }
     if (!loaded->has_value()) {

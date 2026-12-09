@@ -262,13 +262,18 @@ instances fail with "run cuttlefish-virtuallte-sync"). It:
    so no user can stall the sync through it.
 2. Reads every activation file **once** and checks them together with
    `ValidateActivations()` (below): the SHA-256 it records is that of the
-   bytes it validated. Any problem: nothing changes.
+   bytes it validated. Any problem: nothing changes. An activation file or
+   directory that cannot be listed (even midway), opened or read is the
+   system's failure (status 3), not an invalid activation (1).
 3. Opens and try-locks every lock file concerned **before changing
    anything**. Only "absent" and "not a lock file" (a link, a socket,
    anything but a regular file: nobody can hold those) are conclusions; any
    other failure to open, stat, lock or read one (no descriptor left, no
    memory, a refusal) leaves unknown whether an instance holds it, and
-   nothing changes.
+   nothing changes. Nor does a failure to list `locks/` midway, or a
+   directory under a name the sync may write or remove (it could neither):
+   the sync stops before its first change, and says so. A lock file that is
+   not a regular file is replaced, and the change says so.
 4. Refuses, changing nothing at all, when an instance whose activation was
    added, changed or removed since the last sync holds one of its instance
    lock files (it runs), or when a lock file that must be replaced is
@@ -294,7 +299,7 @@ an unknown file in `locks/` one `WARNING` line. Exit status:
 | 0 | done: the lock files match the activation files |
 | 1 | an activation file is invalid: nothing changed |
 | 2 | a running instance blocks the change: nothing changed |
-| 3 | system error (installation, directory, open, write): nothing changed, unless a write or removal itself failed (a dispatcher then refuses the instance whose lock files do not match; the next sync converges) |
+| 3 | system error (installation; listing, opening or reading an activation file or a lock file; a directory in `locks/`): nothing changed. Or a write or removal itself failed: the error says how many files were already changed (a dispatcher refuses an instance whose lock files do not match; the next sync converges) |
 | 4 | another sync kept running past `--wait`: nothing changed |
 | 5 | not run as root: nothing changed |
 | 64 | usage error |

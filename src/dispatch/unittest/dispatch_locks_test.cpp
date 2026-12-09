@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <optional>
 #include <set>
@@ -451,6 +452,132 @@ TEST_F(LocksTest, BrokenLockFilesAreReplacedAndStrangersReported) {
   EXPECT_TRUE(IsLockFile(host_, getegid(), st));
   EXPECT_EQ(ReadFile(Lock("instance-1.webrtc")), Sha(1) + "\n");
   EXPECT_EQ(LockFiles().count(".sync.1.instance-1.modem"), 0u);
+}
+
+TEST_F(LocksTest, UnreadableActivationsAreASystemError) {
+  if (geteuid() == 0) {
+    GTEST_SKIP() << "root reads any file";
+  }
+  Activate(1, "A", "audio_device=hw:2,0");
+  ASSERT_EQ(Sync().status, SyncStatus::kDone);
+  const std::set<std::string> before = LockFiles();
+
+  // A file that cannot be read: not an invalid activation, and its
+  // instance's lock files are not taken for those of a removed one.
+  ASSERT_EQ(chmod(ActivationPath(host_, 1).c_str(), 0), 0);
+  SyncResult r = Sync();
+  EXPECT_EQ(r.status, SyncStatus::kSystemError);
+  EXPECT_TRUE(Contains(r.problems, {ActivationPath(host_, 1),
+                                    "cannot be read"}));
+  EXPECT_TRUE(Contains(r.problems, {"no lock file was changed"}));
+  EXPECT_EQ(LockFiles(), before);
+  ASSERT_EQ(chmod(ActivationPath(host_, 1).c_str(), 0644), 0);
+
+  // A directory that cannot be listed.
+  ASSERT_EQ(chmod(host_.etc_dir.c_str(), 0), 0);
+  r = Sync();
+  ASSERT_EQ(chmod(host_.etc_dir.c_str(), 0755), 0);
+  EXPECT_EQ(r.status, SyncStatus::kSystemError);
+  EXPECT_TRUE(Contains(r.problems, {host_.etc_dir, "cannot be listed"}));
+  EXPECT_EQ(LockFiles(), before);
+
+  // An invalid one beside it: the system error comes first, and sets the
+  // status.
+  ASSERT_EQ(chmod(ActivationPath(host_, 1).c_str(), 0), 0);
+  WriteFile(ActivationPath(host_, 2), "user=tester\nbogus=1\n");
+  r = Sync();
+  ASSERT_EQ(chmod(ActivationPath(host_, 1).c_str(), 0644), 0);
+  EXPECT_EQ(r.status, SyncStatus::kSystemError);
+  EXPECT_TRUE(Contains(r.problems, {ActivationPath(host_, 2)}));
+}
+
+// readdir failing with EIO once it reaches an entry named `at`, in any
+// directory.
+std::function<struct dirent*(DIR*)> FailingReadDir(const std::string& at) {
+  return [at](DIR* dir) -> struct dirent* {
+    struct dirent* entry = readdir(dir);
+    if (entry != nullptr && at == entry->d_name) {
+      errno = EIO;
+      return nullptr;
+    }
+    return entry;
+  };
+}
+
+TEST_F(LocksTest, ListingFailingMidwayChangesNothing) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  Activate(2, "B", Socket("two"));
+  ASSERT_EQ(Sync().status, SyncStatus::kDone);
+  const std::set<std::string> before = LockFiles();
+
+  // The activation directory: instance 2, unlisted, is not taken for
+  // removed.
+  host_.read_dir = FailingReadDir("instance-2.conf");
+  SyncResult r = Sync();
+  EXPECT_EQ(r.status, SyncStatus::kSystemError);
+  EXPECT_TRUE(Contains(r.problems, {host_.etc_dir, "cannot be listed",
+                                    "Input/output error"}));
+  EXPECT_EQ(LockFiles(), before);
+  EXPECT_TRUE(Contains(ValidateActivations(host_), {"cannot be listed"}));
+
+  // The lock directory: with instance 2 removed, its lock files would go.
+  std::filesystem::remove(ActivationPath(host_, 2));
+  host_.read_dir = FailingReadDir("instance-2.modem");
+  r = Sync();
+  EXPECT_EQ(r.status, SyncStatus::kSystemError);
+  EXPECT_TRUE(Contains(r.problems, {Locks(), "cannot be listed",
+                                    "nothing was changed"}));
+  EXPECT_EQ(LockFiles(), before);
+
+  host_.read_dir = nullptr;
+  EXPECT_EQ(Sync().status, SyncStatus::kDone);
+  EXPECT_EQ(LockFiles().count("instance-2.modem"), 0u);
+}
+
+TEST_F(LocksTest, DirectoryInTheLockDirIsReportedBeforeAnyChange) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  ASSERT_EQ(Sync().status, SyncStatus::kDone);
+  Activate(2, "B", Socket("two"));  // pending: would be written
+  for (const std::string name :
+       {"instance-3.modem", ".sync.1.instance-2.modem", "mbim-x"}) {
+    MakeDir(Lock(name), 0755);
+    const std::set<std::string> before = LockFiles();
+    SyncResult r = Sync();
+    EXPECT_EQ(r.status, SyncStatus::kSystemError) << name;
+    EXPECT_TRUE(Contains(r.problems, {Lock(name), "is a directory",
+                                      "nothing was changed", "rm -r"}))
+        << name;
+    EXPECT_TRUE(r.changes.empty()) << name;
+    EXPECT_EQ(LockFiles(), before) << name;
+    std::filesystem::remove(Lock(name));
+  }
+  // A directory under a name the sync writes (instance 2's) too.
+  MakeDir(Lock("instance-2.webrtc"), 0755);
+  SyncResult r = Sync();
+  EXPECT_EQ(r.status, SyncStatus::kSystemError);
+  EXPECT_TRUE(Contains(r.problems, {Lock("instance-2.webrtc"),
+                                    "is a directory"}));
+  EXPECT_EQ(LockFiles().count("instance-2.modem"), 0u);
+  std::filesystem::remove(Lock("instance-2.webrtc"));
+  // A directory with a name of nobody's is only a warning.
+  MakeDir(Lock("notes"), 0755);
+  r = Sync();
+  EXPECT_EQ(r.status, SyncStatus::kDone);
+  EXPECT_TRUE(Contains(r.warnings, {Lock("notes"), "left alone"}));
+}
+
+TEST_F(LocksTest, NonRegularLockFileIsReplacedAndSaidSo) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  ASSERT_EQ(Sync().status, SyncStatus::kDone);
+  std::filesystem::remove(Lock("audio-alsa-2"));
+  ASSERT_EQ(mkfifo(Lock("audio-alsa-2").c_str(), 0640), 0);
+  SyncResult r = Sync();
+  EXPECT_EQ(r.status, SyncStatus::kDone);
+  EXPECT_TRUE(Contains(r.changes, {"replaced " + Lock("audio-alsa-2"),
+                                   "not a regular file"}));
+  struct stat st {};
+  ASSERT_EQ(lstat(Lock("audio-alsa-2").c_str(), &st), 0);
+  EXPECT_TRUE(IsLockFile(host_, getegid(), st));
 }
 
 TEST_F(LocksTest, OneSyncAtATimeTheSecondWaits) {

@@ -87,8 +87,11 @@ std::string CanonicalSocketPath(const std::string& path);
 // The instance numbers of the activation files under host.etc_dir, sorted.
 // A file named instance-<something else>.conf (instance-01.conf) is a
 // problem; a directory that does not exist has none.
-std::vector<int> ActivationInstances(const Host& host,
-                                     std::vector<std::string>* problems);
+// A directory that cannot be listed, or a listing that fails midway, is a
+// system error, in *system_errors when given, else in *problems.
+std::vector<int> ActivationInstances(
+    const Host& host, std::vector<std::string>* problems,
+    std::vector<std::string>* system_errors = nullptr);
 
 // Checks every activation file under host.etc_dir together, for the
 // management CLI: each file must load; its user must exist and have the
@@ -97,9 +100,13 @@ std::vector<int> ActivationInstances(const Host& host,
 // same audio socket. Returns one message per problem, empty when all is
 // well.
 std::vector<std::string> ValidateActivations(const Host& host);
-// The same, also giving every activation it loaded and checked, by instance:
-// each file is read once, so what the caller uses is what was validated.
+// The same, for the sync tool, which tells the two kinds of problem apart:
+// a file or directory that cannot be listed, opened or read (the system
+// failed: *system_errors) from an invalid activation (returned). It also
+// gives every activation it loaded and checked, by instance: each file is
+// read once, so what the caller uses is what was validated.
 std::vector<std::string> ValidateActivations(
-    const Host& host, std::map<int, Activation>* activations);
+    const Host& host, std::map<int, Activation>* activations,
+    std::vector<std::string>* system_errors);
 
 }  // namespace cuttlefish::dispatch
