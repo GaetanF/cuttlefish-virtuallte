@@ -23,6 +23,7 @@ real LTE modem exposed through MBIM, instead of the simulated modem.
 | `src/farm/` | `cuttlefish-virtuallte-farm`: the per-user host-tools farm a VirtualLTE group runs from, and its gc (`docs/farm.md`) |
 | `src/cli/` | `cvd-virtuallte`: the administrator's and the user's commands (`docs/operations.md`) |
 | `packaging/` | the systemd units, tmpfiles.d entry and udev rule the package installs (`docs/operations.md`) |
+| `debian/` | the Debian source package `cuttlefish-virtuallte` (`docs/packaging.md`) |
 | `compat/`, `cmake/` | the compatibility manifest template and its generator (`docs/compatibility.md`) |
 | `src/seam/` | the few upstream library functions the modem calls, copied from v1.57.15 |
 | `src/sandbox/` | the modem's own sandbox: Landlock, seccomp, no_new_privs (`docs/sandbox.md`) |
@@ -47,6 +48,9 @@ unit tests in the same kind of container. See `docs/building.md`.
 with upstream's Bazel (`docs/webrtc-patch.md`); it is the one build that needs
 the network. amd64 is built on a dedicated native host with
 `scripts/build-all-native.sh` (`docs/building-amd64-native.md`).
+`scripts/package.sh <bookworm|trixie> <arm64|amd64>` builds the Debian
+package, with the prebuilt webRTC, into `out/deb/<release>-<arch>/`
+(`docs/packaging.md`).
 
 Using it: `docs/operations.md`.
 

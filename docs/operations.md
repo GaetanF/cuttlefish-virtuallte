@@ -331,6 +331,9 @@ those `cvd-virtuallte` sets itself (`--enable_audio`,
   new `--host-tools`.
 - Then `cvd-virtuallte gc` removes the old farms.
 
+What the package's maintainer scripts do on install, upgrade, removal and
+purge, with instances running, is in [packaging.md](packaging.md).
+
 ## Troubleshooting
 
 Every error says what failed and the fix (`Fix: ...`). Exit statuses:

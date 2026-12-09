@@ -32,6 +32,9 @@ An architecture other than the host's runs under emulation
 (`--platform linux/<arch>`). Both architectures use the same image tag, so
 building the other architecture re-tags `cfvl-build:<release>`.
 
+The Debian package is built by `scripts/package.sh` in the same images
+([packaging.md](packaging.md)).
+
 ## Unit tests
 
 ```
