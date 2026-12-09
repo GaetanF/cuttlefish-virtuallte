@@ -17,6 +17,7 @@
 // The dispatcher installed as the farm's bin/modem_simulator or bin/webRTC
 // (docs/activation.md). CFVL_DISPATCH_ROLE selects which, at build time.
 
+#include <time.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -41,6 +42,18 @@ using cuttlefish::dispatch::Role;
 
 constexpr Role kRole = static_cast<Role>(CFVL_DISPATCH_ROLE);
 
+// Waits before an error exit (Host::error_delay_ms).
+void ErrorDelay(const Host& host) {
+  std::fflush(stderr);
+  if (host.error_delay_ms <= 0) {
+    return;
+  }
+  timespec left{host.error_delay_ms / 1000,
+                (host.error_delay_ms % 1000) * 1000000L};
+  while (nanosleep(&left, &left) != 0 && errno == EINTR) {
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -55,6 +68,7 @@ int main(int argc, char** argv) {
   if (!plan) {
     std::fprintf(stderr, "cuttlefish-virtuallte %s dispatcher: ERROR: %s\n",
                  program, plan.error().c_str());
+    ErrorDelay(host);
     return 1;
   }
   if (plan->native) {
@@ -80,5 +94,6 @@ int main(int argc, char** argv) {
                plan->native ? "reinstall the official host tools the farm "
                               "mirrors"
                             : "reinstall cuttlefish-virtuallte");
+  ErrorDelay(host);
   return 1;
 }

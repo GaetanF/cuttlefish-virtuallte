@@ -561,13 +561,14 @@ std::string FarmText(const std::map<std::string, std::string>& replace = {}) {
   std::map<std::string, std::string> keys = {
       {"schema", "1"},
       {"official_root", "\"/usr/lib/cuttlefish-common\""},
+      {"host_package", "\"/home/user/host\""},
       {"fingerprint", "\"1.57.15-abc\""},
       {"virtuallte_version", "\"1.0\""},
       {"cuttlefish_base_version", "\"1.57.15\""},
       {"official_binaries",
-       R"({"modem_simulator": {"path": "/a/m", "dev": "2049", "ino": "17",
+       R"({"modem_simulator": {"path": "/a/m", "ino": "17",
            "size": 10, "mtime_ns": 1700000000123456789},
-           "webRTC": {"path": "/a/w", "dev": "2049", "ino": "18",
+           "webRTC": {"path": "/a/w", "ino": "18",
            "size": 20, "mtime_ns": 0}})"}};
   for (const auto& [key, value] : replace) {
     keys[key] = value;
@@ -587,13 +588,13 @@ TEST(Farm, ParsesFarmJson) {
   auto farm = ParseFarmJson("f", FarmText());
   ASSERT_TRUE(farm) << farm.error();
   EXPECT_EQ(farm->official_root, "/usr/lib/cuttlefish-common");
+  EXPECT_EQ(farm->host_package, "/home/user/host");
   EXPECT_EQ(farm->fingerprint, "1.57.15-abc");
   EXPECT_EQ(farm->virtuallte_version, "1.0");
   EXPECT_EQ(farm->cuttlefish_base_version, "1.57.15");
   ASSERT_EQ(farm->official_binaries.size(), 2u);
   const FileStamp& modem = farm->official_binaries.at("modem_simulator");
   EXPECT_EQ(modem.path, "/a/m");
-  EXPECT_EQ(modem.dev, "2049");
   EXPECT_EQ(modem.ino, "17");
   EXPECT_EQ(modem.size, 10);
   EXPECT_EQ(modem.mtime_ns, 1700000000123456789);
@@ -619,7 +620,7 @@ TEST(Farm, ParsesTheFixture) {
 
 TEST(Farm, RefusesInvalidFarmJson) {
   const std::string ok_stamp =
-      R"({"path": "/a", "dev": "1", "ino": "2", "size": 3, "mtime_ns": 4})";
+      R"({"path": "/a", "ino": "2", "size": 3, "mtime_ns": 4})";
   auto binaries = [&](const std::string& modem) {
     return R"({"modem_simulator": )" + modem + R"(, "webRTC": )" + ok_stamp +
            "}";
@@ -631,6 +632,8 @@ TEST(Farm, RefusesInvalidFarmJson) {
       FarmText({{"schema", "\"1\""}}),
       FarmText({{"official_root", "\"a\""}}),
       FarmText({{"official_root", ""}}),
+      FarmText({{"host_package", ""}}),
+      FarmText({{"host_package", "\"host\""}}),
       FarmText({{"fingerprint", "\"\""}}),
       FarmText({{"fingerprint", ""}}),
       FarmText({{"virtuallte_version", ""}}),
@@ -643,23 +646,27 @@ TEST(Farm, RefusesInvalidFarmJson) {
                  binaries(ok_stamp).substr(0, binaries(ok_stamp).size() - 1) +
                      R"(, "run_cvd": )" + ok_stamp + "}"}}),
       FarmText({{"official_binaries",
-                 binaries(R"({"path": "a", "dev": "1", "ino": "2",
+                 binaries(R"({"path": "a", "ino": "2",
                               "size": 3, "mtime_ns": 4})")}}),
       FarmText({{"official_binaries",
-                 binaries(R"({"path": "/a", "dev": 1, "ino": "2",
+                 binaries(R"({"path": "/a", "ino": 2,
                               "size": 3, "mtime_ns": 4})")}}),
       FarmText({{"official_binaries",
-                 binaries(R"({"path": "/a", "dev": "1", "ino": "x",
+                 binaries(R"({"path": "/a", "ino": "x",
                               "size": 3, "mtime_ns": 4})")}}),
       FarmText({{"official_binaries",
-                 binaries(R"({"path": "/a", "dev": "1", "ino": "2",
+                 binaries(R"({"path": "/a", "ino": "2",
                               "size": -3, "mtime_ns": 4})")}}),
       FarmText({{"official_binaries",
-                 binaries(R"({"path": "/a", "dev": "1", "ino": "2",
+                 binaries(R"({"path": "/a", "ino": "2",
                               "size": 3})")}}),
       FarmText({{"official_binaries",
-                 binaries(R"({"path": "/a", "dev": "1", "ino": "2",
+                 binaries(R"({"path": "/a", "ino": "2",
                               "size": 3, "mtime_ns": 4, "x": 5})")}}),
+      // The device is not part of a stamp.
+      FarmText({{"official_binaries",
+                 binaries(R"({"path": "/a", "dev": "1", "ino": "2",
+                              "size": 3, "mtime_ns": 4})")}}),
       FarmText({{"y", "1"}}),
   };
   for (const std::string& text : texts) {
@@ -818,6 +825,117 @@ TEST_F(LocateFarmTest, HoldFarmDoesNotFollowALink) {
   WriteFile(dir_.path() + "/elsewhere", "");
   Symlink(dir_.path() + "/elsewhere", Farm() + "/.cfvl/inuse");
   EXPECT_FALSE(HoldFarm(*farm));
+}
+
+TEST_F(LocateFarmTest, FarmNotNamedAfterItsFingerprintIsRefused) {
+  // A copy or a move of a farm.
+  std::filesystem::rename(Farm(), dir_.path() + "/moved");
+  auto farm = LocateFarm((dir_.path() + "/moved/bin/modem_simulator").c_str());
+  ASSERT_FALSE(farm);
+  EXPECT_NE(farm.error().find("is not named after its fingerprint"),
+            std::string::npos)
+      << farm.error();
+}
+
+TEST_F(LocateFarmTest, StaleFarmErrorsTellHowToRecreateTheGroup) {
+  auto farm = LocateFarm((Farm() + "/bin/modem_simulator").c_str());
+  ASSERT_TRUE(farm) << farm.error();
+  const std::string path = Official() + "/bin/modem_simulator";
+  WriteFile(path + ".new", "#!/bin/true\n", 0755);
+  ASSERT_EQ(rename((path + ".new").c_str(), path.c_str()), 0);
+  auto r = OfficialBinary(*farm, "modem_simulator");
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find(kRecreateGroupFix), std::string::npos)
+      << r.error();
+}
+
+// A farm as the generator makes it: bin/modem_simulator and bin/webRTC
+// lead to <prefix>/dispatch/.
+class FarmLinksTest : public LocateFarmTest {
+ protected:
+  FarmLinksTest() {
+    for (const char* name : kDispatchedPrograms) {
+      WriteFile(Prefix() + "/dispatch/" + name, "#!/bin/true\n", 0755);
+      std::filesystem::remove(Farm() + "/bin/" + name);
+      Symlink(Prefix() + "/dispatch/" + name, Farm() + "/bin/" + name);
+    }
+  }
+  std::string Prefix() { return dir_.path() + "/prefix"; }
+  tl::expected<void, std::string> Check(const std::string& program,
+                                        const std::string& argv0) {
+    auto farm = LocateFarm(argv0.c_str());
+    if (!farm) {
+      return tl::unexpected(farm.error());
+    }
+    return CheckFarmLinks(*farm, Prefix(), program, argv0.c_str());
+  }
+  // cvd's Substitute(): a new link renamed over the entry.
+  void Relink(const std::string& rel, const std::string& target) {
+    const std::string tmp = Farm() + "/" + rel + ".tmp_1_2";
+    Symlink(target, tmp);
+    ASSERT_EQ(rename(tmp.c_str(), (Farm() + "/" + rel).c_str()), 0);
+  }
+};
+
+TEST_F(FarmLinksTest, IntactFarmPasses) {
+  auto ok = Check("modem_simulator", Farm() + "/bin/modem_simulator");
+  EXPECT_TRUE(ok) << ok.error();
+  ok = Check("webRTC", Farm() + "/bin/webRTC");
+  EXPECT_TRUE(ok) << ok.error();
+  // Through the group's link to the farm.
+  Symlink(Farm(), dir_.path() + "/host_tools");
+  ok = Check("webRTC", dir_.path() + "/host_tools/bin/webRTC");
+  EXPECT_TRUE(ok) << ok.error();
+}
+
+TEST_F(FarmLinksTest, SiblingRelinkedToTheOfficialProgramIsAnError) {
+  // --host_substitutions=bin/modem_simulator: the modem now starts the
+  // official binary directly; webRTC's dispatcher is the one that runs.
+  Relink("bin/modem_simulator", Official() + "/bin/modem_simulator");
+  auto r = Check("webRTC", Farm() + "/bin/webRTC");
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find(Farm() + "/bin/modem_simulator leads to " +
+                           Official() + "/bin/modem_simulator"),
+            std::string::npos)
+      << r.error();
+  EXPECT_NE(r.error().find("--host_substitutions"), std::string::npos);
+  EXPECT_NE(r.error().find("LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE"),
+            std::string::npos);
+  EXPECT_NE(r.error().find(kRecreateGroupFix), std::string::npos);
+}
+
+TEST_F(FarmLinksTest, OwnEntryRelinkedIsAnError) {
+  // Started through an entry that no longer leads to this dispatcher (a
+  // stale argv[0] after a relink).
+  WriteFile(Official() + "/bin/webRTC", "#!/bin/true\n", 0755);
+  Relink("bin/webRTC", Official() + "/bin/webRTC");
+  EXPECT_FALSE(Check("webRTC", Farm() + "/bin/webRTC"));
+  EXPECT_FALSE(Check("modem_simulator", Farm() + "/bin/modem_simulator"));
+}
+
+TEST_F(FarmLinksTest, MarkerInTheFarmIsAnError) {
+  ASSERT_EQ(chmod(Farm().c_str(), 0700), 0);
+  WriteFile(Farm() + "/etc/debian_substitution_marker", "");
+  auto r = Check("modem_simulator", Farm() + "/bin/modem_simulator");
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("debian_substitution_marker exists"),
+            std::string::npos)
+      << r.error();
+}
+
+TEST_F(FarmLinksTest, StartedUnderAnotherNameIsAnError) {
+  Symlink(Prefix() + "/dispatch/webRTC", Farm() + "/bin/other");
+  EXPECT_FALSE(Check("webRTC", Farm() + "/bin/other"));
+  EXPECT_FALSE(Check("webRTC", Farm() + "/bin/modem_simulator"));
+}
+
+TEST_F(FarmLinksTest, MissingDispatcherSaysReinstall) {
+  std::filesystem::remove(Prefix() + "/dispatch/webRTC");
+  auto r = Check("modem_simulator", Farm() + "/bin/modem_simulator");
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("reinstall cuttlefish-virtuallte"),
+            std::string::npos)
+      << r.error();
 }
 
 // ------------------------------------------------- Native under activation

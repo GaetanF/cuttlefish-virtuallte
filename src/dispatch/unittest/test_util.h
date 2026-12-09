@@ -102,18 +102,20 @@ inline void Symlink(const std::string& target, const std::string& link) {
 
 // farm.json for a farm mirroring `official_root`, as the generator writes
 // it: the official binaries' current stamps (a placeholder for a missing
-// one) and this build's version.
+// one) and this build's version. `fingerprint` must be the farm directory's
+// name.
 inline std::string FarmJsonFor(const std::string& official_root,
-                               const std::string& fingerprint = "test-farm") {
+                               const std::string& fingerprint = "farm") {
   Farm farm;
   farm.official_root = official_root;
+  farm.host_package = official_root;
   farm.fingerprint = fingerprint;
   farm.virtuallte_version = kVirtualLteVersion;
   farm.cuttlefish_base_version = "1.57.15";
   for (const char* program : kStampedPrograms) {
     auto stamp = StampFile(official_root + "/bin/" + program);
     farm.official_binaries[program] =
-        stamp ? *stamp : FileStamp{"/nonexistent", "0", "0", 0, 0};
+        stamp ? *stamp : FileStamp{"/nonexistent", "0", 0, 0};
   }
   return FarmJson(farm);
 }
@@ -121,7 +123,10 @@ inline std::string FarmJsonFor(const std::string& official_root,
 // A hand-made farm's metadata: farm.json and the in-use file.
 inline void WriteFarmMetadata(const std::string& farm,
                               const std::string& official_root) {
-  WriteFile(farm + "/.cfvl/farm.json", FarmJsonFor(official_root));
+  // A farm is named after its fingerprint.
+  WriteFile(farm + "/.cfvl/farm.json",
+            FarmJsonFor(official_root,
+                        std::filesystem::path(farm).filename().string()));
   std::filesystem::remove(farm + "/.cfvl/inuse");
   WriteFile(farm + "/.cfvl/inuse", "", 0400);
 }

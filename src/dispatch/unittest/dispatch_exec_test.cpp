@@ -145,6 +145,9 @@ class DispatchExecTest : public ::testing::Test {
     WriteFile(Prefix() + "/compat/manifest.json",
               ReadFile(CFVL_COMPAT_MANIFEST));
 
+    // The installed dispatchers, and the farm's entries leading to them.
+    Symlink(CFVL_TEST_DISPATCH_MODEM, Prefix() + "/dispatch/modem_simulator");
+    Symlink(CFVL_TEST_DISPATCH_WEBRTC, Prefix() + "/dispatch/webRTC");
     Symlink(CFVL_TEST_DISPATCH_MODEM, Farm() + "/bin/modem_simulator");
     Symlink(CFVL_TEST_DISPATCH_WEBRTC, Farm() + "/bin/webRTC");
     testing::WriteFarmMetadata(Farm(), Official());
@@ -258,6 +261,7 @@ class DispatchExecTest : public ::testing::Test {
         "CFVL_TEST_ROOT_GID=" + std::to_string(getegid()),
         "CFVL_TEST_GROUP_GID=" + std::to_string(getegid()),
         "CFVL_TEST_USER_NAME=tester",
+        "CFVL_TEST_ERROR_DELAY_MS=0",
         "CFVL_DUMP_FILE=" + DumpPath(tag),
     };
   }
@@ -1010,6 +1014,31 @@ TEST_F(DispatchExecTest, FarmBeingRemovedIsAnError) {
 TEST_F(DispatchExecTest, FarmWithoutInUseFileIsAnError) {
   std::filesystem::remove(InUse());
   ExpectError(Run(ModemArgv(), Env(1, "t")), {"in-use file"}, "t");
+}
+
+TEST_F(DispatchExecTest, RelinkedSiblingIsRefusedInBothModes) {
+  // cvd start --host_substitutions=bin/modem_simulator: symlink + rename.
+  const std::string entry = Farm() + "/bin/modem_simulator";
+  Symlink(Official() + "/bin/modem_simulator", entry + ".tmp_1_2");
+  ASSERT_EQ(rename((entry + ".tmp_1_2").c_str(), entry.c_str()), 0);
+  ExpectError(Run(WebRtcArgv(), Env(1, "t")),
+              {entry + " leads to " + Official() + "/bin/modem_simulator",
+               "--host_substitutions", "LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE",
+               kRecreateGroupFix},
+              "t");
+  Activate(1, SocketActivation());
+  ExpectError(Run(WebRtcArgv(), Env(1, "t")), {"--host_substitutions"}, "t");
+}
+
+TEST_F(DispatchExecTest, ErrorExitWaits) {
+  // A failed program that run_cvd restarts at once fails at most this often.
+  std::filesystem::remove(InUse());
+  std::vector<std::string> env = Env(1, "t");
+  Set(env, "CFVL_TEST_ERROR_DELAY_MS", "400");
+  const auto start = std::chrono::steady_clock::now();
+  ExpectError(Run(ModemArgv(), env), {"in-use file"}, "t");
+  EXPECT_GE(std::chrono::steady_clock::now() - start,
+            std::chrono::milliseconds(400));
 }
 
 TEST_F(DispatchExecTest, ReplacedOfficialBinaryIsAStaleFarm) {

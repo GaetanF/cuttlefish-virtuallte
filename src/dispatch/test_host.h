@@ -39,6 +39,9 @@ inline Host TestHostFromEnvironment() {
   if (const char* v = get("CFVL_TEST_RUN_DIR")) host.run_dir = v;
   if (const char* v = get("CFVL_TEST_PREFIX")) host.prefix = v;
   if (const char* v = get("CFVL_TEST_DEV_DIR")) host.dev_dir = v;
+  if (const char* v = get("CFVL_TEST_ERROR_DELAY_MS")) {
+    host.error_delay_ms = std::atoi(v);
+  }
   if (const char* v = get("CFVL_TEST_PROC_DIR")) host.proc_dir = v;
   if (const char* v = get("CFVL_TEST_PROC_LOCKS")) host.proc_locks = v;
   if (const char* v = get("CFVL_TEST_ETC_OWNER")) host.etc_owner = std::atoi(v);

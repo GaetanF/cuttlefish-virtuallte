@@ -421,6 +421,7 @@ tl::expected<void, std::string> Planner::Run(const std::string& host_package) {
   }
 
   plan_.farm.official_root = official_root;
+  plan_.farm.host_package = *hp;
   plan_.farm.virtuallte_version = dispatch::kVirtualLteVersion;
   plan_.farm.cuttlefish_base_version = *base_version;
 
@@ -437,7 +438,7 @@ tl::expected<void, std::string> Planner::Run(const std::string& host_package) {
   text += installed_lines;
   for (const auto& [program, s] : plan_.farm.official_binaries) {
     text += "stamp " + JsonQuote(program) + " " + JsonQuote(s.path) + " " +
-            s.dev + " " + s.ino + " " + std::to_string(s.size) + " " +
+            s.ino + " " + std::to_string(s.size) + " " +
             std::to_string(s.mtime_ns) + "\n";
   }
   for (const std::string& rel : plan_.substituted) {

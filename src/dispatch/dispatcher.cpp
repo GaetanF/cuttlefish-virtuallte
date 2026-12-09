@@ -137,6 +137,14 @@ tl::expected<ExecPlan, std::string> PlanDispatch(Role role, const Host& host,
   if (!official) {
     return tl::unexpected(official.error());
   }
+  // The farm still leads both programs to the dispatchers: a development
+  // substitution may have relinked the other one to the official binary,
+  // which then runs without any dispatcher to refuse it.
+  if (auto ok = CheckFarmLinks(*farm, host.prefix, program,
+                               argc > 0 ? argv[0] : nullptr);
+      !ok) {
+    return tl::unexpected(ok.error());
+  }
   if (auto ok = CheckEtcDir(host); !ok) {
     return tl::unexpected(ok.error());
   }

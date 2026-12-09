@@ -71,6 +71,10 @@ struct Host {
   std::function<std::optional<std::string>(uid_t)> user_name;
   // A user by name, for the validator.
   std::function<UserInfo(const std::string&)> user_info;
+  // How long a dispatcher waits before it exits on an error. run_cvd with
+  // --restart_subprocesses restarts a failed program at once and forever;
+  // the wait bounds that loop to one failed start every couple of seconds.
+  int error_delay_ms = 2000;
   // readdir(3), replaceable by the tests to make a listing fail midway;
   // empty: readdir.
   std::function<struct dirent*(DIR*)> read_dir;

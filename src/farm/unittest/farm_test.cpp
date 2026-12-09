@@ -855,6 +855,7 @@ class FarmCommandTest : public FarmTest {
         "CFVL_TEST_ETC_DIR=" + root_ + "/etc",
         "CFVL_TEST_ETC_OWNER=" + std::to_string(geteuid()),
         "CFVL_TEST_PREFIX=" + Prefix(),
+        "CFVL_TEST_ERROR_DELAY_MS=0",
         "CFVL_DUMP_FILE=" + dump};
     if (held_while_running == nullptr) {
       return RunCommand({farm + "/bin/" + program}, env);
