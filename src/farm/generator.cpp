@@ -38,6 +38,16 @@
 #include "farm/gc.h"
 
 namespace cuttlefish::farm {
+
+bool IsFetchOutput(std::string_view top_level_name) {
+  for (std::string_view name : kFetchOutputs) {
+    if (name == top_level_name) {
+      return true;
+    }
+  }
+  return false;
+}
+
 namespace {
 
 using dispatch::FileStamp;
@@ -170,6 +180,9 @@ tl::expected<void, std::string> Planner::WalkHostPackage(
     struct stat st {};
     if (lstat(path.c_str(), &st) != 0) {
       return tl::unexpected("cannot read the host package: " + Errno(path));
+    }
+    if (rel_dir.empty() && IsFetchOutput(name)) {
+      continue;
     }
     if (rel == kMarkerPath) {
       // Never part of a farm. Whether it counts is decided as cvd decides

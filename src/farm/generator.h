@@ -40,6 +40,17 @@
 namespace cuttlefish::farm {
 
 inline constexpr char kMarkerPath[] = "etc/debian_substitution_marker";
+// What cvd fetch (v1.57.15) writes at the top of the directory that gets
+// the host package, besides the host package: fetcher_config.json
+// (fetch_cvd.cc SaveConfig), fetch.log (GetFetchLogsFileName), the target's
+// otatools/, test_suites/ and chromeos/ (target_directories.cc), and the
+// archive kept by --keep_downloaded_archives (host_package.cc). None is a
+// host tool, and cvd reads none from --host_path: a farm leaves them out,
+// and its fingerprint does not depend on them.
+inline constexpr std::string_view kFetchOutputs[] = {
+    "fetcher_config.json", "fetch.log",  "otatools",
+    "test_suites",         "chromeos",   "cvd-host_package.tar.gz"};
+bool IsFetchOutput(std::string_view top_level_name);
 // In a farm: the text its fingerprint hashes, one input per line, so that
 // verify can name what changed.
 inline constexpr char kFarmInputsPath[] = ".cfvl/inputs";
