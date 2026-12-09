@@ -90,9 +90,14 @@ The `cuttlefish_base` range is not checked at dispatch: a fetched host
 package is not the deb, and the SHA-256 identify the binaries exactly. The
 range is for the package's `Depends`.
 
+The fingerprint covers those four binaries only. Our webRTC also serves the
+official web client (`-client_dir=<farm>/usr/share/webrtc/assets`, links to
+the official tree): a host whose assets differ, with the same four binaries,
+passes as qualified. A later schema may add a digest of the assets tree.
+
 Hashing reads the four files at every activated start of each program:
 about 190 MB/s on the arm64 build host, some 0.3 s for 60 MB of official
-binaries.
+binaries. amd64 is not measured.
 
 ## Until qualification
 

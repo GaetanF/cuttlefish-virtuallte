@@ -51,6 +51,11 @@ inline constexpr size_t kMaxSocketPathLength = 107;  // sun_path minus NUL
 
 std::string ActivationPath(const Host& host, int instance);
 
+// host.etc_dir must exist (the package installs it), not be a symbolic
+// link, be owned by host.etc_owner and be writable by nobody else: only then
+// does a missing activation file mean "native".
+tl::expected<void, std::string> CheckEtcDir(const Host& host);
+
 // Parses the contents of an activation file. Syntax and values only: the
 // files, devices and users it names are not looked up.
 tl::expected<Activation, std::string> ParseActivation(const Host& host,

@@ -46,7 +46,8 @@ class Sha256 {
 
 std::string Sha256Hex(std::string_view data);
 
-// SHA-256 of a file's contents, following symbolic links.
+// SHA-256 of a regular file's contents, following symbolic links. Anything
+// else (a FIFO, a device) is an error, without blocking.
 tl::expected<std::string, std::string> Sha256File(const std::string& path);
 
 }  // namespace cuttlefish::dispatch

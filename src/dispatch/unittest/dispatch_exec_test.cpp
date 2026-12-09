@@ -700,6 +700,22 @@ TEST_F(DispatchExecTest, InvalidActivationsAreErrorsNeverNative) {
   }
 }
 
+TEST_F(DispatchExecTest, ActivationDirectoryMustBeRootsInNativeModeToo) {
+  // Writable by others: anyone could remove an activation file and make the
+  // instance native.
+  chmod(Etc().c_str(), 0777);
+  ExpectError(Run(ModemArgv(), Env(1, "t")),
+              {"the activation directory " + Etc(), "mode 0777",
+               "writable by nobody else"},
+              "t");
+  chmod(Etc().c_str(), 0755);
+  std::filesystem::remove_all(Etc());
+  ExpectError(Run(WebRtcArgv(), Env(1, "t")),
+              {"the activation directory " + Etc(), "reinstall"}, "t");
+  Symlink(root_ + "/run", Etc());
+  ExpectError(Run(WebRtcArgv(), Env(1, "t")), {"symbolic link"}, "t");
+}
+
 TEST_F(DispatchExecTest, ActivationFileWritableByOthersIsAnError) {
   Activate(1, SocketActivation());
   chmod((Etc() + "/instance-1.conf").c_str(), 0666);

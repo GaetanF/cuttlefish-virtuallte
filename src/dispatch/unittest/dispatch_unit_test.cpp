@@ -144,6 +144,15 @@ TEST(Sha256, FileMatchesItsContents) {
   EXPECT_FALSE(Sha256File(dir.path() + "/missing"));
 }
 
+TEST(Sha256, FifoIsAnErrorWithoutBlocking) {
+  TempDir dir;
+  ASSERT_EQ(mkfifo((dir.path() + "/fifo").c_str(), 0600), 0);
+  auto sum = Sha256File(dir.path() + "/fifo");  // would block if read
+  ASSERT_FALSE(sum);
+  EXPECT_NE(sum.error().find("not a regular file"), std::string::npos);
+  EXPECT_FALSE(Sha256File(dir.path()));
+}
+
 // ---------------------------------------------------------------- Activation
 
 class ActivationTest : public ::testing::Test {
@@ -253,7 +262,7 @@ TEST_F(ActivationTest, EmptyValue) {
 
 TEST_F(ActivationTest, WhitespaceAroundValue) {
   ExpectError("user=tester \n", {"line 1", "whitespace"});
-  ExpectError("user=\ttester\n", {"line 1", "whitespace"});
+  ExpectError("user=\ttester\n", {"line 1", "0x09"});  // a tab
 }
 
 TEST_F(ActivationTest, LeadingWhitespace) {
@@ -268,8 +277,36 @@ TEST_F(ActivationTest, CarriageReturn) {
   ExpectError("user=tester\r\n", {"line 1", "CRLF"});
 }
 
+TEST_F(ActivationTest, CarriageReturnInAComment) {
+  ExpectError("# VirtualLTE\r\nuser=tester\n", {"line 1", "CRLF"});
+}
+
 TEST_F(ActivationTest, ControlCharacter) {
   ExpectError("user=tes\x01ter\n", {"line 1", "control character"});
+  ExpectError("user=tester\nsandbox=o\tn\n", {"line 2", "0x09"});
+}
+
+TEST_F(ActivationTest, BytesOutsidePrintableAscii) {
+  ExpectError(std::string(kSocketActivation) + "sandbox=on\x7f\n",
+              {"line 4", "0x7f", "printable ASCII"});
+  ExpectError("user=t\xc3\xa9ster\n", {"line 1", "0xc3"});
+  // Comments may hold any text.
+  auto a = Parse("# caf\xc3\xa9\n" + std::string(kSocketActivation));
+  EXPECT_TRUE(a) << a.error();
+}
+
+TEST_F(ActivationTest, ByteOrderMark) {
+  ExpectError("\xEF\xBB\xBF" + std::string(kSocketActivation),
+              {"line 1", "byte order mark"});
+}
+
+TEST_F(ActivationTest, InlineCommentOrSpaceInAPath) {
+  ExpectError("user=tester\nmbim_device=/dev/cuttlefish-virtuallte/SER1\n"
+              "audio_socket=/run/vl/voice.sock # main\n",
+              {"line 3", "no space", "own line"});
+  ExpectError("user=tester\nmbim_device=/dev/cdc wdm0\n"
+              "audio_socket=/run/vl/voice.sock\n",
+              {"line 2", "no space"});
 }
 
 TEST_F(ActivationTest, NulByte) {
@@ -594,6 +631,30 @@ TEST_F(LocateFarmTest, OfficialRootMustNotBeTheFarm) {
             R"({"schema": 1, "official_root": ")" + Farm() +
                 R"(", "fingerprint": "fp"})");
   EXPECT_FALSE(LocateFarm((Farm() + "/bin/modem_simulator").c_str()));
+}
+
+TEST_F(LocateFarmTest, OfficialRootMustNotBeAnotherFarm) {
+  // Its binaries would be dispatchers too, executing each other forever.
+  WriteFile(Official() + "/.cfvl/farm.json", "{}");
+  auto farm = LocateFarm((Farm() + "/bin/modem_simulator").c_str());
+  ASSERT_FALSE(farm);
+  EXPECT_NE(farm.error().find("is a farm"), std::string::npos) << farm.error();
+}
+
+TEST_F(LocateFarmTest, OfficialBinaryErrorsSayWhy) {
+  auto farm = LocateFarm((Farm() + "/bin/modem_simulator").c_str());
+  ASSERT_TRUE(farm) << farm.error();
+  ASSERT_EQ(chmod((Official() + "/bin/modem_simulator").c_str(), 0644), 0);
+  auto r = OfficialBinary(*farm, "modem_simulator");
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("is not executable"), std::string::npos)
+      << r.error();
+  MakeDir(Official() + "/bin/webRTC", 0755);
+  r = OfficialBinary(*farm, "webRTC");
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("is not a regular file"), std::string::npos)
+      << r.error();
+  EXPECT_EQ(r.error().find("Success"), std::string::npos) << r.error();
 }
 
 // ---------------------------------------------------------------- Compat

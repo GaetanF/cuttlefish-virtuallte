@@ -128,8 +128,8 @@ tl::expected<std::string, std::string> EnsureInstanceDir(const Host& host,
     return tl::unexpected(error);
   }
   const std::string fix =
-      ". Fix: stop whatever uses it, remove it, and start the instance "
-      "again as its activation's user";
+      ". Fix: stop the instance, have root (or the directory's owner) "
+      "remove it, and start the instance again as its activation's user";
   struct stat st {};
   if (lstat(path.c_str(), &st) != 0) {
     return tl::unexpected(path + ": " + Errno(errno));

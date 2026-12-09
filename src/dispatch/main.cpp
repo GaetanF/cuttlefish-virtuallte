@@ -75,7 +75,10 @@ int main(int argc, char** argv) {
   const int error = errno;
   std::fprintf(stderr,
                "cuttlefish-virtuallte %s dispatcher: ERROR: cannot execute "
-               "%s: %s\n",
-               program, plan->path.c_str(), std::strerror(error));
+               "%s: %s. Fix: %s\n",
+               program, plan->path.c_str(), std::strerror(error),
+               plan->native ? "reinstall the official host tools the farm "
+                              "mirrors"
+                            : "reinstall cuttlefish-virtuallte");
   return 1;
 }

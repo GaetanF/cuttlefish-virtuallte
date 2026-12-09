@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <optional>
@@ -69,10 +70,13 @@ bool IsUserName(std::string_view name) {
   return true;
 }
 
-// An absolute path with no empty, "." or ".." component and no trailing
-// slash: what realpath() would give back if no component is a link.
+// An absolute path with no empty, "." or ".." component, no trailing slash
+// and no space: what realpath() would give back if no component is a link.
+// A space would most often be the start of a comment the format does not
+// have ("audio_socket=/run/vl/voice.sock # main").
 bool IsCleanAbsolute(std::string_view path) {
-  if (path.size() < 2 || path[0] != '/' || path.back() == '/') {
+  if (path.size() < 2 || path[0] != '/' || path.back() == '/' ||
+      path.find(' ') != std::string_view::npos) {
     return false;
   }
   size_t start = 1;
@@ -103,6 +107,33 @@ std::string ActivationPath(const Host& host, int instance) {
   return host.etc_dir + "/instance-" + std::to_string(instance) + ".conf";
 }
 
+tl::expected<void, std::string> CheckEtcDir(const Host& host) {
+  const std::string fix =
+      ". Fix: the cuttlefish-virtuallte package installs it as root:root, "
+      "mode 0755; reinstall the package, or chown root:root and chmod 0755 "
+      "it";
+  struct stat st {};
+  if (lstat(host.etc_dir.c_str(), &st) != 0) {
+    return tl::unexpected("the activation directory " + host.etc_dir + ": " +
+                          std::strerror(errno) + fix);
+  }
+  if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
+    return tl::unexpected("the activation directory " + host.etc_dir +
+                          " is not a directory (or is a symbolic link)" + fix);
+  }
+  if (st.st_uid != host.etc_owner || (st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+    char mode[8];
+    snprintf(mode, sizeof(mode), "%04o", st.st_mode & 07777);
+    return tl::unexpected("the activation directory " + host.etc_dir +
+                          " has owner uid " + std::to_string(st.st_uid) +
+                          ", mode " + mode + "; expected uid " +
+                          std::to_string(host.etc_owner) +
+                          ", writable by nobody else: another user could "
+                          "remove an activation file" + fix);
+  }
+  return {};
+}
+
 tl::expected<Activation, std::string> ParseActivation(const Host& host,
                                                       const std::string& path,
                                                       std::string_view text,
@@ -121,6 +152,10 @@ tl::expected<Activation, std::string> ParseActivation(const Host& host,
     return error(0, "the file contains a NUL byte",
                  "write the file as plain text, one key=value per line");
   }
+  if (text.substr(0, 3) == "\xEF\xBB\xBF") {
+    return error(1, "the file starts with a UTF-8 byte order mark",
+                 "save the file without a byte order mark (BOM)");
+  }
 
   std::map<std::string, Line, std::less<>> values;
   int number = 0;
@@ -134,20 +169,31 @@ tl::expected<Activation, std::string> ParseActivation(const Host& host,
     const std::string_view line = text.substr(pos, end - pos);
     pos = end + 1;
 
+    if (line.find('\r') != std::string_view::npos) {
+      return error(number, "the line contains a carriage return (CRLF)",
+                   "write the file with Unix line endings");
+    }
     const size_t first = line.find_first_not_of(" \t");
     if (first == std::string_view::npos) {
       continue;  // blank
     }
     if (line[first] == '#') {
-      continue;  // comment
+      continue;  // comment: any text
     }
     for (char c : line) {
-      if (static_cast<unsigned char>(c) < 0x20 && c != '\t') {
+      const auto u = static_cast<unsigned char>(c);
+      if (u < 0x20 || u >= 0x7f) {
         return error(number,
-                     c == '\r' ? "the line ends with a carriage return (CRLF)"
-                               : "the line contains a control character",
-                     "write the file with Unix line endings and printable "
-                     "characters only");
+                     "the line contains a control character or a byte "
+                     "outside printable ASCII (" +
+                         [u] {
+                           char hex[8];
+                           snprintf(hex, sizeof(hex), "0x%02x", u);
+                           return std::string(hex);
+                         }() +
+                         ")",
+                     "write keys and values in printable ASCII; only "
+                     "comments may hold other text");
       }
     }
     if (first != 0) {
@@ -223,7 +269,8 @@ tl::expected<Activation, std::string> ParseActivation(const Host& host,
       mbim->second.value.size() >= PATH_MAX) {
     return error(mbim->second.number,
                  "mbim_device must be an absolute path under " + host.dev_dir +
-                     " with no \".\", \"..\" or empty component: " +
+                     " with no space and no \".\", \"..\" or empty "
+                     "component (a comment must be on its own line): " +
                      Quoted(mbim->second.value),
                  "give the MBIM device as " + host.dev_dir +
                      "/cuttlefish-virtuallte/<serial> or " + host.dev_dir +
@@ -253,7 +300,8 @@ tl::expected<Activation, std::string> ParseActivation(const Host& host,
       return error(socket->second.number,
                    "audio_socket must be an absolute path of at most " +
                        std::to_string(kMaxSocketPathLength) +
-                       " bytes with no \".\", \"..\" or empty component: " +
+                       " bytes with no space and no \".\", \"..\" or empty "
+                       "component (a comment must be on its own line): " +
                        Quoted(v),
                    "give the absolute path of VirtualLTE's audio socket");
     }

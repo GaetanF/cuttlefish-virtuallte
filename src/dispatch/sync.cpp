@@ -222,6 +222,11 @@ SyncResult SyncLocks(const Host& host) {
     return result;
   }
 
+  if (auto ok = CheckEtcDir(host); !ok) {
+    result.problems.push_back(ok.error());
+    close(dir_fd);
+    return result;
+  }
   std::vector<std::string> invalid = ValidateActivations(host);
   if (!invalid.empty()) {
     result.problems = std::move(invalid);

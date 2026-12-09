@@ -17,6 +17,7 @@
 #include "dispatch/sha256.h"
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -144,9 +145,16 @@ std::string Sha256Hex(std::string_view data) {
 }
 
 tl::expected<std::string, std::string> Sha256File(const std::string& path) {
-  const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  // Non-blocking, then a regular file only: a FIFO or a device must not
+  // block the dispatcher.
+  const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
   if (fd < 0) {
     return tl::unexpected("cannot open " + path + ": " + std::strerror(errno));
+  }
+  struct stat st {};
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    close(fd);
+    return tl::unexpected(path + " is not a regular file");
   }
   Sha256 sha;
   std::vector<char> buffer(1 << 20);

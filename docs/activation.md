@@ -79,7 +79,7 @@ farm's link, the installed dispatcher. So:
 | Key | Type | Meaning |
 |---|---|---|
 | `schema` | integer | 1. Any other value is refused. |
-| `official_root` | string, absolute | The host directory the farm mirrors (normally `/usr/lib/cuttlefish-common`, or a fetched host package). The official binary is `<official_root>/bin/<name>`; links in it are followed and the target must be an executable regular file, not the dispatcher itself. `official_root` must not be the farm. |
+| `official_root` | string, absolute | The host directory the farm mirrors (normally `/usr/lib/cuttlefish-common`, or a fetched host package). The official binary is `<official_root>/bin/<name>`; links in it are followed and the target must be an executable regular file, not the dispatcher itself. `official_root` must not be the farm, nor another farm (a directory with `.cfvl/farm.json`): its binaries would be dispatchers executing each other. |
 | `fingerprint` | string, non-empty | The farm generator's identifier of the host build it mirrored. The dispatcher does not interpret it; it is quoted in the unqualified-host warning and error. |
 
 Every key is required; any other key is refused. A fixture:
@@ -92,7 +92,16 @@ number in decimal without leading zeros. It must be a regular file (not a
 symbolic link), owned by root and writable by nobody else; mode 0644 lets
 the instance's user read it. Anything else is an error, including a file the
 dispatcher cannot read: only a file that does not exist (`ENOENT`) means
-native.
+native, and only in a directory `/etc/cuttlefish-virtuallte` that exists, is
+not a link, is root's and is writable by nobody else (checked in native mode
+too: otherwise another user could remove an activation file and make the
+instance native).
+
+Activation is keyed by the instance number only, not by the group: any group
+whose instance gets number `<N>` is activated by `instance-<N>.conf`. The
+management CLI pins the number (`cvd create --instance_nums=<N>`) and keeps
+one group per activated number; a group created without it may be given a
+free activated number.
 
 ```
 # VirtualLTE on instance 1
@@ -105,15 +114,19 @@ allow_unqualified_host=false
 
 Format: one `key=value` per line, the key at the start of the line, no space
 around `=`, no space at either end of the value. Empty lines and lines whose
-first non-blank character is `#` are ignored. No includes, no quoting, no
-continuation. Unix line endings; a carriage return, a control character or
-a NUL byte is an error. At most 64 KiB.
+first non-blank character is `#` are ignored; a comment is a line of its
+own (`audio_socket=/run/vl/voice.sock # main` is a path with a space, an
+error). No includes, no quoting, no continuation. Keys and values are
+printable ASCII; comments may hold any text. Unix line endings: a carriage
+return anywhere, comments included, is an error, as are a control
+character (a tab included) or a byte outside printable ASCII on a key
+line, a NUL byte, and a UTF-8 byte order mark. At most 64 KiB.
 
 | Key | Required | Value |
 |---|---|---|
 | `user` | yes | The only user allowed to run this instance: the dispatcher compares it with the name of its effective uid. |
-| `mbim_device` | yes | Absolute path under `/dev`, with no `.`, `..` or empty component: the MBIM modem's character device, or a link to it (the udev link `/dev/cuttlefish-virtuallte/<serial>`). The modem dispatcher resolves it and passes the canonical device path: the modem's sandbox requires one. |
-| `audio_socket` | one of the two | Absolute path, at most 107 bytes, no `.`, `..` or empty component: VirtualLTE's call audio socket (voice contract §4). |
+| `mbim_device` | yes | Absolute path under `/dev`, with no space and no `.`, `..` or empty component: the MBIM modem's character device, or a link to it (the udev link `/dev/cuttlefish-virtuallte/<serial>`). The modem dispatcher resolves it and passes the canonical device path: the modem's sandbox requires one. |
+| `audio_socket` | one of the two | Absolute path, at most 107 bytes, no space, no `.`, `..` or empty component: VirtualLTE's call audio socket (voice contract §4). |
 | `audio_device` | one of the two | ALSA PCM name of one card: `hw:` or `plughw:`, then the card (index, id, or `CARD=<index or id>`), then optionally `,<device>` or `,DEV=<device>`. `default`, `pulse`, `dmix` and other plugins are refused: they do not name one card, so no lock could keep two instances off it. These are the forms the validated build's sandbox accepted. |
 | `sandbox` | no | `on` (default) or `off`. `off` makes the dispatcher set `CFVL_MODEM_SANDBOX=off` for the modem ([sandbox.md](sandbox.md)). |
 | `allow_unqualified_host` | no | `false` (default) or `true`: run on official host tools that are not a qualified build, with one warning ([compatibility.md](compatibility.md)). |
@@ -349,9 +362,10 @@ cuttlefish-virtuallte <program> dispatcher: WARNING: the official host tools und
 |---|---|
 | instance number not a number | the variable and its value |
 | `argv[0]` without directory, directory not `bin`, `farm.json` missing, unreadable, invalid JSON, wrong `schema`, missing or unknown key, `official_root` not absolute or missing or the farm itself | `farm.json` and the key |
-| official binary missing, not executable, or the dispatcher itself | its path |
+| official binary missing, not a regular file, not executable, or the dispatcher itself; `official_root` a farm | its path, the reason |
 | activation file: link, not a regular file, unreadable, wrong owner, writable by group or others, larger than 64 KiB | the file, the owner and mode |
-| activation file: syntax (leading whitespace, no `=`, CR, control character, NUL), unknown key, duplicate key, empty value, whitespace around a value | the file, the line, the key |
+| activation directory missing, a link, not root's, or writable by group or others (native mode too) | the directory, its owner and mode |
+| activation file: syntax (leading whitespace, no `=`, CR, control character or byte outside printable ASCII, NUL, byte order mark), unknown key, duplicate key, empty value, whitespace around a value | the file, the line, the key |
 | activation file: `user`, `mbim_device` missing; no transport or both; invalid user name, path, ALSA name, `sandbox` or `allow_unqualified_host` value | the file, the line, the key, the value |
 | effective user is not `user=`; has no name | both names |
 | group `cuttlefish-virtuallte` missing, or the process lacks it | the group, the `usermod` to run |
@@ -402,8 +416,10 @@ device ("What the locks do not see").
   the dynamic loader. No GLib, libmbim, jsoncpp, fmt or Abseil: the JSON reader
   (`src/dispatch/json.cpp`) and SHA-256 (`src/dispatch/sha256.cpp`) are
   ours.
-- Native mode reads the environment, `farm.json` and the activation file's
-  directory entry, and executes; it writes nothing and prints nothing.
+- Native mode reads the environment and `farm.json`, resolves `argv[0]`'s
+  directory, the official binary and `/proc/self/exe`, checks
+  `/etc/cuttlefish-virtuallte` (`lstat`) and tries to open the activation
+  file, and executes; it writes nothing and prints nothing.
   Activated mode also hashes the four official binaries (about 190 MB/s on
   the arm64 build host: some 0.3 s for 60 MB of official binaries) and
   reads the instance configuration. No network, no waiting.

@@ -135,6 +135,9 @@ tl::expected<ExecPlan, std::string> PlanDispatch(Role role, const Host& host,
   if (!official) {
     return tl::unexpected(official.error());
   }
+  if (auto ok = CheckEtcDir(host); !ok) {
+    return tl::unexpected(ok.error());
+  }
   auto loaded = LoadActivation(host, *instance);
   if (!loaded) {
     return tl::unexpected(loaded.error());
@@ -324,7 +327,9 @@ tl::expected<ExecPlan, std::string> PlanDispatch(Role role, const Host& host,
   if (state_socket.size() > kMaxSocketPathLength) {
     return tl::unexpected("the call state socket path " + state_socket +
                           " is longer than " +
-                          std::to_string(kMaxSocketPathLength) + " bytes");
+                          std::to_string(kMaxSocketPathLength) +
+                          " bytes. Fix: reinstall cuttlefish-virtuallte, whose "
+                          "runtime directory is /run/cuttlefish-virtuallte");
   }
   if (!modem) {
     what_instance =

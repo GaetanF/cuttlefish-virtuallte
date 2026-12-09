@@ -134,6 +134,14 @@ tl::expected<Farm, std::string> LocateFarm(const char* argv0) {
   if (farm->official_root == farm->root) {
     return tl::unexpected(path + ": official_root is the farm itself" + kFix);
   }
+  // Another farm's binaries would be dispatchers too: each would execute
+  // the next, or itself again, forever.
+  struct stat st {};
+  if (lstat((farm->official_root + "/.cfvl/farm.json").c_str(), &st) == 0) {
+    return tl::unexpected(path + ": official_root " + farm->official_root +
+                          " is a farm (it has .cfvl/farm.json), not the "
+                          "official host tools" + kFix);
+  }
   return farm;
 }
 
@@ -143,11 +151,18 @@ tl::expected<std::string, std::string> OfficialBinary(const Farm& farm,
   char resolved[PATH_MAX];
   struct stat st {};
   if (realpath(path.c_str(), resolved) == nullptr ||
-      stat(resolved, &st) != 0 || !S_ISREG(st.st_mode) ||
-      access(resolved, X_OK) != 0) {
-    return tl::unexpected("the official " + name + " (" + path +
-                          ") is not an executable file: " +
+      stat(resolved, &st) != 0) {
+    return tl::unexpected("the official " + name + " (" + path + "): " +
                           std::strerror(errno) + kFix);
+  }
+  if (!S_ISREG(st.st_mode)) {
+    return tl::unexpected("the official " + name + " (" + path +
+                          ") is not a regular file" + kFix);
+  }
+  if (access(resolved, X_OK) != 0) {
+    return tl::unexpected("the official " + name + " (" + path +
+                          ") is not executable: " + std::strerror(errno) +
+                          kFix);
   }
   char self[PATH_MAX];
   if (realpath("/proc/self/exe", self) != nullptr &&
