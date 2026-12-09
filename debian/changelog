@@ -1,0 +1,8 @@
+cuttlefish-virtuallte (0.1.0~cf1.57.15+deb12u1) bookworm; urgency=medium
+
+  * First package, for Cuttlefish 1.57.15 on Debian 12 (bookworm): the
+    MBIM modem_simulator, the patched webRTC, their dispatchers,
+    cuttlefish-virtuallte-sync, cuttlefish-virtuallte-farm and
+    cvd-virtuallte.
+
+ -- Gaëtan Ferez <gaetan@ferez.fr>  Wed, 09 Dec 2026 12:00:00 +0100

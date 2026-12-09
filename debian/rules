@@ -1,0 +1,109 @@
+#!/usr/bin/make -f
+# The cuttlefish-virtuallte package (docs/packaging.md). Built by
+# scripts/package.sh, which gives the prebuilt webRTC in CFVL_WEBRTC_DIR
+# (out/webrtc/<arch>/ of scripts/build-webrtc.sh).
+
+include /usr/share/dpkg/architecture.mk
+include /usr/share/dpkg/pkg-info.mk
+
+# The flags of the tested builds (scripts/container-build.sh): Debian's
+# defaults, CPPFLAGS merged into CFLAGS and CXXFLAGS (debhelper's cmake
+# build system does that), and a GNU build id for the debug symbols.
+export DEB_LDFLAGS_MAINT_APPEND = -Wl,--build-id=sha1
+
+PKG := debian/cuttlefish-virtuallte
+B := obj-$(DEB_HOST_GNU_TYPE)
+# Must match CFVL_PREFIX's default and the paths in packaging/ and docs/.
+PREFIX := /usr/lib/cuttlefish-virtuallte
+DOC := $(PKG)/usr/share/doc/cuttlefish-virtuallte
+
+ifneq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+TESTING := OFF
+else
+TESTING := ON
+endif
+JOBS := $(or $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS))),1)
+
+%:
+	dh $@ --buildsystem=cmake+ninja --builddir=$(B)
+
+# Release, as every tested build; the version the farms and dispatchers
+# compare is the package's (docs/farm.md). FetchContent must not be
+# "disconnected" (debhelper's default): it extracts the pinned Abseil
+# tarball from third_party/, a local file (the build has no network).
+override_dh_auto_configure:
+	dh_auto_configure -- \
+	  -DFETCHCONTENT_FULLY_DISCONNECTED=OFF \
+	  -DCMAKE_BUILD_TYPE=Release \
+	  -DBUILD_TESTING=$(TESTING) \
+	  -DCFVL_PREFIX=$(PREFIX) \
+	  -DCFVL_VERSION=$(DEB_VERSION)
+
+# The unit tests, as scripts/test.sh's first pass: every test but those
+# labelled "root", which need real root and run in test.sh's second pass.
+# CFVL_SANDBOX_TESTS_REQUIRED (from scripts/package.sh) makes the sandbox
+# tests fail rather than skip on a native build.
+override_dh_auto_test:
+ifeq ($(TESTING),ON)
+	cd $(B) && ctest --output-on-failure --no-tests=error -LE root -j$(JOBS)
+endif
+
+# No upstream install rule: every shipped file is listed here, by its exact
+# build path (the test builds put same-named binaries elsewhere).
+override_dh_auto_install:
+	@test -n "$(CFVL_WEBRTC_DIR)" || { echo "debian/rules: CFVL_WEBRTC_DIR is not set (scripts/package.sh sets it)" >&2; exit 1; }
+	scripts/verify-webrtc-artifact.sh "$(CFVL_WEBRTC_DIR)" $(DEB_HOST_ARCH) . > $(B)/webrtc-verified.txt
+	install -d $(PKG)$(PREFIX)/bin $(PKG)$(PREFIX)/dispatch $(PKG)$(PREFIX)/compat
+	install -m 0755 $(B)/modem_simulator $(PKG)$(PREFIX)/bin/modem_simulator
+	install -m 0755 "$(CFVL_WEBRTC_DIR)/webRTC" $(PKG)$(PREFIX)/bin/webRTC
+	install -m 0755 $(B)/dispatch/modem_simulator $(B)/dispatch/webRTC \
+	  $(B)/dispatch/cuttlefish-virtuallte-sync $(PKG)$(PREFIX)/dispatch/
+	install -m 0644 $(B)/compat/manifest.json $(PKG)$(PREFIX)/compat/manifest.json
+	install -D -m 0755 $(B)/farm/cuttlefish-virtuallte-farm $(PKG)/usr/bin/cuttlefish-virtuallte-farm
+	install -D -m 0755 $(B)/cli/cvd-virtuallte $(PKG)/usr/bin/cvd-virtuallte
+	install -D -m 0644 packaging/systemd/cuttlefish-virtuallte-sync.service \
+	  $(PKG)/usr/lib/systemd/system/cuttlefish-virtuallte-sync.service
+	install -d $(PKG)/usr/lib/systemd/user
+	install -m 0644 packaging/systemd/user/cuttlefish-virtuallte-gc.service \
+	  packaging/systemd/user/cuttlefish-virtuallte-gc.timer $(PKG)/usr/lib/systemd/user/
+	install -D -m 0644 packaging/tmpfiles.d/cuttlefish-virtuallte.conf \
+	  $(PKG)/usr/lib/tmpfiles.d/cuttlefish-virtuallte.conf
+	install -D -m 0644 packaging/udev/72-cuttlefish-virtuallte.rules \
+	  $(PKG)/usr/lib/udev/rules.d/72-cuttlefish-virtuallte.rules
+	install -d -m 0755 $(PKG)/etc/cuttlefish-virtuallte
+	install -m 0644 debian/etc-README $(PKG)/etc/cuttlefish-virtuallte/README
+	install -d $(DOC)
+	{ echo "cuttlefish-virtuallte $(DEB_VERSION) $(DEB_HOST_ARCH)"; \
+	  echo "source: $$(cat debian/source-revision 2>/dev/null || echo unknown)"; \
+	  echo "upstream pin: $$(sed -n 's/^upstream_tag: //p' $(B)/webrtc-verified.txt)" \
+	    "$$(sed -n 's/^upstream_commit: //p' $(B)/webrtc-verified.txt)"; } > $(DOC)/build-info.txt
+	{ echo "The webRTC in $(PREFIX)/bin, as scripts/build-webrtc.sh built it,"; \
+	  echo "verified against its SHA256SUMS and build-info.txt by"; \
+	  echo "scripts/verify-webrtc-artifact.sh before the package stripped it"; \
+	  echo "(its debug symbols are in cuttlefish-virtuallte-dbgsym)."; \
+	  echo; \
+	  sed 's/^/artefact /' $(B)/webrtc-verified.txt; \
+	  echo; \
+	  echo "build-info.txt:"; \
+	  cat "$(CFVL_WEBRTC_DIR)/build-info.txt"; } > $(DOC)/webrtc-build-info.txt
+
+# The units, the tmpfiles.d entry and the udev rule are handled by the
+# maintainer scripts (debian/cuttlefish-virtuallte.postinst), in one order
+# on both releases: group, tmpfiles, udev, enable, sync. debhelper would put
+# its own snippets in another order, and bookworm's dh_installsystemd does
+# not see units in /usr/lib/systemd/system. The gc timer is a user unit
+# that users enable themselves.
+override_dh_installsystemd:
+override_dh_installsystemduser:
+override_dh_installtmpfiles:
+
+# The systemd units name /usr/share/doc/cuttlefish-virtuallte/operations.md
+# and the CLI points to that directory: the documents stay uncompressed.
+override_dh_compress:
+	dh_compress -X.md
+
+# webRTC must keep the build id build-info.txt records once stripped.
+override_dh_strip:
+	dh_strip
+	test "$$(readelf -n $(PKG)$(PREFIX)/bin/webRTC | sed -n 's/^ *Build ID: //p')" = \
+	  "$$(sed -n 's/^build_id: //p' $(B)/webrtc-verified.txt)"

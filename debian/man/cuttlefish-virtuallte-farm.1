@@ -1,0 +1,57 @@
+.TH CUTTLEFISH-VIRTUALLTE-FARM 1 2026-12-09 cuttlefish-virtuallte "cuttlefish-virtuallte"
+.SH NAME
+cuttlefish-virtuallte-farm \- the host tool directories VirtualLTE groups run from
+.SH SYNOPSIS
+.B cuttlefish-virtuallte-farm create \-\-host\-package
+.I dir
+.br
+.B cuttlefish-virtuallte-farm verify
+.I farm
+.br
+.B cuttlefish-virtuallte-farm gc
+.br
+.B cuttlefish-virtuallte-farm farms\-dir
+.br
+.B cuttlefish-virtuallte-farm detect\-native
+.I instance
+.RB [ \-\-farm
+.IR farm ]
+.SH DESCRIPTION
+A farm is a per-user directory that mirrors a host package fetched by
+.BR "cvd fetch" ,
+with the official programs of cuttlefish-base and, for
+.B modem_simulator
+and
+.BR webRTC ,
+the dispatchers of cuttlefish-virtuallte. A VirtualLTE group is created with
+the farm as its host path.
+.B cvd-virtuallte
+runs this tool; users rarely need to.
+.TP
+.B create
+Prints the path of the farm for the host package, made if needed.
+.TP
+.B verify
+Checks a farm as a group would run from it now.
+.TP
+.B gc
+Removes the user's farms that no cvd group uses and no running program holds.
+Run it after removing VirtualLTE groups, after recreating them following an
+upgrade, and before removing the package: the package never deletes farms.
+.TP
+.B farms\-dir
+Prints the directory of the user's farms.
+.TP
+.B detect\-native
+Tells whether an activated instance runs the official programs.
+.SH EXIT STATUS
+0 done; 1 error; 2 usage error; 3 gc did nothing because a farm is being
+created; 4 an activated instance runs the official programs.
+.SH FILES
+.I ~/.local/share/cuttlefish-virtuallte/farms
+(under
+.B XDG_DATA_HOME
+when set)
+.SH SEE ALSO
+.BR cvd-virtuallte (1),
+.I /usr/share/doc/cuttlefish-virtuallte/farm.md

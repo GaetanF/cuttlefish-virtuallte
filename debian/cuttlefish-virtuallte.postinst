@@ -1,0 +1,116 @@
+#!/bin/sh
+# cuttlefish-virtuallte postinst (docs/packaging.md, "Maintainer scripts").
+#
+# configure, in this order: the system group cuttlefish-virtuallte; the
+# runtime directories (tmpfiles.d, which names the group); the udev rule;
+# the sync unit enabled; then the sync run once, so that the lock files
+# match the activation files.
+#
+# The sync never fails the installation: whatever its status, a WARNING
+# says what it means and what to do (docs/packaging.md, "The sync at
+# installation"). Users' farms and running instances are never touched.
+set -e
+
+GROUP=cuttlefish-virtuallte
+UNIT=cuttlefish-virtuallte-sync.service
+SYNC=/usr/lib/cuttlefish-virtuallte/dispatch/cuttlefish-virtuallte-sync
+
+warn() {
+	echo "cuttlefish-virtuallte: WARNING: $*" >&2
+}
+
+# What a cuttlefish-virtuallte-sync exit status means
+# (src/dispatch/sync_main.cpp).
+sync_meaning() {
+	case "$1" in
+	1) echo "an activation file in /etc/cuttlefish-virtuallte is invalid, so no lock file changed. Run 'cvd-virtuallte check' to see which, correct it, then run 'cvd-virtuallte sync'" ;;
+	2) echo "a running instance blocks a change of its activation, so no lock file changed. Stop that instance, then run 'cvd-virtuallte sync'" ;;
+	3) echo "a system error stopped the sync (above). Correct the cause, then run 'cvd-virtuallte sync'" ;;
+	4) echo "another sync kept running. Run 'cvd-virtuallte sync' later" ;;
+	5) echo "the sync did not run as root" ;;
+	*) echo "unexpected status. Run 'cvd-virtuallte sync' to see why" ;;
+	esac
+}
+
+add_group() {
+	if ! getent group "$GROUP" >/dev/null; then
+		addgroup --system --quiet "$GROUP"
+	fi
+}
+
+make_runtime_dirs() {
+	if command -v systemd-tmpfiles >/dev/null 2>&1; then
+		systemd-tmpfiles --create cuttlefish-virtuallte.conf || \
+			warn "systemd-tmpfiles could not make /run/cuttlefish-virtuallte; activated instances refuse to start until it exists"
+	else
+		warn "systemd-tmpfiles is missing: /run/cuttlefish-virtuallte is not made"
+	fi
+}
+
+reload_udev() {
+	# Only where udev runs (not in a container or a chroot), and only the
+	# devices the rule is about.
+	if [ -S /run/udev/control ] && command -v udevadm >/dev/null 2>&1; then
+		udevadm control --reload || true
+		udevadm trigger --action=add --subsystem-match=usbmisc \
+			--sysname-match='cdc-wdm*' || true
+		udevadm trigger --action=add --subsystem-match=usb \
+			--attr-match=idVendor=2c7c --attr-match=idProduct=0800 \
+			--attr-match=product='Virtual MBIM Modem' || true
+	fi
+}
+
+# As debhelper's postinst-systemd-enable: enabled on first installation, an
+# administrator's "systemctl disable" kept on upgrades.
+enable_unit() {
+	deb-systemd-helper unmask "$UNIT" >/dev/null || true
+	if deb-systemd-helper --quiet was-enabled "$UNIT"; then
+		deb-systemd-helper enable "$UNIT" >/dev/null || true
+	else
+		deb-systemd-helper update-state "$UNIT" >/dev/null || true
+	fi
+}
+
+# Under systemd, through the unit (its sandbox and its journal); without
+# systemd as init (a container, a chroot), the program itself, as the unit
+# would run it.
+run_sync() {
+	status=0
+	details="its messages are above"
+	if [ -d /run/systemd/system ]; then
+		details="'journalctl -u $UNIT' shows its messages"
+		systemctl --system daemon-reload >/dev/null || true
+		deb-systemd-invoke start "$UNIT" >/dev/null || status=$?
+		if [ "$status" -ne 0 ]; then
+			main=$(systemctl show --property=ExecMainStatus --value "$UNIT" 2>/dev/null || true)
+			case "$main" in
+			''|0) warn "$UNIT did not start (status $status): 'systemctl status $UNIT' shows why. Instances with an activation refuse to start until 'cvd-virtuallte sync' succeeds"
+			      return 0 ;;
+			esac
+			status=$main
+		fi
+	else
+		"$SYNC" || status=$?
+	fi
+	if [ "$status" -ne 0 ]; then
+		warn "cuttlefish-virtuallte-sync exited with status $status: $(sync_meaning "$status"). The installation goes on; $details"
+	fi
+}
+
+case "$1" in
+configure|abort-upgrade|abort-deconfigure|abort-remove)
+	add_group
+	if [ -z "${DPKG_ROOT:-}" ]; then
+		make_runtime_dirs
+		reload_udev
+	fi
+	enable_unit
+	if [ -z "${DPKG_ROOT:-}" ]; then
+		run_sync
+	fi
+	;;
+esac
+
+#DEBHELPER#
+
+exit 0

@@ -1,0 +1,13 @@
+README.md
+NOTICE
+UPSTREAM.md
+docs/activation.md
+docs/call-audio-state.md
+docs/compatibility.md
+docs/farm.md
+docs/instance-config-keys.md
+docs/known-upstream-issues.md
+docs/operations.md
+docs/packaging.md
+docs/sandbox.md
+docs/webrtc-patch.md

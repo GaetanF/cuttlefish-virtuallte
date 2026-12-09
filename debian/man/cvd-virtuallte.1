@@ -1,0 +1,66 @@
+.TH CVD-VIRTUALLTE 1 2026-12-09 cuttlefish-virtuallte "cuttlefish-virtuallte"
+.SH NAME
+cvd-virtuallte \- activate VirtualLTE Cuttlefish instances and run their groups
+.SH SYNOPSIS
+.B cvd-virtuallte
+.I command
+.RI [ arguments ]
+.SH DESCRIPTION
+.B cvd-virtuallte
+lets an instance of an official Cuttlefish host use a VirtualLTE UE as its
+modem. The administrator's commands (root only) write the activation files in
+.I /etc/cuttlefish-virtuallte
+and run
+.BR cuttlefish-virtuallte-sync (8)
+after each change. The user's commands (the instance's user, never root) wrap
+.BR cvd ,
+creating each VirtualLTE group on its own host tool farm
+.RB ( cuttlefish-virtuallte-farm (1)).
+.SS Administrator commands
+.TP
+.BI "activate " N " \-\-user=" user " \-\-mbim\-device=" path " (\-\-audio\-socket=" path " | \-\-audio\-device=" name ") [\-\-sandbox=on|off] [\-\-allow\-unqualified\-host]"
+Activates instance
+.IR N .
+.TP
+.BI "deactivate " N
+Removes the activation of instance
+.IR N .
+.TP
+.B sync
+Makes the lock files match the activation files.
+.TP
+.B check
+Validates every activation file.
+.SS User commands
+.TP
+.BI "create " N " \-\-host\-tools=" dir " \-\-product\-path=" dir " [\-\-nostart] [" "cvd launch flags" ]
+.TQ
+.BI "start " N " [" "cvd launch flags" ]
+.TQ
+.BI "stop (" N " | \-\-group=" name ") [" "cvd stop flags" ]
+.TQ
+.BI "restart " N " [" "cvd restart flags" ]
+.TQ
+.BI "powerwash " N " [" "cvd powerwash flags" ]
+.TQ
+.BI "remove (" N " | \-\-group=" name )
+.TQ
+.BI "status [" N ]
+.TQ
+.B gc
+.SH EXIT STATUS
+Administrator commands: 0 done; 1 an activation is invalid; 2 the instance
+runs, or a running instance blocks the change; 3 system error; 4 another sync
+kept running; 5 not run as root.
+User commands: 0 done; 1 refused or failed; 3 gc did nothing (a farm is being
+created); 4 an activated instance ran the official programs and its group was
+stopped; 5 run as root.
+64: usage error.
+.SH FILES
+.I /etc/cuttlefish-virtuallte/instance\-N.conf
+.br
+.I /run/cuttlefish-virtuallte
+.SH SEE ALSO
+.BR cuttlefish-virtuallte-farm (1),
+.BR cuttlefish-virtuallte-sync (8),
+.I /usr/share/doc/cuttlefish-virtuallte/operations.md

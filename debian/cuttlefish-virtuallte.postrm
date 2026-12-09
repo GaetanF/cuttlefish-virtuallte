@@ -1,0 +1,67 @@
+#!/bin/sh
+# cuttlefish-virtuallte postrm (docs/packaging.md, "Maintainer scripts").
+#
+# remove: systemd and udev forget the removed unit and rule.
+# purge: the activation files (/etc/cuttlefish-virtuallte) and the runtime
+# directory (/run/cuttlefish-virtuallte) are deleted, unless a VirtualLTE
+# program still holds a lock file there: then both stay, with a WARNING.
+# The system group cuttlefish-virtuallte stays (files and users may still
+# name it). Users' farms (~/.local/share/cuttlefish-virtuallte) are never
+# deleted: each user removes them with "cuttlefish-virtuallte-farm gc"
+# before the removal, or by hand after it.
+set -e
+
+UNIT=cuttlefish-virtuallte-sync.service
+ETC=/etc/cuttlefish-virtuallte
+RUN=/run/cuttlefish-virtuallte
+LOCKS=$RUN/locks
+
+warn() {
+	echo "cuttlefish-virtuallte: WARNING: $*" >&2
+}
+
+# True when a program holds one of the lock files (see the prerm).
+locks_held() {
+	[ -d "$LOCKS" ] || return 1
+	for f in "$LOCKS"/* "$LOCKS"/.[!.]*; do
+		[ -f "$f" ] && [ ! -L "$f" ] || continue
+		flock --nonblock --exclusive "$f" true 2>/dev/null || return 0
+	done
+	return 1
+}
+
+case "$1" in
+remove)
+	if [ -z "${DPKG_ROOT:-}" ]; then
+		if [ -d /run/systemd/system ]; then
+			systemctl --system daemon-reload >/dev/null || true
+		fi
+		if [ -S /run/udev/control ] && command -v udevadm >/dev/null 2>&1; then
+			udevadm control --reload || true
+		fi
+	fi
+	# As debhelper's postrm-systemd: keeps the enablement state for a
+	# reinstallation.
+	if command -v deb-systemd-helper >/dev/null 2>&1; then
+		deb-systemd-helper mask "$UNIT" >/dev/null || true
+	fi
+	;;
+purge)
+	if command -v deb-systemd-helper >/dev/null 2>&1; then
+		deb-systemd-helper purge "$UNIT" >/dev/null || true
+		deb-systemd-helper unmask "$UNIT" >/dev/null || true
+	fi
+	if [ -z "${DPKG_ROOT:-}" ] && locks_held; then
+		warn "a VirtualLTE instance still runs (it holds a lock file in $LOCKS): $ETC and $RUN are left in place. Once no VirtualLTE instance runs, delete them: rm -rf $ETC $RUN"
+	else
+		rm -rf "${DPKG_ROOT:-}$ETC"
+		if [ -z "${DPKG_ROOT:-}" ]; then
+			rm -rf "$RUN"
+		fi
+	fi
+	;;
+esac
+
+#DEBHELPER#
+
+exit 0

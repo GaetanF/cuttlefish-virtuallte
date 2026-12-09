@@ -1,0 +1,51 @@
+Source: cuttlefish-virtuallte
+Section: misc
+Priority: optional
+Maintainer: Gaëtan Ferez <gaetan@ferez.fr>
+Build-Depends: debhelper-compat (= 13),
+               cmake,
+               g++,
+               libasound2-dev,
+               libexpected-dev,
+               libfmt-dev,
+               libgflags-dev,
+               libglib2.0-dev,
+               libgtest-dev <!nocheck>,
+               libjsoncpp-dev,
+               libmbim-glib-dev,
+               libopus-dev,
+               libseccomp-dev,
+               libtinyxml2-dev,
+               ninja-build,
+               pkg-config
+Rules-Requires-Root: no
+Standards-Version: 4.6.2
+
+Package: cuttlefish-virtuallte
+Architecture: amd64 arm64
+Depends: ${misc:Depends},
+         ${shlibs:Depends},
+         adduser,
+         cuttlefish-base (>= 1.57.15~),
+         cuttlefish-base (<< 1.58~),
+         cuttlefish-user (>= 1.57.15~),
+         cuttlefish-user (<< 1.58~),
+         init-system-helpers (>= 1.54~),
+         systemd,
+         virtuallte (>= 0.3.0~)
+Recommends: udev,
+            virtuallte-tools
+Description: VirtualLTE modem and call audio for official Cuttlefish hosts
+ Lets chosen Cuttlefish instances use a VirtualLTE UE (an emulated USB
+ CDC-MBIM modem) as their cellular modem, with call audio carried by
+ webRTC, while every other instance on the host keeps running the official
+ Cuttlefish 1.57 binaries unchanged.
+ .
+ The package installs its own modem_simulator and patched webRTC under
+ /usr/lib/cuttlefish-virtuallte, with dispatchers that run them only for
+ the instances an administrator activates in /etc/cuttlefish-virtuallte;
+ cvd-virtuallte, which activates instances and runs their groups through
+ cvd; cuttlefish-virtuallte-farm, which makes the per-user host tool
+ directory such a group runs from; and cuttlefish-virtuallte-sync with its
+ boot unit, which makes the lock files keeping instances apart. It changes
+ no file of the cuttlefish-base and cuttlefish-user packages.

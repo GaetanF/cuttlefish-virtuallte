@@ -1,0 +1,18 @@
+# webRTC is upstream Cuttlefish's webRTC (v1.57.15 plus patches/webrtc),
+# built by upstream's Bazel build (scripts/build-webrtc.sh), which links
+# these libraries statically from the modules pinned in
+# build/webrtc/MODULE.bazel.lock, exactly as the official cuttlefish-base
+# webRTC is built. Building it against Debian's copies would make a
+# webRTC nobody has tested, and differ from the binary it stands in for.
+embedded-library freetype [usr/lib/cuttlefish-virtuallte/bin/webRTC]
+embedded-library libjpeg [usr/lib/cuttlefish-virtuallte/bin/webRTC]
+embedded-library libjsoncpp [usr/lib/cuttlefish-virtuallte/bin/webRTC]
+embedded-library libxml2 [usr/lib/cuttlefish-virtuallte/bin/webRTC]
+embedded-library srtp [usr/lib/cuttlefish-virtuallte/bin/webRTC]
+
+# The udev rule only names VirtualLTE's emulated modem (/dev link, group,
+# ModemManager off); the package ships no driver and supports no hardware.
+# Its 2c7c:0800 is VirtualLTE's default, which is also a real Quectel id: an
+# AppStream modalias would make software centres offer this package for
+# that real modem. (Raised by trixie's lintian.)
+appstream-metadata-missing-modalias-provide match rule usb:v2C7Cp0800d* [usr/lib/udev/rules.d/72-cuttlefish-virtuallte.rules:*]

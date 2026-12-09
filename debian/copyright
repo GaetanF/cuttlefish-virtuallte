@@ -1,0 +1,53 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: cuttlefish-virtuallte
+Upstream-Contact: Gaëtan Ferez <gaetan@ferez.fr>
+Source: built from the cuttlefish-virtuallte repository; UPSTREAM.md lists
+ the provenance of every vendored source.
+
+Files: *
+Copyright: 2016-2026 The Android Open Source Project
+           2026 Gaëtan Ferez
+License: Apache-2.0
+Comment: The modem, the dispatchers, the farm generator and the CLI. Files
+ copied from Cuttlefish keep their original headers (UPSTREAM.md).
+
+Files: third_party/cuttlefish/*
+Copyright: 2011-2026 The Android Open Source Project
+License: Apache-2.0
+Comment: Cuttlefish v1.57.15 (https://github.com/google/android-cuttlefish).
+
+Files: third_party/abseil-cpp/*
+Copyright: 2017-2026 The Abseil Authors
+License: Apache-2.0
+Comment: Abseil 20260107.0, a pinned release tarball, linked statically.
+
+Files: debian/*
+Copyright: 2026 Gaëtan Ferez
+License: Apache-2.0
+
+License: Apache-2.0
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+ .
+ http://www.apache.org/licenses/LICENSE-2.0
+ .
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+ .
+ On Debian systems, the complete text of the Apache License, Version 2.0
+ can be found in "/usr/share/common-licenses/Apache-2.0".
+Comment: /usr/lib/cuttlefish-virtuallte/bin/webRTC is not built from this
+ source package: it is Cuttlefish v1.57.15's webRTC (Apache-2.0) with the
+ patches in patches/webrtc, built by scripts/build-webrtc.sh with upstream's
+ Bazel. Like the official cuttlefish-base webRTC, it links statically the
+ third-party modules that upstream's MODULE.bazel selects, pinned by
+ build/webrtc/MODULE.bazel.lock. The binary carries, among others, strings
+ of libwebrtc, libyuv and libvpx (BSD-3-Clause), BoringSSL (ISC and
+ OpenSSL), Abseil and gRPC (Apache-2.0), protobuf and gflags
+ (BSD-3-Clause), and libsrtp (BSD-3-Clause). Their licences are those of the
+ official cuttlefish-base webRTC; webrtc-build-info.txt in this directory
+ identifies the build.

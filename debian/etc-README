@@ -1,0 +1,18 @@
+/etc/cuttlefish-virtuallte: the VirtualLTE activation files.
+
+An instance N runs VirtualLTE's modem and call audio only when
+instance-N.conf exists here; every other instance runs the official
+Cuttlefish binaries. The files are written by the administrator's commands,
+never by hand while the instance runs:
+
+  cvd-virtuallte activate <N> --user=<user> --mbim-device=<path> ...
+  cvd-virtuallte deactivate <N>
+  cvd-virtuallte check
+
+Each change is followed by cuttlefish-virtuallte-sync, which the commands
+run. Other files in this directory, this one included, are ignored.
+
+The activation files are not part of the package: removing the package
+keeps them, purging it deletes them (unless a VirtualLTE instance still
+runs). See /usr/share/doc/cuttlefish-virtuallte/operations.md and
+packaging.md.

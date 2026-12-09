@@ -8,3 +8,12 @@ cmake-build-*/
 *.deb
 *.swp
 .DS_Store
+# In-tree package builds (scripts/package.sh builds in a container instead).
+/obj-*/
+/debian/cuttlefish-virtuallte/
+/debian/cuttlefish-virtuallte-dbgsym/
+/debian/.debhelper/
+/debian/debhelper-build-stamp
+/debian/files
+/debian/*.substvars
+/debian/source-revision

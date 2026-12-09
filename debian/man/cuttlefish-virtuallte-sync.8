@@ -1,0 +1,30 @@
+.TH CUTTLEFISH-VIRTUALLTE-SYNC 8 2026-12-09 cuttlefish-virtuallte "cuttlefish-virtuallte"
+.SH NAME
+cuttlefish-virtuallte-sync \- make the VirtualLTE lock files match the activation files
+.SH SYNOPSIS
+.B cuttlefish-virtuallte-sync
+.RB [ \-\-wait=\c
+.IR seconds ]
+.SH DESCRIPTION
+Reads and validates every activation file in
+.IR /etc/cuttlefish-virtuallte ,
+then makes the lock files in
+.I /run/cuttlefish-virtuallte/locks
+match them. Until it has run after a boot, activated instances refuse to
+start. It runs at boot
+.RB ( cuttlefish-virtuallte-sync.service ),
+when a VirtualLTE modem appears, after the package is installed, and after
+each change made by
+.BR cvd-virtuallte (1).
+Root only.
+.TP
+.BI \-\-wait= seconds
+How long to wait for another sync (default 30).
+.SH EXIT STATUS
+0 done; 1 an activation file is invalid; 2 a running instance blocks a
+change; 3 system error; 4 another sync kept running; 5 not run as root;
+64 usage error. On any status but 0, no lock file changed, unless a change
+itself failed (3).
+.SH SEE ALSO
+.BR cvd-virtuallte (1),
+.I /usr/share/doc/cuttlefish-virtuallte/activation.md
