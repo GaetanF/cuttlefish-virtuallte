@@ -1,4 +1,5 @@
-# webRTC is upstream Cuttlefish's webRTC (v1.57.15 plus patches/webrtc),
+# webRTC is upstream Cuttlefish's webRTC (v1.57.15 plus patches/webrtc-compat
+# then patches/webrtc),
 # built by upstream's Bazel build (scripts/build-webrtc.sh), which links
 # these libraries statically from the modules pinned in
 # build/webrtc/MODULE.bazel.lock, exactly as the official cuttlefish-base

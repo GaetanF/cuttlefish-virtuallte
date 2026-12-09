@@ -100,10 +100,11 @@ made from the arm64 graph.
   takes the same declarations from nv-codec-headers' `dynlink_cuda.h`
   instead and removes `rules_cuda` and `@cuda` from the module graph
   ([webrtc-patch.md](webrtc-patch.md), "The compatibility patches").
-  nv-codec-headers (`nvEncodeAPI.h`, `dynlink_cuda.h`) is "Copyright (c)
-  2010-2023 NVIDIA Corporation" under the MIT (Expat) notice, which
-  `build/webrtc/licenses/nv-codec-headers/LICENSE` reproduces from those
-  headers and the package ships. NVIDIA's driver libraries (`libcuda.so.1`,
+  nv-codec-headers is under the MIT (Expat) notice: `nvEncodeAPI.h` is
+  "Copyright (c) 2010-2023 NVIDIA Corporation", `dynlink_cuda.h`
+  "Copyright (c) 2016" (FFmpeg's, no holder named), with the same notice,
+  which `build/webrtc/licenses/nv-codec-headers/LICENSE` reproduces and
+  the package ships. NVIDIA's driver libraries (`libcuda.so.1`,
   `libnvidia-encode.so.1`) are opened with `dlopen` at run time when the
   host has them; they are neither linked nor shipped. Hence the CUDA EULA
   question raised before this patch is closed: nothing under it is built

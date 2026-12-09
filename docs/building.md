@@ -210,7 +210,7 @@ and run on bookworm and trixie:
 
 | Arch | Built | Tested | Qualified |
 |---|---|---|---|
-| arm64 | yes (native, `scripts/build-webrtc.sh`) | the 107 tests of `//cuttlefish/host/frontend/webrtc/...` (upstream's and the five call audio test binaries, clang-format checks included); the call audio tests also 20 runs each in parallel | no |
+| arm64 | yes (native, `scripts/build-webrtc.sh`) | the 109 tests of `//cuttlefish/host/frontend/webrtc/...` (upstream's and the five call audio test binaries, clang-format checks included); the call audio tests also 20 runs each in parallel | no |
 | amd64 | no: native amd64 host pending (`docs/building-amd64-native.md`) | no | no |
 
 The arm64 runs used Docker on an OrbStack Linux 7.2 kernel (Landlock ABI
