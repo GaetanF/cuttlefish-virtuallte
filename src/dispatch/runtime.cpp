@@ -25,6 +25,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
 #include <charconv>
 #include <cstring>
 #include <string>
@@ -157,59 +158,13 @@ tl::expected<std::string, std::string> EnsureInstanceDir(const Host& host,
   return path;
 }
 
-namespace {
-
-// Lists `fd` (closing it): the names of its directories in *dirs, and
-// removes everything else (files, links: never followed).
-tl::expected<void, std::string> UnlinkFilesIn(int fd, const std::string& path,
-                                              std::vector<std::string>* dirs) {
-  DIR* dir = fdopendir(fd);
-  if (dir == nullptr) {
-    const int errnum = errno;
-    close(fd);
-    return tl::unexpected("cannot list " + path + ": " + Errno(errnum));
-  }
-  std::vector<std::string> entries;
-  errno = 0;
-  while (const struct dirent* entry = readdir(dir)) {
-    const std::string name = entry->d_name;
-    if (name != "." && name != "..") {
-      entries.push_back(name);
-    }
-  }
-  if (const int list_error = errno; list_error != 0) {
-    closedir(dir);
-    return tl::unexpected("cannot list " + path + ": " + Errno(list_error));
-  }
-  for (const std::string& name : entries) {
-    struct stat st {};
-    if (fstatat(dirfd(dir), name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
-      if (errno == ENOENT) continue;
-      const int errnum = errno;
-      closedir(dir);
-      return tl::unexpected("cannot stat " + path + "/" + name + ": " +
-                            Errno(errnum));
-    }
-    if (S_ISDIR(st.st_mode)) {
-      dirs->push_back(name);
-    } else if (unlinkat(dirfd(dir), name.c_str(), 0) != 0 && errno != ENOENT) {
-      const int errnum = errno;
-      closedir(dir);
-      return tl::unexpected("cannot remove " + path + "/" + name + ": " +
-                            Errno(errnum));
-    }
-  }
-  closedir(dir);
-  return {};
-}
-
-}  // namespace
-
-// Iterative, at any depth, with two descriptors open at most: each round
-// walks down from `name` to a directory with no subdirectory, empties it
-// and removes it; the last round removes `name` itself.
+// One pass, depth first: every directory is opened and listed once, its
+// files and links unlinked as they are read, and the directory removed once
+// it is listed. Linear in the tree's entries; at most budget.depth
+// directories open at once.
 tl::expected<void, std::string> RemoveTreeAt(int dir_fd, const std::string& name,
-                                             const std::string& path) {
+                                             const std::string& path,
+                                             const RemoveBudget& budget) {
   struct stat st {};
   if (fstatat(dir_fd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
     const int errnum = errno;
@@ -225,58 +180,103 @@ tl::expected<void, std::string> RemoveTreeAt(int dir_fd, const std::string& name
     }
     return {};
   }
-  for (;;) {
-    int parent = dir_fd;  // not ours to close while it is dir_fd
-    std::string current = name;
-    std::string current_path = path;
-    for (;;) {
-      const int fd = openat(parent, current.c_str(),
-                            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-      if (fd < 0) {
-        const int errnum = errno;
-        if (parent != dir_fd) close(parent);
-        if (errnum == ENOENT && current_path == path) {
-          return {};
-        }
-        return tl::unexpected("cannot open " + current_path + ": " +
-                              Errno(errnum));
-      }
-      const int kept = dup(fd);  // UnlinkFilesIn closes fd
-      std::vector<std::string> dirs;
-      if (auto listed = UnlinkFilesIn(fd, current_path, &dirs); !listed) {
-        if (kept >= 0) close(kept);
-        if (parent != dir_fd) close(parent);
-        return listed;
-      }
-      if (kept < 0) {
-        const int errnum = errno;
-        if (parent != dir_fd) close(parent);
-        return tl::unexpected("cannot open " + current_path + ": " +
-                              Errno(errnum));
-      }
-      if (!dirs.empty()) {
-        if (parent != dir_fd) close(parent);
-        parent = kept;
-        current = dirs.front();
-        current_path += "/" + current;
+  struct Frame {
+    DIR* dir;
+    std::string name;  // in the parent frame's directory (or dir_fd)
+    std::string path;
+  };
+  std::vector<Frame> stack;
+  struct Closer {
+    std::vector<Frame>* stack;
+    ~Closer() {
+      for (Frame& f : *stack) closedir(f.dir);
+    }
+  } closer{&stack};
+  auto open_dir = [&](int parent, const std::string& entry,
+                      const std::string& entry_path)
+      -> tl::expected<void, std::string> {
+    const int fd = openat(parent, entry.c_str(),
+                          O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+      const int errnum = errno;
+      return tl::unexpected("cannot open " + entry_path + ": " +
+                            Errno(errnum));
+    }
+    DIR* dir = fdopendir(fd);
+    if (dir == nullptr) {
+      const int errnum = errno;
+      close(fd);
+      return tl::unexpected("cannot list " + entry_path + ": " +
+                            Errno(errnum));
+    }
+    stack.push_back({dir, entry, entry_path});
+    return {};
+  };
+  if (auto opened = open_dir(dir_fd, name, path); !opened) {
+    return opened;
+  }
+  const auto deadline = std::chrono::steady_clock::now() + budget.time;
+  const std::string over =
+      " was not removed: it holds more than the sync removes at once (" +
+      std::to_string(budget.entries) + " entries, " +
+      std::to_string(budget.depth) + " levels, " +
+      std::to_string(budget.time.count()) + " ms)";
+  size_t entries = 0;
+  while (!stack.empty()) {
+    Frame& top = stack.back();
+    errno = 0;
+    const struct dirent* entry = readdir(top.dir);
+    if (entry != nullptr) {
+      const std::string entry_name = entry->d_name;
+      if (entry_name == "." || entry_name == "..") {
         continue;
       }
-      close(kept);
-      const bool removed =
-          unlinkat(parent, current.c_str(), AT_REMOVEDIR) == 0 ||
-          errno == ENOENT;
-      const int errnum = errno;
-      if (parent != dir_fd) close(parent);
-      if (!removed) {
-        return tl::unexpected("cannot remove " + current_path + ": " +
+      if (++entries > budget.entries ||
+          std::chrono::steady_clock::now() > deadline) {
+        return tl::unexpected(path + over);
+      }
+      const std::string entry_path = top.path + "/" + entry_name;
+      const int fd = dirfd(top.dir);
+      struct stat est {};
+      if (fstatat(fd, entry_name.c_str(), &est, AT_SYMLINK_NOFOLLOW) != 0) {
+        if (errno == ENOENT) continue;
+        const int errnum = errno;
+        return tl::unexpected("cannot stat " + entry_path + ": " +
                               Errno(errnum));
       }
-      if (current_path == path) {
-        return {};
+      if (!S_ISDIR(est.st_mode)) {
+        if (unlinkat(fd, entry_name.c_str(), 0) != 0 && errno != ENOENT) {
+          const int errnum = errno;
+          return tl::unexpected("cannot remove " + entry_path + ": " +
+                                Errno(errnum));
+        }
+        continue;
       }
-      break;  // the next round starts again from the top
+      if (stack.size() >= budget.depth) {
+        return tl::unexpected(path + over);
+      }
+      if (auto opened = open_dir(fd, entry_name, entry_path); !opened) {
+        return opened;
+      }
+      continue;
+    }
+    if (const int list_error = errno; list_error != 0) {
+      return tl::unexpected("cannot list " + top.path + ": " +
+                            Errno(list_error));
+    }
+    // Listed and emptied: remove it from its parent.
+    Frame done = std::move(top);
+    stack.pop_back();
+    closedir(done.dir);
+    const int parent = stack.empty() ? dir_fd : dirfd(stack.back().dir);
+    if (unlinkat(parent, done.name.c_str(), AT_REMOVEDIR) != 0 &&
+        errno != ENOENT) {
+      const int errnum = errno;
+      return tl::unexpected("cannot remove " + done.path + ": " +
+                            Errno(errnum));
     }
   }
+  return {};
 }
 
 tl::expected<void, std::string> CheckStateSocketDir(const std::string& dir) {

@@ -31,6 +31,12 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
+# A backstop: the sync bounds its own work (a former user's runtime
+# directory is removed within a budget, else left with a warning), and
+# writes each lock file by renaming it into place, so a sync stopped midway
+# leaves files a dispatcher reads whole or refuses, and the next sync
+# finishes. dpkg's postinst, which waits for this unit, never hangs on it.
+TimeoutStartSec=90
 ExecStart=/usr/lib/cuttlefish-virtuallte/dispatch/cuttlefish-virtuallte-sync
 UMask=0022
 

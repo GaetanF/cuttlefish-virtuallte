@@ -95,6 +95,10 @@ run_sync() {
 			fi
 			return 0
 		fi
+		if [ "$(systemctl show --property=Result --value "$UNIT" 2>/dev/null || true)" = timeout ]; then
+			warn "$UNIT did not finish within its time limit and was stopped: 'journalctl -u $UNIT' shows how far it got. The installation goes on; run 'cvd-virtuallte sync' to finish it (instances whose lock files do not match their activation refuse to start until it succeeds)"
+			return 0
+		fi
 		main=$(systemctl show --property=ExecMainStatus --value "$UNIT" 2>/dev/null || true)
 		case "$main" in
 		*[!0-9]*) main= ;;

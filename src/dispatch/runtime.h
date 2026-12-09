@@ -18,6 +18,8 @@
 
 #include <sys/types.h>
 
+#include <chrono>
+#include <cstddef>
 #include <string>
 
 #include "dispatch/activation.h"
@@ -40,13 +42,25 @@ tl::expected<void, std::string> CheckRunDir(const Host& host, gid_t group);
 tl::expected<std::string, std::string> EnsureInstanceDir(const Host& host,
                                                          int instance);
 
+// The most RemoveTreeAt does before it gives up, leaving what is left in
+// place: a tree another user can keep growing never holds the sync (and
+// dpkg's postinst, which waits for it) for long.
+struct RemoveBudget {
+  size_t entries = 100000;  // files, links and directories met
+  size_t depth = 256;       // directories open at once
+  std::chrono::milliseconds time{10000};
+};
+
 // Removes `name` under the directory `dir_fd` (`path` names it in errors):
-// a file or link is unlinked, a directory emptied first, at any depth
-// (iteratively, with two descriptors open at most). No
-// symbolic link is followed (fstatat with AT_SYMLINK_NOFOLLOW, openat with
-// O_NOFOLLOW, unlinkat under the already opened parent). Absent: done.
+// a file or link is unlinked, a directory emptied first, depth first, in
+// one pass (linear in its entries, `budget.depth` descriptors open at
+// most). No symbolic link is followed (fstatat with AT_SYMLINK_NOFOLLOW,
+// openat with O_NOFOLLOW, unlinkat under the already opened parent), and
+// ".." is never opened. Absent: done. Past the budget, or on any error:
+// unexpected, with the rest left in place.
 tl::expected<void, std::string> RemoveTreeAt(int dir_fd, const std::string& name,
-                                             const std::string& path);
+                                             const std::string& path,
+                                             const RemoveBudget& budget = {});
 
 // The directory of the call state socket must pass both ends' rules
 // (docs/call-audio-state.md, docs/webrtc-patch.md): canonical, owned by the

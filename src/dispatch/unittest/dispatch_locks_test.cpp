@@ -828,10 +828,11 @@ TEST_F(StaleInstanceDirTest, RemovedWhenTheInstanceIsStopped) {
   EXPECT_TRUE(std::filesystem::exists(Locks()));
 }
 
-// The former user decides how deep the tree is: any depth is removed.
+// The former user decides how deep the tree is: removed in one pass,
+// within the budget's depth.
 TEST_F(StaleInstanceDirTest, ADeepTreeIsRemoved) {
   std::string deep = InstanceDir();
-  for (int i = 0; i < 40; ++i) {
+  for (int i = 0; i < 200; ++i) {
     deep += "/d";
     MakeDir(deep, 0700);
     WriteFile(deep + "/f", "x");
@@ -840,8 +841,73 @@ TEST_F(StaleInstanceDirTest, ADeepTreeIsRemoved) {
   Activate(1, "A", Socket("a"));
   SyncResult r = Sync();
   ASSERT_TRUE(r.problems.empty()) << r.problems.front();
+  EXPECT_TRUE(r.warnings.empty()) << r.warnings.front();
   EXPECT_FALSE(std::filesystem::exists(InstanceDir()));
   EXPECT_EQ(ReadFile(dir_.path() + "/outside"), "keep\n");
+}
+
+// ... and how wide: every directory is listed once.
+TEST_F(StaleInstanceDirTest, AWideTreeIsRemoved) {
+  for (int d = 0; d < 50; ++d) {
+    const std::string sub = InstanceDir() + "/w" + std::to_string(d);
+    MakeDir(sub, 0700);
+    for (int f = 0; f < 200; ++f) {
+      WriteFile(sub + "/f" + std::to_string(f), "x");
+    }
+    MakeDir(sub + "/e", 0700);
+  }
+  Activate(1, "A", Socket("a"));
+  const auto begin = std::chrono::steady_clock::now();
+  SyncResult r = Sync();
+  ASSERT_TRUE(r.problems.empty()) << r.problems.front();
+  EXPECT_TRUE(r.warnings.empty()) << r.warnings.front();
+  EXPECT_FALSE(std::filesystem::exists(InstanceDir()));
+  EXPECT_LT(std::chrono::steady_clock::now() - begin, std::chrono::seconds(5));
+}
+
+// Past the budget (here, deeper than its 256 levels): a warning on that
+// instance, its directory left in place, and the sync goes on.
+TEST_F(StaleInstanceDirTest, ATreePastTheBudgetIsLeftWithAWarning) {
+  std::string deep = InstanceDir();
+  for (int i = 0; i < 300; ++i) {
+    deep += "/d";
+    MakeDir(deep, 0700);
+  }
+  Activate(1, "A", Socket("a"));
+  Activate(2, "B", Socket("b"));
+  SyncResult r = Sync();
+  EXPECT_TRUE(r.problems.empty()) << r.problems.front();
+  EXPECT_EQ(r.status, SyncStatus::kDone);
+  EXPECT_TRUE(Contains(r.warnings, {InstanceDir(), "could not be removed",
+                                    "more than the sync removes at once",
+                                    "instance 1 cannot start"}));
+  EXPECT_TRUE(std::filesystem::is_directory(InstanceDir()));
+  EXPECT_TRUE(std::filesystem::exists(Locks() + "/instance-1.modem"));
+  EXPECT_TRUE(std::filesystem::exists(Locks() + "/instance-2.modem"));
+}
+
+// The entry and time budgets, directly.
+TEST_F(StaleInstanceDirTest, RemoveTreeAtStopsAtItsBudget) {
+  for (int f = 0; f < 50; ++f) {
+    WriteFile(InstanceDir() + "/f" + std::to_string(f), "x");
+  }
+  const int run_fd = open(host_.run_dir.c_str(), O_RDONLY | O_DIRECTORY);
+  ASSERT_GE(run_fd, 0);
+  RemoveBudget few;
+  few.entries = 10;
+  auto removed = RemoveTreeAt(run_fd, "instance-1", InstanceDir(), few);
+  ASSERT_FALSE(removed);
+  EXPECT_NE(removed.error().find("10 entries"), std::string::npos)
+      << removed.error();
+  EXPECT_TRUE(std::filesystem::is_directory(InstanceDir()));
+  RemoveBudget no_time;
+  no_time.time = std::chrono::milliseconds(-1);
+  EXPECT_FALSE(RemoveTreeAt(run_fd, "instance-1", InstanceDir(), no_time));
+  EXPECT_TRUE(std::filesystem::is_directory(InstanceDir()));
+  EXPECT_TRUE(RemoveTreeAt(run_fd, "instance-1", InstanceDir()));
+  EXPECT_FALSE(std::filesystem::exists(InstanceDir()));
+  EXPECT_EQ(ReadFile(dir_.path() + "/outside"), "keep\n");
+  close(run_fd);
 }
 
 // A directory that cannot be removed concerns its instance only: a

@@ -246,7 +246,13 @@ Values are passed as written in the activation file, except
   one must be a directory (not a link) owned by that user with mode 0700.
   It is created atomically (a temporary directory, set up, then renamed into
   place unless one already exists), so the other dispatcher never sees it
-  half made.
+  half made. When the activation's `user=` changes, the sync (as root)
+  removes the former user's directory while no instance lock of N is held:
+  in one pass, never following a link, within a budget (100,000 entries,
+  256 levels, 10 s for all instances). A tree past it is left in place
+  with a WARNING for that instance only, which cannot start until root
+  removes it; the sync goes on. The sync unit also has a 90 s start time
+  limit, so the postinst never waits for ever.
 - `call-state.sock` in it is the call state socket. The directory passes
   both ends' rules (`docs/call-audio-state.md`, `docs/webrtc-patch.md`):
   canonical, owned by the user both run as, writable by nobody else, not a

@@ -230,6 +230,8 @@ check "the sync unit is enabled ($(systemctl is-enabled $UNIT))" \
 check "the postinst started the unit" unit_ran_since "$before"
 check "... which exited 0 (ExecMainStatus=$(unit_prop ExecMainStatus), Result=$(unit_prop Result))" \
   test "$(unit_prop ExecMainStatus)" = 0 -a "$(unit_prop Result)" = success
+check "... and has a start time limit, so dpkg never waits on it for ever (TimeoutStartUSec=$(unit_prop TimeoutStartUSec))" \
+  test "$(unit_prop TimeoutStartUSec)" = "1min 30s"
 journalctl -u "$UNIT" --no-pager -o cat | tail -3
 check_run_dirs
 check "the group cuttlefish-virtuallte is a system group" \
@@ -245,6 +247,31 @@ done
 systemctl is-system-running > /out/system-state-install.txt
 systemctl --failed --no-legend >> /out/system-state-install.txt
 echo "system state: $(cat /out/system-state-install.txt)"
+
+step "a sync that overruns its time limit"
+# A drop-in makes the unit's program hang past a 2 s limit: the postinst
+# must report it and go on, never wait for ever.
+mkdir -p /etc/systemd/system/$UNIT.d
+printf '[Service]\nTimeoutStartSec=2\nExecStart=\nExecStart=/bin/sleep 30\n' \
+  > /etc/systemd/system/$UNIT.d/cfvl-timeout.conf
+systemctl daemon-reload
+started=$(date +%s)
+/var/lib/dpkg/info/cuttlefish-virtuallte.postinst configure \
+  "$(dpkg-query -W -f '${Version}' cuttlefish-virtuallte)" > /out/postinst-timeout.log 2>&1
+status=$?
+cat /out/postinst-timeout.log
+check "the postinst goes on when the sync unit times out (exit $status, $(( $(date +%s) - started )) s)" \
+  test "$status" = 0 -a $(( $(date +%s) - started )) -lt 25
+check "... with a WARNING naming the time limit" \
+  grep -q "WARNING: .*did not finish within its time limit" /out/postinst-timeout.log
+check "... the unit's Result is timeout ($(unit_prop Result))" \
+  test "$(unit_prop Result)" = timeout
+rm -rf /etc/systemd/system/$UNIT.d
+systemctl daemon-reload
+systemctl reset-failed "$UNIT"
+systemctl start "$UNIT"
+check "... and without the drop-in, the unit succeeds again ($(unit_prop Result))" \
+  test "$(unit_prop Result)" = success
 
 step "boot ordering"
 systemctl list-dependencies --after --plain --no-pager "$UNIT" > /out/deps-after.txt

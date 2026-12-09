@@ -23,7 +23,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <map>
 #include <optional>
@@ -343,7 +345,12 @@ int TakeExclusive(const Host& host, const std::string& locks,
 // instance lock is held; reported and kept while the instance runs. A user
 // whose uid cannot be looked up is left alone. Runs before any lock file
 // changes; a failure is a warning on that instance only (its dispatchers
-// keep refusing until it is fixed), never a sync stopped midway.
+// keep refusing until it is fixed), never a sync stopped midway. The
+// removals share a budget (RemoveBudget, kStaleRemovalTime in all): a tree
+// its former owner made too large or keeps growing is left in place, with
+// a warning, and the sync goes on.
+constexpr std::chrono::milliseconds kStaleRemovalTime{10000};
+
 void RemoveStaleInstanceDirs(const Host& host,
                              const std::map<int, Activation>& activations,
                              Sync& sync, SyncResult* result) {
@@ -364,6 +371,7 @@ void RemoveStaleInstanceDirs(const Host& host,
     int fd;
     ~Closer() { close(fd); }
   } closer{run_fd};
+  const auto deadline = std::chrono::steady_clock::now() + kStaleRemovalTime;
   for (const auto& [instance, a] : activations) {
     const auto uid = host.user_id(a.user);
     if (!uid) {
@@ -406,7 +414,21 @@ void RemoveStaleInstanceDirs(const Host& host,
           "instance " + std::to_string(instance) + Again());
       continue;
     }
-    if (auto removed = RemoveTreeAt(run_fd, name, path); !removed) {
+    RemoveBudget budget;
+    budget.time = std::max(
+        std::chrono::milliseconds(0),
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now()));
+    if (budget.time.count() == 0) {
+      result->warnings.push_back(
+          path + " belongs to " + owner + ", not to " + a.user +
+          ", and was not removed: this sync's time for former users' "
+          "directories went to other instances' (above). Instance " +
+          std::to_string(instance) + " cannot start until it is. Fix: run "
+          "cvd-virtuallte sync again, or remove it (as root)");
+      continue;
+    }
+    if (auto removed = RemoveTreeAt(run_fd, name, path, budget); !removed) {
       result->warnings.push_back(
           path + " belongs to " + owner + ", not to " + a.user +
           ", and could not be removed (" + removed.error() + "): instance " +
