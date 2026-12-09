@@ -1,0 +1,575 @@
+#!/bin/bash
+# Runs inside the cfvl-systemd:<release> container, systemd being PID 1 (see
+# scripts/lifecycle-test.sh), as root, one phase per call:
+#
+#   install    official packages, VirtualLTE's, ours; the systemd path of the
+#              postinst; an activation and a user's group
+#   boot       after the container's restart: tmpfiles.d and the sync at boot
+#   lifecycle  upgrade, rollback, upgrade with an instance running, remove
+#              and purge with and without it, reinstall after purge
+#
+# Packages in /debs (read-only), evidence in /out. Every check prints
+# "PASS <what>" or "FAIL <what>", every step "CELL <step>: PASS|FAIL"; the
+# exit status is the phase's number of failed checks. State between phases
+# is kept in /var/lib/cfvl-lifecycle.
+set -uo pipefail
+
+phase=${1:?phase}
+state=/var/lib/cfvl-lifecycle
+mkdir -p "$state"
+exec > >(tee "/out/phase-$phase.log") 2>&1
+tee_pid=$!
+
+failures=0
+step_failures=0
+step=
+pass() { echo "PASS $*"; }
+fail() { echo "FAIL $*"; failures=$((failures + 1)); }
+check() {  # check <what> <command...>
+  local what=$1
+  shift
+  if "$@"; then pass "$what"; else fail "$what"; fi
+}
+step() {  # step <name>: ends the previous step, starts this one
+  end_step
+  step=$1
+  step_failures=$failures
+  echo
+  echo "=== $step"
+}
+end_step() {
+  if [[ -n "$step" ]]; then
+    if [[ $failures -eq $step_failures ]]; then
+      echo "CELL $step: PASS"
+    else
+      echo "CELL $step: FAIL ($((failures - step_failures)))"
+    fi
+  fi
+  step=
+}
+give_back() {
+  [[ -n "${CFVL_OUT_OWNER:-}" ]] && chown -R "$CFVL_OUT_OWNER" /out
+}
+finish() {
+  end_step
+  echo "phase $phase: failures: $failures"
+  give_back
+  exec >&- 2>&-
+  wait "$tee_pid"
+  exit "$failures"
+}
+as_alice() {
+  runuser -u alice -- env -i PATH=/usr/bin:/bin HOME=/home/alice \
+    USER=alice LOGNAME=alice "$@"
+}
+
+export DEBIAN_FRONTEND=noninteractive
+UNIT=cuttlefish-virtuallte-sync.service
+prefix=/usr/lib/cuttlefish-virtuallte
+# apt reads local packages as its own user: copies it can read.
+mkdir -p /var/cache/cfvl-debs
+for f in /debs/*.deb /debs/upgrade/*.deb; do
+  cp "$f" /var/cache/cfvl-debs/
+done
+chmod 0644 /var/cache/cfvl-debs/*.deb
+ours=/var/cache/cfvl-debs/$(basename /debs/cuttlefish-virtuallte_*.deb)
+upgrade=/var/cache/cfvl-debs/$(basename /debs/upgrade/*.deb)
+vlte=$(ls /var/cache/cfvl-debs/virtuallte_*.deb)
+
+# --- Common checks.
+
+verify_all() {  # verify_all <what> [cuttlefish-virtuallte]: dpkg -V
+  local what=$1
+  shift
+  dpkg -V cuttlefish-base cuttlefish-user virtuallte "$@" > "/out/dpkg-V-$what.txt" 2>&1
+  local status=$?
+  check "dpkg -V cuttlefish-base cuttlefish-user virtuallte $* ($what): clean" \
+    test "$status" -eq 0 -a ! -s "/out/dpkg-V-$what.txt"
+  cat "/out/dpkg-V-$what.txt"
+}
+elfs_of() {  # the ELF files a package installed
+  dpkg -L "$1" | while IFS= read -r f; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    [[ "$(head -c4 "$f" | od -An -c | tr -d ' ')" == '177ELF' ]] && echo "$f"
+  done
+}
+ldd_all() {  # ldd_all <what>: every ELF of ours and VirtualLTE's resolves
+  local what=$1 f missing=0 count=0
+  : > "/out/ldd-$what.txt"
+  for pkg in cuttlefish-virtuallte virtuallte; do
+    while IFS= read -r f; do
+      count=$((count + 1))
+      { echo "== $f"; ldd "$f" 2>&1; } >> "/out/ldd-$what.txt"
+    done < <(elfs_of "$pkg")
+  done
+  missing=$(grep -c 'not found' "/out/ldd-$what.txt")
+  check "ldd: $count ELF files of cuttlefish-virtuallte and virtuallte, no library missing ($what)" \
+    test "$missing" -eq 0 -a "$count" -gt 0
+}
+pkg_status() { dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null; }
+pkg_version() { dpkg-query -W -f='${Version}' "$1" 2>/dev/null; }
+unit_prop() { systemctl show --property="$1" --value "$UNIT"; }
+mode() { stat -c '%a %U:%G' "$1"; }
+check_run_dirs() {
+  check "/run/cuttlefish-virtuallte is 1770 root:cuttlefish-virtuallte ($(mode /run/cuttlefish-virtuallte 2>&1))" \
+    test "$(mode /run/cuttlefish-virtuallte 2>&1)" = "1770 root:cuttlefish-virtuallte"
+  check "/run/cuttlefish-virtuallte/locks is 755 root:root ($(mode /run/cuttlefish-virtuallte/locks 2>&1))" \
+    test "$(mode /run/cuttlefish-virtuallte/locks 2>&1)" = "755 root:root"
+}
+# The unit ran during the last apt run: its start time moved.
+unit_ran_since() { [[ "$(unit_prop ExecMainStartTimestampMonotonic)" != "$1" ]]; }
+apt_ours() {  # apt_ours <log> <apt-get install args...>
+  local log=$1
+  shift
+  apt-get install -y "$@" > "$log" 2>&1
+  local status=$?
+  sed -n '/^Setting up cuttlefish-virtuallte/,/^Setting up \|^Processing/p' "$log"
+  return "$status"
+}
+no_warning() { ! grep -q 'cuttlefish-virtuallte: WARNING' "$1"; }
+# Files outside the package database, users' homes and caches: names, types,
+# modes, owners. Compared before the package's first installation and after
+# its purge (what piuparts checks).
+snapshot() {
+  find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /run \
+    -o -path /tmp -o -path /var/tmp -o -path /home -o -path /root \
+    -o -path /var/log -o -path /var/cache -o -path /var/lib/apt \
+    -o -path /var/lib/dpkg -o -path /out -o -path /debs -o -path "$state" \) \
+    -prune -o -printf '%p %y %m %u:%g\n' | sort
+}
+
+# A running VirtualLTE instance, as run_cvd starts its modem: the farm's
+# bin/modem_simulator (our dispatcher) with a listening socket as
+# -server_fds, CUTTLEFISH_INSTANCE and CUTTLEFISH_CONFIG_FILE. The
+# dispatcher checks the activation, takes the instance's lock files and
+# executes our modem, which keeps them. The MBIM device is a stand-in
+# (/dev/null), so the modem serves nothing, but it runs.
+launcher='
+import os, socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind("\0cfvl-lifecycle-modem-3")
+s.listen()
+os.set_inheritable(s.fileno(), True)
+os.execv(sys.argv[1], [sys.argv[1], "-server_fds=%d" % s.fileno(), "-sim_type=1"])
+'
+modem_device() {  # /dev is new after a restart
+  mkdir -p /dev/cuttlefish-virtuallte
+  ln -sfn /dev/null /dev/cuttlefish-virtuallte/deadbeef0001
+}
+start_instance() {  # start_instance <log>: the modem's pid on stdout
+  local log=$1 farm
+  modem_device
+  farm=$(cat "$state/farm")
+  as_alice mkdir -p /home/alice/rt/instances/cvd-3/logs
+  runuser -u alice -- env -i PATH=/usr/bin:/bin HOME=/home/alice USER=alice \
+    LOGNAME=alice CUTTLEFISH_INSTANCE=3 \
+    CUTTLEFISH_CONFIG_FILE=/home/alice/cuttlefish_config.json \
+    setsid python3 -c "$launcher" "$farm/bin/modem_simulator" \
+    > "$log" 2>&1 < /dev/null &
+  for _ in $(seq 1 20); do
+    sleep 0.5
+    pgrep -u alice -x modem_simulator && return 0
+  done
+  return 1
+}
+holds_lock() {  # holds_lock <pid> <lock name>
+  ls -l "/proc/$1/fd" 2>/dev/null | grep -q "/run/cuttlefish-virtuallte/locks/$2\$"
+}
+
+case "$phase" in
+
+# ---------------------------------------------------------------------------
+install)
+step "systemd as PID 1"
+check "PID 1 is systemd ($(cat /proc/1/comm))" test "$(cat /proc/1/comm)" = systemd
+check "/run/systemd/system exists (the postinst's systemd path)" test -d /run/systemd/system
+check "no policy-rc.d (as on a host)" test ! -e /usr/sbin/policy-rc.d
+systemd-run --wait --quiet -p ProtectSystem=strict touch /usr/cfvl-sandbox-probe 2>/dev/null
+check "the unit sandbox applies here (ProtectSystem=strict refuses a write to /usr)" \
+  test ! -e /usr/cfvl-sandbox-probe
+rm -f /usr/cfvl-sandbox-probe
+systemctl reset-failed  # the probe's failed unit is ours, not the host's
+
+step "fresh install"
+apt-get update -qq
+install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://us-apt.pkg.dev/doc/repo-signing-key.gpg \
+  | gpg --dearmor -o /etc/apt/keyrings/cuttlefish.gpg
+echo "deb [signed-by=/etc/apt/keyrings/cuttlefish.gpg]" \
+  "https://us-apt.pkg.dev/projects/android-cuttlefish-artifacts" \
+  "android-cuttlefish main" > /etc/apt/sources.list.d/cuttlefish.list
+apt-get update -qq
+cf=$(apt-cache madison cuttlefish-base | awk '$3 ~ /^1\.57\.15/ {print $3; exit}')
+[[ -n "$cf" ]] || { fail "cuttlefish-base 1.57.15 is in the repository"; finish; }
+apt-get install -y "cuttlefish-base=$cf" "cuttlefish-user=$cf" "$vlte" \
+  > /out/apt-install-official.log 2>&1
+check "apt installs cuttlefish-base $cf, cuttlefish-user $cf and $(basename "$vlte")" test $? -eq 0
+verify_all official
+getent group kvm >/dev/null || groupadd --system kvm
+useradd -m -s /bin/bash -G cvdnetwork,kvm alice
+snapshot > "$state/snapshot-before.txt"
+cp "$state/snapshot-before.txt" /out/snapshot-before.txt
+before=$(unit_prop ExecMainStartTimestampMonotonic)
+apt_ours /out/apt-install.log "$ours"
+check "apt installs $(basename "$ours")" test $? -eq 0
+check "... without a WARNING or NOTE" \
+  bash -c "! grep -q 'cuttlefish-virtuallte: \(WARNING\|NOTE\)' /out/apt-install.log"
+dpkg-query -W cuttlefish-base cuttlefish-user virtuallte cuttlefish-virtuallte \
+  | tee /out/versions.txt
+check "the sync unit is enabled ($(systemctl is-enabled $UNIT))" \
+  test "$(systemctl is-enabled $UNIT)" = enabled
+check "the postinst started the unit" unit_ran_since "$before"
+check "... which exited 0 (ExecMainStatus=$(unit_prop ExecMainStatus), Result=$(unit_prop Result))" \
+  test "$(unit_prop ExecMainStatus)" = 0 -a "$(unit_prop Result)" = success
+journalctl -u "$UNIT" --no-pager -o cat | tail -3
+check_run_dirs
+check "the group cuttlefish-virtuallte is a system group" \
+  test "$(getent group cuttlefish-virtuallte | cut -d: -f3)" -lt 1000
+check "the gc timer is not enabled" \
+  test ! -e /etc/systemd/user/timers.target.wants/cuttlefish-virtuallte-gc.timer
+verify_all installed cuttlefish-virtuallte
+ldd_all installed
+for u in /usr/lib/systemd/system/$UNIT; do
+  systemd-analyze verify "$u" > /out/analyze.txt 2>&1
+  check "systemd-analyze verify $u" test $? -eq 0
+done
+systemctl is-system-running > /out/system-state-install.txt
+systemctl --failed --no-legend >> /out/system-state-install.txt
+echo "system state: $(cat /out/system-state-install.txt)"
+
+step "boot ordering"
+systemctl list-dependencies --after --plain --no-pager "$UNIT" > /out/deps-after.txt
+systemctl list-dependencies --before --plain --no-pager "$UNIT" > /out/deps-before.txt
+systemctl list-dependencies --reverse --plain --no-pager "$UNIT" > /out/deps-reverse.txt
+check "the sync runs after systemd-tmpfiles-setup.service" \
+  grep -q 'systemd-tmpfiles-setup.service' /out/deps-after.txt
+check "... and after local-fs.target" grep -q 'local-fs.target' /out/deps-after.txt
+check "... before cuttlefish-host-resources.service" \
+  grep -q 'cuttlefish-host-resources.service' /out/deps-before.txt
+check "... before cuttlefish-operator.service" \
+  grep -q 'cuttlefish-operator.service' /out/deps-before.txt
+check "... wanted by multi-user.target" grep -q 'multi-user.target' /out/deps-reverse.txt
+check "... Wants systemd-tmpfiles-setup.service" \
+  bash -c "systemctl show -p Wants --value $UNIT | grep -q systemd-tmpfiles-setup.service"
+
+step "udev rule (no udev daemon in a container)"
+rule=/usr/lib/udev/rules.d/72-cuttlefish-virtuallte.rules
+if udevadm verify --help >/dev/null 2>&1; then
+  udevadm verify "$rule" > /out/udevadm-verify.txt 2>&1
+  check "udevadm verify $rule" test $? -eq 0
+  cat /out/udevadm-verify.txt
+else
+  echo "udevadm verify: not in this systemd ($(systemctl --version | head -1))"
+fi
+# No VirtualLTE device can be made here: a device that is not one must be
+# left alone (no link, no group), and the rules must parse.
+udevadm test --action=add /sys/class/mem/null > /out/udevadm-test-null.txt 2>&1
+check "udevadm test on /sys/class/mem/null reads the rule" \
+  grep -q '72-cuttlefish-virtuallte.rules' /out/udevadm-test-null.txt
+check "... and the rule does not touch that device" \
+  bash -c "! grep -qi 'cuttlefish-virtuallte/\|CUTTLEFISH_VIRTUALLTE_SERIAL=' /out/udevadm-test-null.txt"
+
+step "activation and a user's group"
+adduser --quiet alice cuttlefish-virtuallte
+modem_device
+cvd-virtuallte activate 3 --user=alice \
+  --mbim-device=/dev/cuttlefish-virtuallte/deadbeef0001 \
+  --audio-device=hw:CARD=VirtualLTE,DEV=0 --allow-unqualified-host \
+  > /out/activate.log 2>&1
+check "activate 3 as root" test $? -eq 0
+cp /etc/cuttlefish-virtuallte/instance-3.conf "$state/instance-3.conf"
+tools=/home/alice/fetched/host
+images=/home/alice/fetched/images
+as_alice bash -c "
+  set -e
+  mkdir -p $tools/bin $tools/etc $images
+  for b in run_cvd modem_simulator webRTC assemble_cvd launch_cvd \
+           process_sandboxer stop_cvd cvd_internal_start cvd_internal_stop \
+           cvd_internal_status; do
+    printf '#!/bin/sh\necho android %s\n' \$b > $tools/bin/\$b
+    chmod 0755 $tools/bin/\$b
+  done
+  echo 'symlinks { link_name: \"bin/modem_simulator\" }' \
+    > $tools/etc/debian_substitution_marker
+"
+as_alice cvd-virtuallte create 3 --host-tools=$tools --product-path=$images \
+  --nostart > /out/create.log 2>&1
+check "the user creates group virtuallte_3 (--nostart)" test $? -eq 0
+farm=$(readlink -f /var/tmp/cvd/"$(id -u alice)"/*/artifacts/host_tools)
+echo "$farm" > "$state/farm"
+check "its host tools are a farm" test -f "$farm/.cfvl/farm.json"
+# The instance configuration run_cvd's assemble_cvd would write, with the
+# keys the dispatchers read (docs/compatibility.md).
+cat > /home/alice/cuttlefish_config.json <<'EOF'
+{"root_dir": "/home/alice/rt",
+ "instances": {"3": {"modem_simulator_host_id": 1003,
+   "ril_ipaddr": "192.168.97.2", "ril_prefixlen": 30,
+   "ril_gateway": "192.168.97.1", "ril_dns": "8.8.8.8",
+   "enable_audio": true, "enable_modem_simulator": true,
+   "modem_simulator_instance_number": 1}}}
+EOF
+chown alice: /home/alice/cuttlefish_config.json
+
+step "reinstall"
+before=$(unit_prop ExecMainStartTimestampMonotonic)
+apt_ours /out/apt-reinstall.log --reinstall "$ours"
+check "reinstallation succeeds" test $? -eq 0
+check "... without a WARNING" no_warning /out/apt-reinstall.log
+check "... the unit ran again and exited 0" \
+  bash -c "[[ \$(systemctl show -p ExecMainStartTimestampMonotonic --value $UNIT) != $before && \$(systemctl show -p ExecMainStatus --value $UNIT) == 0 ]]"
+check "... the lock files of instance 3 are there" \
+  test -f /run/cuttlefish-virtuallte/locks/instance-3.modem
+verify_all reinstalled cuttlefish-virtuallte
+ldd_all reinstalled
+
+step "postinst: invalid activation (sync status 1, through the unit)"
+install -m 0644 /dev/null /etc/cuttlefish-virtuallte/instance-5.conf
+echo 'not an activation' > /etc/cuttlefish-virtuallte/instance-5.conf
+apt_ours /out/apt-reinstall-invalid.log --reinstall "$ours"
+check "reinstallation with an invalid activation succeeds" test $? -eq 0
+check "... with the WARNING for status 1" \
+  grep -q 'WARNING: cuttlefish-virtuallte-sync exited with status 1' /out/apt-reinstall-invalid.log
+check "... naming the journal" \
+  grep -q "journalctl -u $UNIT" /out/apt-reinstall-invalid.log
+check "... the unit's ExecMainStatus is 1 ($(unit_prop ExecMainStatus))" \
+  test "$(unit_prop ExecMainStatus)" = 1
+check "... the package is configured" test "$(pkg_status cuttlefish-virtuallte)" = installed
+grep 'Could not execute systemctl' /out/apt-reinstall-invalid.log \
+  && echo "(deb-systemd-invoke's own message when the start fails)"
+journalctl -u "$UNIT" --no-pager -o cat -n 3
+rm /etc/cuttlefish-virtuallte/instance-5.conf
+
+step "postinst: unit disabled by the administrator"
+systemctl disable "$UNIT" 2>&1
+before=$(unit_prop ExecMainStartTimestampMonotonic)
+apt_ours /out/apt-reinstall-disabled.log --reinstall "$ours"
+check "reinstallation succeeds" test $? -eq 0
+check "... with the NOTE that the sync did not run" \
+  grep -q "NOTE: $UNIT did not run" /out/apt-reinstall-disabled.log
+check "... the unit did not run" test "$(unit_prop ExecMainStartTimestampMonotonic)" = "$before"
+check "... and stays disabled ($(systemctl is-enabled $UNIT))" \
+  test "$(systemctl is-enabled $UNIT)" = disabled
+systemctl enable "$UNIT" 2>&1
+
+step "postinst: unit masked by the administrator"
+systemctl mask "$UNIT" 2>&1
+before=$(unit_prop ExecMainStartTimestampMonotonic)
+apt_ours /out/apt-reinstall-masked.log --reinstall "$ours"
+check "reinstallation succeeds" test $? -eq 0
+check "... with the NOTE that the sync did not run" \
+  grep -q "NOTE: $UNIT did not run" /out/apt-reinstall-masked.log
+check "... the unit did not run" test "$(unit_prop ExecMainStartTimestampMonotonic)" = "$before"
+check "... and stays masked ($(systemctl is-enabled $UNIT))" \
+  test "$(systemctl is-enabled $UNIT)" = masked
+systemctl unmask "$UNIT" 2>&1
+
+step "postinst: start denied by policy-rc.d"
+printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
+chmod 0755 /usr/sbin/policy-rc.d
+before=$(unit_prop ExecMainStartTimestampMonotonic)
+apt_ours /out/apt-reinstall-policy.log --reinstall "$ours"
+check "reinstallation succeeds" test $? -eq 0
+check "... with the NOTE that the sync did not run" \
+  grep -q "NOTE: $UNIT did not run" /out/apt-reinstall-policy.log
+check "... the unit did not run" test "$(unit_prop ExecMainStartTimestampMonotonic)" = "$before"
+rm /usr/sbin/policy-rc.d
+check "the unit is enabled again ($(systemctl is-enabled $UNIT))" \
+  test "$(systemctl is-enabled $UNIT)" = enabled
+verify_all after-postinst-paths cuttlefish-virtuallte
+# The boot phase checks that the sync makes the lock files again.
+finish
+;;
+
+# ---------------------------------------------------------------------------
+boot)
+step "reboot (container restart)"
+check "PID 1 is systemd" test "$(cat /proc/1/comm)" = systemd
+systemctl is-system-running > /out/system-state-boot.txt
+systemctl --failed --no-legend >> /out/system-state-boot.txt
+echo "system state: $(cat /out/system-state-boot.txt)"
+tmpfiles_done=$(systemctl show -p ExecMainExitTimestampMonotonic --value systemd-tmpfiles-setup.service)
+sync_start=$(unit_prop ExecMainStartTimestampMonotonic)
+echo "systemd-tmpfiles-setup.service exited at $tmpfiles_done us; $UNIT started at $sync_start us (monotonic)"
+check "the sync ran at boot" test "${sync_start:-0}" -gt 0
+check "... after systemd-tmpfiles-setup.service had finished" \
+  test "${sync_start:-0}" -gt "${tmpfiles_done:-0}" -a "${tmpfiles_done:-0}" -gt 0
+check "... and exited 0 (ExecMainStatus=$(unit_prop ExecMainStatus), Result=$(unit_prop Result))" \
+  test "$(unit_prop ExecMainStatus)" = 0 -a "$(unit_prop Result)" = success
+check_run_dirs
+for f in instance-3.modem instance-3.webrtc; do
+  check "the sync made locks/$f again, for the activation" \
+    test "$(cat "/run/cuttlefish-virtuallte/locks/$f" 2>/dev/null)" = \
+         "$(sha256sum /etc/cuttlefish-virtuallte/instance-3.conf | cut -d' ' -f1)"
+done
+check "... root:cuttlefish-virtuallte 0640" \
+  test "$(mode /run/cuttlefish-virtuallte/locks/instance-3.modem)" = "640 root:cuttlefish-virtuallte"
+journalctl -u "$UNIT" --no-pager -o short-monotonic | tail -4
+verify_all boot cuttlefish-virtuallte
+finish
+;;
+
+# ---------------------------------------------------------------------------
+lifecycle)
+farm=$(cat "$state/farm")
+
+step "upgrade"
+from=$(pkg_version cuttlefish-virtuallte)
+before=$(unit_prop ExecMainStartTimestampMonotonic)
+inode_before=$(stat -c %i $prefix/bin/modem_simulator)
+apt_ours /out/apt-upgrade.log "$upgrade"
+check "apt upgrades $from to $(pkg_version cuttlefish-virtuallte)" \
+  bash -c "test $? -eq 0 && dpkg --compare-versions '$(pkg_version cuttlefish-virtuallte)' gt '$from'"
+check "... without a WARNING" no_warning /out/apt-upgrade.log
+check "... the unit ran and exited 0" \
+  bash -c "[[ \$(systemctl show -p ExecMainStartTimestampMonotonic --value $UNIT) != $before && \$(systemctl show -p ExecMainStatus --value $UNIT) == 0 ]]"
+check "... the unit is still enabled" test "$(systemctl is-enabled $UNIT)" = enabled
+check "... the activation file is kept" \
+  cmp -s "$state/instance-3.conf" /etc/cuttlefish-virtuallte/instance-3.conf
+check "... the modem is a new file (inode $inode_before -> $(stat -c %i $prefix/bin/modem_simulator))" \
+  test "$(stat -c %i $prefix/bin/modem_simulator)" != "$inode_before"
+as_alice cuttlefish-virtuallte-farm verify "$farm" > /out/verify-after-upgrade.log 2>&1
+check "the group's farm is stale after the upgrade (made by the old version)" \
+  test $? -ne 0
+cat /out/verify-after-upgrade.log
+verify_all upgraded cuttlefish-virtuallte
+ldd_all upgraded
+
+step "rollback (downgrade)"
+apt_ours /out/apt-downgrade.log --allow-downgrades "$ours"
+check "apt downgrades to $(pkg_version cuttlefish-virtuallte)" \
+  bash -c "test $? -eq 0 && test '$(pkg_version cuttlefish-virtuallte)' = '$from'"
+check "... without a WARNING" no_warning /out/apt-downgrade.log
+check "... the farm made by this version verifies again" \
+  as_alice cuttlefish-virtuallte-farm verify "$farm"
+verify_all downgraded cuttlefish-virtuallte
+ldd_all downgraded
+
+step "upgrade with a VirtualLTE instance running"
+pid=$(start_instance /out/instance.log)
+check "the instance's modem runs (pid ${pid:-none})" test -n "$pid"
+pid=${pid:-0}
+head -3 /out/instance.log | cut -c1-300
+check "... started through the dispatcher (the unqualified-host WARNING)" \
+  grep -q 'modem_simulator dispatcher: WARNING: the official host tools' /out/instance.log
+check "... it is our modem ($(readlink /proc/$pid/exe))" \
+  test "$(readlink /proc/$pid/exe)" = $prefix/bin/modem_simulator
+inode_before=$(stat -c %i $prefix/bin/modem_simulator)
+check "... running from inode $inode_before" \
+  test "$(stat -L -c %i /proc/$pid/exe)" = "$inode_before"
+check "... holding locks/instance-3.modem" holds_lock "$pid" instance-3.modem
+check "... and its MBIM device's lock" holds_lock "$pid" 'mbim-.*'
+check "cvd-virtuallte status (as alice): the modem's instance lock is held" \
+  bash -c "$(declare -f as_alice); as_alice cvd-virtuallte status 3 > /out/status-running.log 2>&1; grep -q 'instance locks: modem held' /out/status-running.log"
+# The administrator changes the activation of the running instance: the
+# sync must refuse to apply it (status 2).
+sed -i 's/^sandbox=on$/sandbox=off/' /etc/cuttlefish-virtuallte/instance-3.conf
+before=$(unit_prop ExecMainStartTimestampMonotonic)
+apt_ours /out/apt-upgrade-running.log "$upgrade"
+check "apt upgrades while the instance runs" test $? -eq 0
+check "... the package is configured" test "$(pkg_status cuttlefish-virtuallte)" = installed
+check "... with the WARNING for sync status 2" \
+  grep -q 'WARNING: cuttlefish-virtuallte-sync exited with status 2' /out/apt-upgrade-running.log
+check "... the unit's ExecMainStatus is 2 ($(unit_prop ExecMainStatus))" \
+  test "$(unit_prop ExecMainStatus)" = 2
+journalctl -u "$UNIT" --no-pager -o cat -n 4 | cut -c1-300
+check "the instance's modem still runs" kill -0 "$pid"
+check "... from its old inode $inode_before ($(readlink /proc/$pid/exe))" \
+  test "$(stat -L -c %i /proc/$pid/exe)" = "$inode_before"
+check "... the installed modem is a new file ($(stat -c %i $prefix/bin/modem_simulator))" \
+  test "$(stat -c %i $prefix/bin/modem_simulator)" != "$inode_before"
+check "... it still holds locks/instance-3.modem" holds_lock "$pid" instance-3.modem
+cp "$state/instance-3.conf" /etc/cuttlefish-virtuallte/instance-3.conf
+cvd-virtuallte sync > /out/sync-restored.log 2>&1
+check "with the activation restored, the sync succeeds while it runs" test $? -eq 0
+verify_all upgraded-running cuttlefish-virtuallte
+ldd_all upgraded-running
+
+step "remove with the instance running"
+apt-get remove -y cuttlefish-virtuallte > /out/apt-remove-running.log 2>&1
+check "removal succeeds" test $? -eq 0
+check "... the prerm's NOTE that VirtualLTE instances run" \
+  grep -q 'NOTE: VirtualLTE instances are running' /out/apt-remove-running.log
+check "... the package is in state config-files" \
+  test "$(pkg_status cuttlefish-virtuallte)" = config-files
+check "... our programs are gone" test ! -e $prefix -a ! -e /usr/bin/cvd-virtuallte
+check "... the unit is masked ($(systemctl is-enabled $UNIT 2>&1))" \
+  test "$(systemctl is-enabled $UNIT 2>&1)" = masked
+check "... the instance's modem still runs" kill -0 "$pid"
+check "... the activation files and /run/cuttlefish-virtuallte stay" \
+  test -f /etc/cuttlefish-virtuallte/instance-3.conf -a -d /run/cuttlefish-virtuallte/locks
+verify_all removed-running
+
+step "purge with the instance running (a lock held)"
+dpkg --purge cuttlefish-virtuallte > /out/purge-running.log 2>&1
+check "purge succeeds" test $? -eq 0
+cat /out/purge-running.log
+check "... with the WARNING that an instance runs" \
+  grep -q 'WARNING: a VirtualLTE instance still runs' /out/purge-running.log
+check "... /etc/cuttlefish-virtuallte and /run/cuttlefish-virtuallte stay" \
+  test -f /etc/cuttlefish-virtuallte/instance-3.conf -a -d /run/cuttlefish-virtuallte/locks
+check "... the package is purged ($(pkg_status cuttlefish-virtuallte || true))" \
+  bash -c "! dpkg-query -W -f='\${db:Status-Status}' cuttlefish-virtuallte 2>/dev/null | grep -qv not-installed"
+check "... the instance's modem still runs" kill -0 "$pid"
+verify_all purged-running
+kill "$pid"
+sleep 1
+check "the instance stopped" bash -c "! kill -0 $pid 2>/dev/null"
+
+step "reinstall after purge (leftovers)"
+before=$(unit_prop ExecMainStartTimestampMonotonic)
+apt_ours /out/apt-install-leftovers.log "$upgrade"
+check "installation over the leftovers succeeds" test $? -eq 0
+check "... without a WARNING" no_warning /out/apt-install-leftovers.log
+check "... the unit is enabled and ran, status 0" \
+  bash -c "[[ \$(systemctl is-enabled $UNIT) == enabled && \$(systemctl show -p ExecMainStartTimestampMonotonic --value $UNIT) != $before && \$(systemctl show -p ExecMainStatus --value $UNIT) == 0 ]]"
+verify_all reinstalled-leftovers cuttlefish-virtuallte
+ldd_all reinstalled-leftovers
+
+step "remove, then purge (nothing running)"
+apt-get remove -y cuttlefish-virtuallte > /out/apt-remove.log 2>&1
+check "removal succeeds" test $? -eq 0
+check "... without the NOTE" bash -c "! grep -q 'NOTE: VirtualLTE instances are running' /out/apt-remove.log"
+verify_all removed
+apt-get purge -y cuttlefish-virtuallte > /out/apt-purge.log 2>&1
+check "purge succeeds" test $? -eq 0
+check "... without a WARNING" no_warning /out/apt-purge.log
+check "... /etc/cuttlefish-virtuallte is deleted" test ! -e /etc/cuttlefish-virtuallte
+check "... /run/cuttlefish-virtuallte is deleted" test ! -e /run/cuttlefish-virtuallte
+check "... the unit is neither enabled nor masked" \
+  test ! -e /etc/systemd/system/multi-user.target.wants/$UNIT -a ! -e /etc/systemd/system/$UNIT
+check "... the group cuttlefish-virtuallte stays" getent group cuttlefish-virtuallte
+check "... the official packages and virtuallte are installed" \
+  test "$(pkg_status cuttlefish-base)$(pkg_status cuttlefish-user)$(pkg_status virtuallte)" = installedinstalledinstalled
+verify_all purged
+# What our package alone pulled in (ALSA, libmbim, ...), as piuparts does.
+apt-get autoremove --purge -y > /out/apt-autoremove.log 2>&1
+check "apt autoremove --purge" test $? -eq 0
+grep '^Purging\|^Removing' /out/apt-autoremove.log
+verify_all autoremoved
+snapshot > /out/snapshot-after-purge.txt
+diff "$state/snapshot-before.txt" /out/snapshot-after-purge.txt > /out/snapshot.diff
+echo "files before the first installation vs after the purge:"
+cat /out/snapshot.diff
+check "no file of the package is left (outside homes, /var/tmp, logs, caches)" \
+  bash -c "! grep -i 'cuttlefish-virtuallte' /out/snapshot.diff"
+check "... and nothing else changed" test ! -s /out/snapshot.diff
+
+step "reinstall after purge"
+apt_ours /out/apt-install-after-purge.log "$ours"
+check "installation after the purge succeeds" test $? -eq 0
+check "... without a WARNING" no_warning /out/apt-install-after-purge.log
+check "... the unit is enabled and exited 0" \
+  test "$(systemctl is-enabled $UNIT)" = enabled -a "$(unit_prop ExecMainStatus)" = 0
+check_run_dirs
+check "... /etc/cuttlefish-virtuallte has only the README" \
+  test "$(ls /etc/cuttlefish-virtuallte)" = README
+verify_all reinstalled-after-purge cuttlefish-virtuallte
+ldd_all reinstalled-after-purge
+finish
+;;
+
+*)
+  echo "unknown phase $phase" >&2
+  exit 1
+  ;;
+esac

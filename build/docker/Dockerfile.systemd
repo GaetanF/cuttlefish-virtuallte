@@ -1,0 +1,40 @@
+# A Debian host with systemd as PID 1, for the package's lifecycle test
+# (scripts/lifecycle-test.sh, docs/packaging.md "Lifecycle test"): the
+# postinst's systemd path, tmpfiles.d at boot, the unit's ordering and its
+# sandbox. Nothing of Cuttlefish or ours is in the image: the test installs
+# the official packages from the Cuttlefish APT repository, VirtualLTE's and
+# ours, as on a real host.
+#
+#   docker build --build-arg RELEASE=<bookworm|trixie> \
+#     -t cfvl-systemd:<release> -f build/docker/Dockerfile.systemd build/docker
+#
+# The image's /usr/sbin/policy-rc.d (Docker's Debian images deny every
+# service start with it) is removed: a real host has none. The test puts one
+# back where it checks the postinst under a denying policy.
+#
+# python3-minimal hands a dispatched modem a listening socket, as run_cvd
+# does (a stand-in for a running VirtualLTE instance).
+#
+# udev is installed for udevadm (verify, test), not to run: a container has
+# no udev daemon of its own.
+ARG RELEASE=bookworm
+FROM debian:${RELEASE}
+
+ENV container=docker
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+      dbus \
+      gnupg \
+      procps \
+      python3-minimal \
+      systemd \
+      systemd-sysv \
+      udev \
+ && apt-get clean \
+ && rm -rf /var/lib/apt/lists/* \
+ && rm -f /usr/sbin/policy-rc.d
+
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]
