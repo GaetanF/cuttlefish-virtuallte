@@ -161,8 +161,8 @@ sync. None touches a user's farm or a running instance.
    `systemctl disable` is kept on upgrades);
 5. the sync run once: under systemd through the unit
    (`deb-systemd-invoke start`), else (a container, a chroot) the program
-   itself. When the unit is disabled or `policy-rc.d` denies the start,
-   the sync does not run and a NOTE says to run `cvd-virtuallte sync`.
+   itself. When the unit is disabled or masked, or `policy-rc.d` denies the
+   start, the sync does not run and a NOTE says to run `cvd-virtuallte sync`.
 
 **The sync at installation.** Its status never fails the installation;
 each one but 0 prints a WARNING with what to do:
@@ -374,10 +374,14 @@ its chroot's mounts; not `--privileged`), on a chroot made by debootstrap
 with systemd and `ca-certificates` (to reach the HTTPS repository):
 installs VirtualLTE's package and ours with their dependencies, removes
 and purges everything, and lists what is left. The official packages alone
-leave some directories (`/var/tmp/cvd/`, `/var/tmp/cvd/lock/` from `cvd`,
-and `/var/empty/`), so piuparts runs on them first; the test fails on any
+leave some directories (`/var/empty/` on both releases; on trixie also
+`/var/tmp/cvd/` and `/var/tmp/cvd/lock/` from `cvd`), so piuparts runs on
+them first; the test fails on any
 file left with ours that is not left without them. Its upgrade test is not
 run (the package is in no archive): the lifecycle test covers upgrades.
+The chroot trusts the Cuttlefish repository (`[trusted=yes]`) instead of
+checking its signature: the lifecycle, coexistence and compatibility tests
+use the signed-by key of [redeploy.md](redeploy.md).
 Results in `out/piuparts-<release>-<arch>/`.
 
 ## Not in the package

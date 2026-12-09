@@ -91,7 +91,7 @@ run_sync() {
 			# deb-systemd-invoke succeeds without starting anything when the
 			# unit is disabled or policy-rc.d denies it.
 			if [ "$(started_at)" = "$before" ]; then
-				echo "cuttlefish-virtuallte: NOTE: $UNIT did not run (disabled, or denied by policy-rc.d): instances with an activation refuse to start until 'cvd-virtuallte sync' succeeds" >&2
+				echo "cuttlefish-virtuallte: NOTE: $UNIT did not run (disabled, masked, or denied by policy-rc.d): instances with an activation refuse to start until 'cvd-virtuallte sync' succeeds" >&2
 			fi
 			return 0
 		fi
