@@ -37,6 +37,7 @@ namespace cuttlefish::dispatch {
 namespace {
 
 constexpr const char* kWatched[] = {"run_cvd", "modem_simulator", "webRTC"};
+constexpr char kCommonDir[] = "/usr/lib/cuttlefish-common";
 
 std::optional<std::string> ReadLinkAt(const std::string& path) {
   char target[PATH_MAX];
@@ -101,12 +102,29 @@ tl::expected<bool, std::string> LockHeld(const Host& host,
 }  // namespace
 
 tl::expected<NativeDetection, std::string> DetectNativeUnderActivation(
-    const Host& host, int instance) {
+    const Host& host, int instance,
+    const std::vector<std::string>& official_roots) {
   NativeDetection found;
   const std::string n = std::to_string(instance);
   const std::string activation = ActivationPath(host, instance);
   struct stat st {};
   found.activated = lstat(activation.c_str(), &st) == 0;
+
+  // /proc/<pid>/exe is resolved: compare with resolved roots.
+  std::vector<std::string> roots;
+  for (const std::string& root : official_roots.empty()
+                                     ? std::vector<std::string>{kCommonDir}
+                                     : official_roots) {
+    char resolved[PATH_MAX];
+    roots.push_back(realpath(root.c_str(), resolved) != nullptr ? resolved
+                                                                 : root);
+  }
+  auto resolved_prefix = [&](const std::string& path) {
+    char resolved[PATH_MAX];
+    return realpath(path.c_str(), resolved) != nullptr ? std::string(resolved)
+                                                       : path;
+  };
+  const std::string prefix = resolved_prefix(host.prefix);
 
   DIR* dir = opendir(host.proc_dir.c_str());
   if (dir == nullptr) {
@@ -133,14 +151,30 @@ tl::expected<NativeDetection, std::string> DetectNativeUnderActivation(
       continue;
     }
     const auto of = ProcessInstance(base + "/environ");
-    if (!of || *of != instance) {
+    if (!of) {
+      ++found.undetermined;
+      continue;
+    }
+    if (*of != instance) {
       continue;
     }
     InstanceProcess p;
     p.pid = std::stol(std::string(name));
     p.program = program;
     p.exe = *exe;
-    p.ours = program != "run_cvd" && *exe == host.prefix + "/bin/" + program;
+    if (program == "run_cvd") {
+      p.kind = InstanceProcess::Kind::kRunCvd;
+    } else if (*exe == prefix + "/dispatch/" + program) {
+      p.kind = InstanceProcess::Kind::kDispatcher;
+    } else if (*exe == prefix + "/bin/" + program) {
+      p.kind = InstanceProcess::Kind::kOurs;
+    } else {
+      for (const std::string& root : roots) {
+        if (*exe == root + "/bin/" + program) {
+          p.kind = InstanceProcess::Kind::kOfficial;
+        }
+      }
+    }
     found.processes.push_back(p);
   }
   closedir(dir);
@@ -154,50 +188,66 @@ tl::expected<NativeDetection, std::string> DetectNativeUnderActivation(
   found.modem_lock_held = *modem_lock;
   found.webrtc_lock_held = *webrtc_lock;
 
+  const std::string undetermined =
+      found.undetermined == 0
+          ? std::string()
+          : "; undetermined (" + std::to_string(found.undetermined) +
+                " processes unreadable)";
   if (!found.activated) {
     found.message = "instance " + n + " has no activation (" + activation +
-                    "): it runs native by design";
+                    "): it runs native by design" + undetermined;
     return found;
   }
-  std::string problems;
+  std::string official;
   std::string running;
+  std::string in_flight;
+  std::string other;
+  auto add = [](std::string& list, const InstanceProcess& p) {
+    list += (list.empty() ? "" : ", ") + p.program + " (pid " +
+            std::to_string(p.pid) + ")";
+  };
   for (const InstanceProcess& p : found.processes) {
-    running += (running.empty() ? "" : ", ") + p.program + " (pid " +
-               std::to_string(p.pid) + ")";
-    if (p.program == "run_cvd") {
-      continue;
-    }
-    const bool modem = p.program == "modem_simulator";
-    const bool held = modem ? found.modem_lock_held : found.webrtc_lock_held;
-    const std::string lock =
-        host.run_dir + "/locks/" + InstanceLockName(instance, modem);
-    if (!p.ours) {
-      problems += "; pid " + std::to_string(p.pid) + " runs " + p.exe +
-                  ", not " + host.prefix + "/bin/" + p.program;
-    } else if (!held) {
-      problems += "; pid " + std::to_string(p.pid) + " runs our " +
-                  p.program + " but nothing holds " + lock;
-    }
-    if (!p.ours && !held) {
-      problems += ", and nothing holds " + lock;
+    switch (p.kind) {
+      case InstanceProcess::Kind::kOfficial:
+        official += "; pid " + std::to_string(p.pid) + " runs the official " +
+                    p.exe + ", not " + prefix + "/bin/" + p.program;
+        break;
+      case InstanceProcess::Kind::kDispatcher:
+        add(in_flight, p);
+        break;
+      case InstanceProcess::Kind::kOther:
+        other += (other.empty() ? "" : ", ") + p.program + " (pid " +
+                 std::to_string(p.pid) + ", " + p.exe + ")";
+        break;
+      default:
+        add(running, p);
     }
   }
-  if (!problems.empty()) {
+  if (!official.empty()) {
     found.native = true;
     found.message =
         "instance " + n + " is activated (" + activation +
-        ") but running native" + problems +
+        ") but running native" + official +
         ". A VirtualLTE program was started without its dispatcher, which "
         "happens when cvd relinked the farm's bin/ (--host_substitutions, "
         "LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE). Fix: stop the group, "
         "remove it and create it again on a new farm, then check it with "
-        "cuttlefish-virtuallte-farm verify";
+        "cuttlefish-virtuallte-farm verify" + undetermined;
     return found;
   }
-  found.message = "instance " + n + " is activated; " +
-                  (running.empty() ? std::string("none of its programs runs")
-                                   : "running: " + running +
-                                         ", dispatched and locked");
+  std::string text = "instance " + n + " is activated; ";
+  text += running.empty() ? std::string("none of its programs runs")
+                          : "running: " + running;
+  if (!in_flight.empty()) {
+    text += "; starting or failing (dispatcher still running): " + in_flight;
+  }
+  if (!other.empty()) {
+    text += "; of unknown origin: " + other;
+  }
+  text += std::string("; instance locks ") +
+          (found.modem_lock_held ? "modem held" : "modem free") + ", " +
+          (found.webrtc_lock_held ? "webRTC held" : "webRTC free");
+  found.message = text + undetermined;
   return found;
 }
 

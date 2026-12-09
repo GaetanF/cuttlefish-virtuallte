@@ -23,7 +23,7 @@
 //       checks the farm as a group would run from it now
 //   cuttlefish-virtuallte-farm gc
 //   cuttlefish-virtuallte-farm farms-dir
-//   cuttlefish-virtuallte-farm detect-native <instance>
+//   cuttlefish-virtuallte-farm detect-native <instance> [--farm <farm>]
 //       whether an activated instance runs the official programs
 //
 // Exit status: 0 done (farm verified, nothing detected), 1 error (farm not
@@ -37,7 +37,10 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <vector>
 
+#include "dispatch/farm.h"
+#include "dispatch/files.h"
 #include "dispatch/host.h"
 #include "dispatch/native_detect.h"
 #include "farm/farm_host.h"
@@ -60,7 +63,7 @@ int Usage() {
                "       %s verify <farm>\n"
                "       %s gc\n"
                "       %s farms-dir\n"
-               "       %s detect-native <instance>\n",
+               "       %s detect-native <instance> [--farm <farm>]\n",
                kName, kName, kName, kName, kName);
   return 2;
 }
@@ -182,8 +185,24 @@ int main(int argc, char** argv) {
   }
 
   if (command == "detect-native") {
-    if (argc != 3) {
+    // detect-native <instance> [--farm <farm>]: the farm's official_root is
+    // where the official programs are (cuttlefish-common otherwise).
+    if (argc != 3 && !(argc == 5 && std::string_view(argv[3]) == "--farm")) {
       return Usage();
+    }
+    std::vector<std::string> official_roots;
+    if (argc == 5) {
+      const std::string path =
+          std::string(argv[4]) + "/" + cuttlefish::dispatch::kFarmJsonPath;
+      auto text = cuttlefish::dispatch::ReadSmallFile(path, 64 * 1024);
+      if (!text) {
+        return Fail(path + ": " + text.error());
+      }
+      auto farm = cuttlefish::dispatch::ParseFarmJson(path, *text);
+      if (!farm) {
+        return Fail(farm.error());
+      }
+      official_roots.push_back(farm->official_root);
     }
     char* end = nullptr;
     const long instance = std::strtol(argv[2], &end, 10);
@@ -192,7 +211,8 @@ int main(int argc, char** argv) {
       return Usage();
     }
     auto found = cuttlefish::dispatch::DetectNativeUnderActivation(
-        DispatchHostFromEnvironment(), static_cast<int>(instance));
+        DispatchHostFromEnvironment(), static_cast<int>(instance),
+        official_roots);
     if (!found) {
       return Fail(found.error());
     }

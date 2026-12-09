@@ -987,8 +987,8 @@ class NativeDetectTest : public ::testing::Test {
                   static_cast<unsigned long long>(st.st_ino));
     WriteFile(host_.proc_locks, ReadFile(host_.proc_locks) + line);
   }
-  NativeDetection Detect() {
-    auto r = DetectNativeUnderActivation(host_, 1);
+  NativeDetection Detect(const std::vector<std::string>& roots = {}) {
+    auto r = DetectNativeUnderActivation(host_, 1, roots);
     EXPECT_TRUE(r) << r.error();
     return r ? *r : NativeDetection{};
   }
@@ -1015,7 +1015,8 @@ TEST_F(NativeDetectTest, OfficialProgramOfAnActivatedInstanceIsNative) {
   EXPECT_TRUE(r.native) << r.message;
   EXPECT_EQ(r.processes.size(), 3u);
   EXPECT_NE(r.message.find("running native"), std::string::npos) << r.message;
-  EXPECT_NE(r.message.find("pid 11 runs " + Official("modem_simulator")),
+  EXPECT_NE(r.message.find("pid 11 runs the official " +
+                           Official("modem_simulator")),
             std::string::npos)
       << r.message;
   EXPECT_NE(r.message.find("--host_substitutions"), std::string::npos);
@@ -1034,13 +1035,56 @@ TEST_F(NativeDetectTest, DispatchedAndLockedIsNotNative) {
   EXPECT_TRUE(r.webrtc_lock_held);
 }
 
-TEST_F(NativeDetectTest, RunningProgramWithoutItsLockIsNative) {
+TEST_F(NativeDetectTest, OurBinaryRunningIsNeverNative) {
+  // Even without its lock (status shows the locks): ours is not native.
   Activate();
   Process(11, Ours("modem_simulator"), {"CUTTLEFISH_INSTANCE=1"});
   Hold(false, 99);  // only webRTC's
   const auto r = Detect();
-  EXPECT_TRUE(r.native);
-  EXPECT_NE(r.message.find("nothing holds"), std::string::npos) << r.message;
+  EXPECT_FALSE(r.native) << r.message;
+  ASSERT_EQ(r.processes.size(), 1u);
+  EXPECT_EQ(r.processes[0].kind, InstanceProcess::Kind::kOurs);
+  EXPECT_NE(r.message.find("modem free"), std::string::npos) << r.message;
+}
+
+TEST_F(NativeDetectTest, DispatcherInFlightIsStartingNotNative) {
+  // Between its exec and ours, or in its 2 s error delay.
+  Activate();
+  Process(10, "/usr/bin/run_cvd", {"CUTTLEFISH_INSTANCE=1"});
+  Process(11, host_.prefix + "/dispatch/modem_simulator",
+          {"CUTTLEFISH_INSTANCE=1"});
+  Process(12, host_.prefix + "/dispatch/webRTC", {"CUTTLEFISH_INSTANCE=1"});
+  const auto r = Detect();
+  EXPECT_FALSE(r.native) << r.message;
+  ASSERT_EQ(r.processes.size(), 3u);
+  EXPECT_NE(r.message.find("starting or failing"), std::string::npos)
+      << r.message;
+  EXPECT_NE(r.message.find("modem_simulator (pid 11)"), std::string::npos)
+      << r.message;
+}
+
+TEST_F(NativeDetectTest, OfficialRootComesFromTheFarm) {
+  // A farm of an unmarked host package: its official programs are the
+  // package's.
+  Activate();
+  const std::string package = Root() + "/fetched";
+  Process(11, package + "/bin/modem_simulator", {"CUTTLEFISH_INSTANCE=1"});
+  auto r = Detect();
+  EXPECT_FALSE(r.native) << r.message;  // unknown origin without the farm
+  EXPECT_NE(r.message.find("unknown origin"), std::string::npos) << r.message;
+  r = Detect({package});
+  EXPECT_TRUE(r.native) << r.message;
+}
+
+TEST_F(NativeDetectTest, UnreadableEnvironIsUndetermined) {
+  Activate();
+  Symlink(Official("modem_simulator"), host_.proc_dir + "/40/exe");
+  const auto r = Detect();
+  EXPECT_FALSE(r.native) << r.message;
+  EXPECT_EQ(r.undetermined, 1);
+  EXPECT_NE(r.message.find("undetermined (1 processes unreadable)"),
+            std::string::npos)
+      << r.message;
 }
 
 TEST_F(NativeDetectTest, OtherInstancesAndProgramsAreIgnored) {

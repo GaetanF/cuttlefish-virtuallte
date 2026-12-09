@@ -32,11 +32,18 @@
 namespace cuttlefish::dispatch {
 
 struct InstanceProcess {
+  enum class Kind {
+    kRunCvd,      // run_cvd
+    kDispatcher,  // <prefix>/dispatch/<program>: before its exec, or in its
+                  // error delay (starting or failing, never native)
+    kOurs,        // <prefix>/bin/<program>
+    kOfficial,    // <official root>/bin/<program>
+    kOther,       // another file of that name
+  };
   long pid = 0;
   std::string program;  // run_cvd, modem_simulator or webRTC
   std::string exe;      // what /proc/<pid>/exe leads to
-  // modem_simulator and webRTC: exe is our binary, <prefix>/bin/<program>.
-  bool ours = false;
+  Kind kind = Kind::kOther;
 };
 
 struct NativeDetection {
@@ -44,20 +51,29 @@ struct NativeDetection {
   // The instance's processes this user can see (by CUTTLEFISH_INSTANCE in
   // their environment, 1 when unset, as upstream).
   std::vector<InstanceProcess> processes;
-  // modem_simulator / webRTC: the instance lock has a flock holder.
+  // run_cvd, modem_simulator or webRTC processes whose environment could
+  // not be read (they exited meanwhile, or are another user's): their
+  // instance is unknown. Never a reason to report native.
+  int undetermined = 0;
+  // modem_simulator / webRTC: the instance lock has a flock holder
+  // (informative, for status).
   bool modem_lock_held = false;
   bool webrtc_lock_held = false;
-  // Activated, and a modem_simulator or webRTC of the instance runs that is
-  // not ours, or runs while its instance lock has no holder.
+  // Activated, and an official modem_simulator or webRTC of the instance
+  // runs. Only this; a dispatcher in flight, our programs or a file of
+  // another origin are not native.
   bool native = false;
   std::string message;  // what was found; with native, what to do
 };
 
 // Scans <proc_dir>/<pid>/exe and environ, and host.proc_locks for the
-// holders of <run_dir>/locks/instance-<N>.{modem,webrtc}. Processes that
-// vanish or cannot be read (another user's) are skipped. An error only
-// when /proc cannot be listed or the lock table cannot be read.
+// holders of <run_dir>/locks/instance-<N>.{modem,webrtc}. `official_roots`
+// are the directories whose bin/ holds the official programs (a farm's
+// official_root; /usr/lib/cuttlefish-common when empty). Processes that
+// vanish, or whose exe cannot be read (another user's), are skipped. An
+// error only when /proc cannot be listed or the lock table cannot be read.
 tl::expected<NativeDetection, std::string> DetectNativeUnderActivation(
-    const Host& host, int instance);
+    const Host& host, int instance,
+    const std::vector<std::string>& official_roots = {});
 
 }  // namespace cuttlefish::dispatch

@@ -1068,12 +1068,29 @@ TEST_F(FarmCommandTest, DetectNativeCommand) {
   EXPECT_EQ(native_by_design.status, 0) << native_by_design.err;
   EXPECT_NE(native_by_design.out.find("no activation"), std::string::npos);
   WriteFile(root_ + "/etc/instance-1.conf", "user=u\n");
+  // This test's cuttlefish-common is not /usr/lib/cuttlefish-common: without
+  // the farm, the program is of unknown origin, not native.
+  const Ran unknown = RunCommand(argv, env);
+  EXPECT_EQ(unknown.status, 0) << unknown.err;
+  EXPECT_NE(unknown.out.find("unknown origin"), std::string::npos)
+      << unknown.out;
+  EXPECT_EQ(RunCommand({CFVL_TEST_FARM_TOOL, "detect-native", "x"}, env).status,
+            2);
+  // With the farm: its official_root is where the official programs are.
+  const Ran created = Tool({"create", "--host-package", Package()});
+  ASSERT_EQ(created.status, 0) << created.err;
+  const std::string farm = created.out.substr(0, created.out.size() - 1);
+  argv.push_back("--farm");
+  argv.push_back(farm);
   const Ran found = RunCommand(argv, env);
   EXPECT_EQ(found.status, 4) << found.err;
   EXPECT_NE(found.err.find("activated"), std::string::npos) << found.err;
   EXPECT_NE(found.err.find("running native"), std::string::npos) << found.err;
-  EXPECT_EQ(RunCommand({CFVL_TEST_FARM_TOOL, "detect-native", "x"}, env).status,
-            2);
+  EXPECT_EQ(RunCommand({CFVL_TEST_FARM_TOOL, "detect-native", "1", "--farm",
+                        root_ + "/missing"},
+                       env)
+                .status,
+            1);
 }
 
 TEST_F(FarmCommandTest, GcBusyExitsThree) {
