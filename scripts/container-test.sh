@@ -20,9 +20,13 @@ if [[ "${1:-}" == root ]]; then
     | tee /out/ctest-root.log
   status=${PIPESTATUS[0]}
   set -e
-  # Root wrote into /out: give it back to the caller of scripts/test.sh.
-  if [[ -n "${CFVL_OUT_OWNER:-}" ]]; then
-    chown -R "$CFVL_OUT_OWNER" /out
+  # Root wrote into /out: give it back to the caller of scripts/test.sh. A
+  # failure is reported, and fails a passing run; ctest's failure stays the
+  # exit status.
+  if [[ -n "${CFVL_OUT_OWNER:-}" ]] && ! chown -R "$CFVL_OUT_OWNER" /out; then
+    echo "container-test.sh root: cannot give /out back to" \
+      "$CFVL_OUT_OWNER (chown -R failed)" >&2
+    [[ $status -ne 0 ]] || status=1
   fi
   exit "$status"
 fi

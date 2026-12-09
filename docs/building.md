@@ -42,7 +42,8 @@ runs them with `ctest`, in a throw-away container (`--rm`, named
 container (`cfvl-test-<release>-<arch>-root`) then runs, as root, the tests
 labelled `root` in the same build tree (`dispatch_root_test`: the lock files
 with root's real owners), then gives `out/` back to the caller's uid and
-gid; the first pass excludes them. Both passes fail when they find no test
+gid (a failure is reported, and fails the run; a ctest failure stays the
+exit status); the first pass excludes them. Both passes fail when they find no test
 (`ctest --no-tests=error`). `bookworm` and `trixie` use
 the `cfvl-build:<release>` image. `mbim131` uses `cfvl-test-mbim131`
 (`build/docker/Dockerfile.test-mbim131`): the trixie environment with
