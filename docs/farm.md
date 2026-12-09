@@ -41,8 +41,8 @@ Modes:
 | `.cfvl/farm.json`, `.cfvl/inuse` | `0400` |
 | everything else | links |
 
-The ruling asked for `0700` on the farm. A farm only needs `bin/` to be
-writable, so every other directory is `0500`. This removes every write path
+A farm only needs `bin/` to be writable, so every other directory is
+`0500`. This removes every write path
 but `bin/` (see "Writes through the farm").
 
 ## The command: `cuttlefish-virtuallte-farm`
@@ -79,7 +79,7 @@ the same. The tool refuses these as a host package:
 - a directory that has a `.cfvl`.
 
 The release binary needs only glibc, and `dispatch_release_test` checks this
-(`-DFARM=`). The package installs it (T10).
+(`-DFARM=`). The package installs it.
 
 ## What a farm contains
 
@@ -113,15 +113,12 @@ changes.
      does the farm.
    - Without the marker, only `bin/cvdalloc` is substituted.
 
-   This is what the ruling's "each host-package file whose `bin/<name>`
-   cuttlefish-base also ships" means once checked against `substitute.cc`.
-   The farm follows `substitute.cc`.
 3. **No `etc/debian_substitution_marker`.** Without the marker, `cvd start`
    substitutes nothing but `bin/cvdalloc` in the farm. With it, cvd would
    relink every file at every start, the two dispatchers included.
 4. **The dispatchers.** `bin/modem_simulator` links to
    `/usr/lib/cuttlefish-virtuallte/dispatch/modem_simulator`, and
-   `bin/webRTC` to `.../dispatch/webRTC`. T7 installs our programs under
+   `bin/webRTC` to `.../dispatch/webRTC`. The package installs our programs under
    `.../bin/`; the farm never links to them directly.
 
 A host package that would make cvd write through one of its links is refused
@@ -141,7 +138,7 @@ with them:
 They would relink `bin/modem_simulator` and `bin/webRTC` to cuttlefish-common
 in the farm (only `bin/` is writable). An activated instance would then
 silently run the official modem. The management CLI must unset that
-variable and never pass that flag (T9). `create` detects a farm damaged this
+variable and never pass that flag. `create` detects a farm damaged this
 way and remakes it when it is unused (see "Creation").
 
 ### official_root
@@ -185,8 +182,8 @@ Every key is required and an unknown key is refused (also inside
 
 The farm's name is the SHA-256 of a text that lists:
 
-- the cuttlefish-virtuallte version (`CFVL_VERSION`, which T10 sets to the
-  Debian version);
+- the cuttlefish-virtuallte version (`CFVL_VERSION`, which the package build
+  sets to the Debian version);
 - the cuttlefish-base version (`dpkg-query -W -f='${db:Status-Status} ${Version}' cuttlefish-base`;
   cuttlefish-base not installed is an error);
 - the canonical paths of `cuttlefish-common`, of the host package and of
@@ -250,8 +247,7 @@ the last descriptor.
 
 Native instances therefore get one more inherited descriptor than run_cvd
 gave. This is the only difference from the official binary's start.
-Neither modem_simulator nor webRTC closes inherited descriptors (checked in
-T7).
+Neither modem_simulator nor webRTC closes inherited descriptors.
 
 When gc holds the file exclusively, the dispatcher fails at once:
 `the farm <path> is being removed by cuttlefish-virtuallte-farm gc`. It never
@@ -359,7 +355,7 @@ This adds no extra `stat` and no hashing:
 
 ### Why the stat check suffices and the dpkg version is not read at dispatch
 
-T7 left an open concern (4): compare the cuttlefish-base version. Reading
+One could compare the cuttlefish-base version instead. Reading
 the installed version means parsing `/var/lib/dpkg/status`, several
 megabytes, or running `dpkg-query`, at every start of every program. That
 is not cheap.
@@ -508,7 +504,7 @@ Reinstall:
 - the final `dpkg -V` prints nothing.
 
 Not exercised: `run_cvd` and the processes it starts, which need real
-images and KVM (T11).
+images and KVM.
 
 ## Unit tests
 
@@ -550,9 +546,9 @@ images and KVM (T11).
 
 ## Contract for the CLI and the package
 
-These are the obligations T9 (CLI) and T10 (package) must meet.
+What the management CLI and the package must do.
 
-- **T9, creating a VirtualLTE group**, as the instance's user, never root:
+- **The CLI, creating a VirtualLTE group**, as the instance's user, never root:
   1. open `$(cuttlefish-virtuallte-farm farms-dir)/.lock`, creating it
      `0600` if needed, and take `flock(LOCK_SH)`;
   2. `farm=$(cuttlefish-virtuallte-farm create --host-package <fetched host dir>)`;
@@ -565,17 +561,17 @@ These are the obligations T9 (CLI) and T10 (package) must meet.
 
   `cvd create` accepts `--host_path` and `--start`/`--nostart`
   (`create.cpp:498-514`).
-- **T9, starting an existing group** needs no farm call: the group keeps its
+- **The CLI, starting an existing group** needs no farm call: the group keeps its
   farm. If its dispatchers report a stale farm, the CLI tells the user to
   stop the group, remove it and create it again, which makes a new farm.
-- **T9, gc**: run `cuttlefish-virtuallte-farm gc` as the user:
+- **The CLI, gc**: run `cuttlefish-virtuallte-farm gc` as the user:
   - after `cvd rm` of a VirtualLTE group;
   - after recreating groups following an upgrade;
   - optionally from a per-user systemd timer (daily).
 
   Exit status 3 means "try later". gc is safe at any time: it never removes a
   farm a group links to or a program holds.
-- **T10**:
+- **The package**:
   - install `build/farm/cuttlefish-virtuallte-farm` (for example
     `/usr/bin/cuttlefish-virtuallte-farm`), stripped, then run
     `check-release-dispatchers.cmake` with `-DFARM=`;
