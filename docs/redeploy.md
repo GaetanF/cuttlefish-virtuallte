@@ -23,6 +23,7 @@ the lab:
 | 12 (bookworm) | arm64 | 1.57.15 | yes | in containers: install, reinstall, upgrade, rollback, remove, purge, under systemd; piuparts; a native and a VirtualLTE group side by side; no KVM, no guest, no modem | no |
 | 13 (trixie) | arm64 | 1.57.15 | yes | the same | no |
 | 12, 13 | amd64 | 1.57.15 | no: needs the native amd64 build host (`docs/building-amd64-native.md` in the source repository) | no | no |
+| 12, 13 | arm64 (amd64 once built) | 1.57.15: NVENC at run time (`webRTC` encoding through `libcuda.so.1` and `libnvidia-encode.so.1`, opened with `dlopen`) | yes: the NVENC path is built in | no NVIDIA GPU in the test hosts: only the declarations' ABI (build), the binary's `dlsym` names and the software fallback without the libraries (package) | no |
 | any | any | 1.58, 1.59 or later | no | refused by the package's Depends; 1.59.3 differs ([compatibility.md](compatibility.md), "1.59.3") | no |
 
 **amd64.** No amd64 package exists yet. It is built on a dedicated native
@@ -298,7 +299,12 @@ package"): install, reinstall, upgrade, rollback, remove and purge under
 systemd as PID 1, with a reboot; the same with a VirtualLTE modem process
 running; piuparts; a native and a VirtualLTE group side by side with the
 real `cvd`. Not tested: a real KVM boot of an Android guest, a real
-VirtualLTE modem or sound card, the udev rule on a device, amd64; an
+VirtualLTE modem or sound card, the udev rule on a device, amd64; NVENC at
+run time, as no test host has an NVIDIA GPU (the lab step: on a host with
+an NVIDIA GPU and driver, start an instance with an AV1 stream and check in
+the webRTC log that the NVENC encoder, not the software one, opened the
+session, once with the official `cuttlefish-base` webRTC and once with
+this package's, then compare); an
 upgrade of `cuttlefish-base` within the line (the stable channel has no
 1.57 version newer than 1.57.15), so the stale farms it should cause; the
 whole of step 8's sequence (stop, remove, create, gc) after an upgrade of
