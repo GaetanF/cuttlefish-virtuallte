@@ -148,7 +148,7 @@ line, a NUL byte, and a UTF-8 byte order mark. At most 64 KiB.
 |---|---|---|
 | `user` | yes | The only user allowed to run this instance: the dispatcher compares it with the name of its effective uid. |
 | `mbim_device` | yes | The udev link of the modem's serial, `/dev/cuttlefish-virtuallte/<serial>`: directly under that directory, with no space and no `.`, `..` or empty component. A kernel name such as `/dev/cdc-wdm0` is refused, by `activate`, `check`, the sync and both dispatchers: it changes with the order modems are plugged in, and could give the instance another UE's modem. It must resolve to a character device outside `/proc`, `/sys`, `/dev/shm` and `/dev/mqueue`. The modem dispatcher resolves it and passes the canonical device path: the modem's sandbox requires one. |
-| `audio_socket` | one of the two | Absolute path, at most 107 bytes, no space, no `.`, `..` or empty component: VirtualLTE's call audio socket (voice contract §4). Its directory must be owned by root or by `user`, and writable by neither its group nor everyone: another user who could write there could bind the socket first and take the call audio. `activate` and `check` check it when the directory exists; the webRTC dispatcher requires it. |
+| `audio_socket` | one of the two | Absolute path, at most 107 bytes, no space, no `.`, `..` or empty component: VirtualLTE's call audio socket (voice contract §4). Its directory must be owned by root or by `user`, writable by neither its group nor everyone, and canonical (no symbolic link on its path): another user who could write there, or repoint a link, could bind the socket first and take the call audio. `activate` and `check` check it when the directory exists; the webRTC dispatcher requires it. |
 | `audio_device` | one of the two | ALSA PCM name of one card: `hw:` or `plughw:`, then the card (index, id, or `CARD=<index or id>`), then optionally `,<device>` or `,DEV=<device>`. `default`, `pulse`, `dmix` and other plugins are refused: they do not name one card, so no lock could keep two instances off it. These are the forms the validated build's sandbox accepted. `cvd-virtuallte activate` accepts only `hw:CARD=<id>` and `plughw:CARD=<id>` (optionally `,DEV=<n>`), and `check` reports the others: an index changes with the order cards appear in ([operations.md](operations.md), "Call audio"). |
 | `sandbox` | no | `on` (default) or `off`. `off` makes the dispatcher set `CFVL_MODEM_SANDBOX=off` for the modem ([sandbox.md](sandbox.md)). |
 | `allow_unqualified_host` | no | `false` (default) or `true`: run on official host tools that are not a qualified build, with one warning ([compatibility.md](compatibility.md)). Within the package's Cuttlefish line only: another cuttlefish-base line is refused either way. |
@@ -188,8 +188,8 @@ In this order; the first failure is reported and nothing is executed.
    `/sys`.
    webRTC: `audio_device`'s card exists (`/proc/asound`) and is on the
    same USB device as the modem `mbim_device` resolves to (sysfs, below);
-   `audio_socket`'s directory exists, belongs to root or `user` and is
-   writable by no one else; the socket itself is not looked up (VirtualLTE
+   `audio_socket`'s directory exists, is canonical, belongs to root or
+   `user` and is writable by no one else; the socket itself is not looked up (VirtualLTE
    may create it later; webRTC retries).
 6. The official host tools are a qualified build, or the activation allows
    an unqualified one (one WARNING line).

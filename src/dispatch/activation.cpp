@@ -593,6 +593,15 @@ tl::expected<bool, std::string> CheckAudioSocketDir(const Host& host,
                           "user could bind the socket's name first and "
                           "receive the call audio" + fix);
   }
+  // The checks above follow links: a link on the path, which its owner
+  // could later point elsewhere, would make them meaningless.
+  char resolved[PATH_MAX];
+  if (realpath(dir.c_str(), resolved) == nullptr || dir != resolved) {
+    return tl::unexpected(head + "its directory " + dir +
+                          " is not canonical (a symbolic link is on its "
+                          "path): whoever owns the link could point it "
+                          "elsewhere after this check" + fix);
+  }
   return true;
 }
 
