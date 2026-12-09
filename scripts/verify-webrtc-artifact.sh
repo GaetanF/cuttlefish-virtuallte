@@ -49,6 +49,9 @@ commit=$(field "upstream commit")
 [[ "$commit" == "$pinned" ]] \
   || fail "build-info.txt: upstream commit $commit, the source pins $pinned"
 tag=$(field "upstream tag")
+# The provenance recorded is the official repository, not the clone used.
+[[ "$(field upstream)" == https://github.com/google/android-cuttlefish ]] \
+  || fail "build-info.txt: upstream is '$(field upstream)', not https://github.com/google/android-cuttlefish"
 
 build_id=$(field "webRTC build id")
 elf_id=$(readelf -n "$dir/webRTC" | sed -n 's/^ *Build ID: //p' | head -n 1)

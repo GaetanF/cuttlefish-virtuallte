@@ -51,7 +51,8 @@ set -euo pipefail
 
 readonly UPSTREAM_TAG=v1.57.15
 readonly UPSTREAM_COMMIT=de4c8b977427d96cb387876232f8492e1a765960
-readonly DEFAULT_UPSTREAM=https://github.com/google/android-cuttlefish.git
+readonly OFFICIAL_UPSTREAM=https://github.com/google/android-cuttlefish
+readonly DEFAULT_UPSTREAM=$OFFICIAL_UPSTREAM.git
 readonly IMAGE=cfvl-webrtc-build:bookworm
 readonly CACHE_VOLUME=cfvl-webrtc-bazel-cache
 
@@ -177,7 +178,11 @@ end=$(date +%s)
 
 # --- Records.
 {
-  echo "upstream: $upstream"
+  # The provenance is the official repository: the commit is the one the
+  # source pins (compat/manifest.json.in), checked above against the tag,
+  # whatever clone it was fetched from.
+  echo "upstream: $OFFICIAL_UPSTREAM"
+  echo "fetched from: $upstream"
   echo "upstream tag: $UPSTREAM_TAG"
   echo "upstream commit: $UPSTREAM_COMMIT"
   dirty=$(git -C "$repo" status --porcelain -- patches build scripts src)
