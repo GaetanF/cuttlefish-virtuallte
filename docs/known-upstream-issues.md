@@ -37,7 +37,9 @@ namespace, which cut these clients off a second, independent way
 
 Not an upstream issue: a race in the modem code this repository imports from
 the validated MBIM SIM branch, which stays frozen until lab qualification.
-It is recorded here, unchanged.
+It is recorded here, unchanged. (The one exception to that freeze, the call
+audio state protocol check in `call_audio_notifier.{h,cpp}`, commit
+`099b5f3`, is in `UPSTREAM.md`, "Local modifications".)
 
 ### STOP can answer "OK" before the MBIM device is closed
 
