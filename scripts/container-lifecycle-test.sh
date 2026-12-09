@@ -256,7 +256,8 @@ printf '[Service]\nTimeoutStartSec=2\nExecStart=\nExecStart=/bin/sleep 30\n' \
   > /etc/systemd/system/$UNIT.d/cfvl-timeout.conf
 systemctl daemon-reload
 started=$(date +%s)
-/var/lib/dpkg/info/cuttlefish-virtuallte.postinst configure \
+DPKG_MAINTSCRIPT_PACKAGE=cuttlefish-virtuallte DPKG_MAINTSCRIPT_NAME=postinst \
+  /var/lib/dpkg/info/cuttlefish-virtuallte.postinst configure \
   "$(dpkg-query -W -f '${Version}' cuttlefish-virtuallte)" > /out/postinst-timeout.log 2>&1
 status=$?
 cat /out/postinst-timeout.log
@@ -567,24 +568,30 @@ check "a raw start of the stopped group on the stale farm fails (exit $status)" 
 check "... naming cvd-virtuallte refresh" \
   grep -q 'cvd-virtuallte refresh' /out/raw-start-stale.log
 # alice's own non-dumpable processes, as sshd's session process or
-# ssh-agent are: a program she cannot read runs non-dumpable, its /proc
-# entry root's, its environment unreadable to her.
+# ssh-agent are (prctl(PR_SET_DUMPABLE, 0)): their environment is
+# unreadable to her. perl, run through a link named as the program, makes
+# the call and sleeps.
 mkdir -p /opt/cfvl-nd
-install -o root -g root -m 0111 /bin/sleep /opt/cfvl-nd/cfvl-agent
-install -o root -g root -m 0111 /bin/sleep /opt/cfvl-nd/modem_simulator
-setpriv --reuid=alice --regid=alice --init-groups /opt/cfvl-nd/modem_simulator 600 &
-nd_modem=$!
-setpriv --reuid=alice --regid=alice --init-groups /opt/cfvl-nd/cfvl-agent 600 &
-nd_agent=$!
+ln -s /usr/bin/perl /opt/cfvl-nd/cfvl-agent
+ln -s /usr/bin/perl /opt/cfvl-nd/modem_simulator
+nr_prctl=$(case $(uname -m) in aarch64) echo 167 ;; x86_64) echo 157 ;; esac)
+non_dumpable() {  # non_dumpable <program>: runs it as alice, prints its pid
+  setpriv --reuid=alice --regid=alice --init-groups "/opt/cfvl-nd/$1" \
+    -e "syscall($nr_prctl, 4, 0, 0, 0, 0) == 0 or die \"prctl: \$!\"; sleep 600" \
+    </dev/null >/dev/null 2>&1 &
+  echo $!
+}
+nd_modem=$(non_dumpable modem_simulator)
+nd_agent=$(non_dumpable cfvl-agent)
 sleep 0.5
-check "alice's non-dumpable processes cannot be read by her (pids $nd_modem $nd_agent)" \
-  bash -c "! runuser -u alice -- cat /proc/$nd_modem/environ >/dev/null 2>&1 && ! runuser -u alice -- cat /proc/$nd_agent/environ >/dev/null 2>&1 && test \"\$(stat -c %U /proc/$nd_agent)\" = root"
+check "alice's non-dumpable processes run, their environment unreadable to her (pids $nd_modem $nd_agent)" \
+  bash -c "kill -0 $nd_modem && kill -0 $nd_agent && ! runuser -u alice -- cat /proc/$nd_modem/environ >/dev/null 2>&1 && ! runuser -u alice -- cat /proc/$nd_agent/environ >/dev/null 2>&1"
 as_alice cvd-virtuallte refresh 3 > /out/refresh-nd-modem.log 2>&1
 status=$?
 cat /out/refresh-nd-modem.log | cut -c1-300
 check "refresh is refused while one named modem_simulator cannot be read (exit $status)" \
   bash -c "test $status = 1 && grep -q 'could not be read' /out/refresh-nd-modem.log"
-kill "$nd_modem"; wait "$nd_modem" 2>/dev/null
+kill "$nd_modem"; sleep 0.2
 as_alice cvd-virtuallte refresh 3 > /out/refresh-stopped.log 2>&1
 status=$?
 cat /out/refresh-stopped.log
@@ -592,7 +599,7 @@ check "cvd-virtuallte refresh 3 refreshes the stopped group's farm (exit $status
   bash -c "test $status = 0 && grep -q 'refreshed the farm $farm of group virtuallte_3' /out/refresh-stopped.log"
 check "... with only a note for alice's unrelated non-dumpable process" \
   grep -q "note: 1 of this user's processes could not be read (pid $nd_agent (cfvl-agent))" /out/refresh-stopped.log
-kill "$nd_agent"; wait "$nd_agent" 2>/dev/null
+kill "$nd_agent"; sleep 0.2
 rm -rf /opt/cfvl-nd
 check "... at the same path, which the group still links" \
   test "$(readlink -f "$group_dir/artifacts/host_tools")" = "$farm"
