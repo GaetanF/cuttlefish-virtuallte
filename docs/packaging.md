@@ -333,7 +333,9 @@ on every ELF file of ours and VirtualLTE's follow each step. Each step is a
 13. **Reinstall after the purge**.
 
 **A test upgrade package.** The upgrade needs the same package with a
-higher version. Make it in a scratch clone, never in this repository: add
+higher version. `scripts/make-upgrade-deb.sh <release> <arch> <scratch
+directory>` makes it, as follows, and prints its path; by hand: in a
+scratch clone, never in this repository, add
 a changelog entry `<version>+deb12u<n+1>` (bookworm; `package.sh` derives
 trixie's `+deb13u<n+1>`) on top of the released one, commit it there, copy
 `out/webrtc/<arch>/` in, and run `scripts/package.sh` (with
