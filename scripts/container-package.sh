@@ -17,16 +17,21 @@ case "${CFVL_DISTRO:-}" in
   *) fail "CFVL_DISTRO must be bookworm or trixie" ;;
 esac
 arch=$(dpkg --print-architecture)
-version=0.1.0~cf1.57.15+deb${number}u1
 
 mkdir -p /build/src
 tar -xf /source.tar -C /build/src
 cd /build/src
 
-# One changelog entry per release: debian/changelog carries bookworm's; a
-# build for another release adds its own entry on top, dated one minute
-# after it, so that a rebuild of one source gives the same SOURCE_DATE_EPOCH.
-if [[ "$(dpkg-parsechangelog -SVersion)" != "$version" ]]; then
+# The version has one source: debian/changelog, whose top entry is
+# bookworm's, <version>+deb12u<n>. A build for trixie gets the same
+# <version> and <n> with +deb13u<n>, in an entry added on top, dated one
+# minute after bookworm's (the same source always gives the same
+# SOURCE_DATE_EPOCH). Nothing else names a version.
+top=$(dpkg-parsechangelog -SVersion)
+[[ "$(dpkg-parsechangelog -SDistribution)" == bookworm && "$top" =~ ^(.+)\+deb12u([0-9]+)$ ]] \
+  || fail "debian/changelog: the top entry must be bookworm's, <version>+deb12u<n> (it is $top for $(dpkg-parsechangelog -SDistribution))"
+version="${BASH_REMATCH[1]}+deb${number}u${BASH_REMATCH[2]}"
+if [[ "$version" != "$top" ]]; then
   date=$(LC_ALL=C date -u -R -d "@$(( $(dpkg-parsechangelog -STimestamp) + 60 ))")
   {
     echo "cuttlefish-virtuallte ($version) $CFVL_DISTRO; urgency=medium"
@@ -39,10 +44,8 @@ if [[ "$(dpkg-parsechangelog -SVersion)" != "$version" ]]; then
   } > debian/changelog.new
   mv debian/changelog.new debian/changelog
 fi
-[[ "$(dpkg-parsechangelog -SVersion)" == "$version" ]] \
-  || fail "debian/changelog: version $(dpkg-parsechangelog -SVersion), expected $version"
-[[ "$(dpkg-parsechangelog -SDistribution)" == "$CFVL_DISTRO" ]] \
-  || fail "debian/changelog: distribution $(dpkg-parsechangelog -SDistribution), expected $CFVL_DISTRO"
+[[ "$(dpkg-parsechangelog -SVersion)" == "$version" && "$(dpkg-parsechangelog -SDistribution)" == "$CFVL_DISTRO" ]] \
+  || fail "debian/changelog: the top entry is not $version for $CFVL_DISTRO"
 echo "$CFVL_SOURCE_REVISION" > debian/source-revision
 
 chown -R "$CFVL_UID:$CFVL_GID" /build
@@ -62,6 +65,11 @@ dbgsym=cuttlefish-virtuallte-dbgsym_${version}_${arch}.deb
 for f in "$deb" "$dbgsym" "cuttlefish-virtuallte_${version}_${arch}.buildinfo" \
          "cuttlefish-virtuallte_${version}_${arch}.changes"; do
   [[ -f "$f" ]] || fail "dpkg-buildpackage made no $f"
+done
+# The package's version is the changelog's, nothing else.
+for f in "$deb" "$dbgsym"; do
+  [[ "$(dpkg-deb -f "$f" Version)" == "$(cd src && dpkg-parsechangelog -SVersion)" ]] \
+    || fail "$f: Version $(dpkg-deb -f "$f" Version) is not debian/changelog's"
 done
 
 echo "=== checks of the shipped files"
