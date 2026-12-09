@@ -29,7 +29,7 @@
 #include "dispatch/host.h"
 
 #ifdef CFVL_DISPATCH_TEST_SEAMS
-#include <cstdlib>
+#include "dispatch/test_host.h"
 #endif
 
 extern char** environ;
@@ -41,41 +41,12 @@ using cuttlefish::dispatch::Role;
 
 constexpr Role kRole = static_cast<Role>(CFVL_DISPATCH_ROLE);
 
-#ifdef CFVL_DISPATCH_TEST_SEAMS
-// Test builds only: the paths, owners, group and user name come from
-// CFVL_TEST_* variables, so that the tests run unprivileged against a fake
-// /etc, /run, /dev, /proc and installation prefix. Release builds do not
-// compile this.
-Host TestHost() {
-  Host host = cuttlefish::dispatch::ReleaseHost();
-  auto get = [](const char* name) -> const char* { return std::getenv(name); };
-  if (const char* v = get("CFVL_TEST_ETC_DIR")) host.etc_dir = v;
-  if (const char* v = get("CFVL_TEST_RUN_DIR")) host.run_dir = v;
-  if (const char* v = get("CFVL_TEST_PREFIX")) host.prefix = v;
-  if (const char* v = get("CFVL_TEST_DEV_DIR")) host.dev_dir = v;
-  if (const char* v = get("CFVL_TEST_PROC_DIR")) host.proc_dir = v;
-  if (const char* v = get("CFVL_TEST_ETC_OWNER")) host.etc_owner = std::atoi(v);
-  if (const char* v = get("CFVL_TEST_RUN_OWNER")) host.run_owner = std::atoi(v);
-  if (const char* v = get("CFVL_TEST_GROUP_GID")) {
-    const gid_t gid = static_cast<gid_t>(std::atoi(v));
-    host.group_id = [gid]() -> std::optional<gid_t> { return gid; };
-  }
-  if (const char* v = get("CFVL_TEST_USER_NAME")) {
-    const std::string name = v;
-    host.user_name = [name](uid_t) -> std::optional<std::string> {
-      return name;
-    };
-  }
-  return host;
-}
-#endif
-
 }  // namespace
 
 int main(int argc, char** argv) {
   const char* program = cuttlefish::dispatch::ProgramName(kRole);
 #ifdef CFVL_DISPATCH_TEST_SEAMS
-  const Host host = TestHost();
+  const Host host = cuttlefish::dispatch::TestHostFromEnvironment();
 #else
   const Host host = cuttlefish::dispatch::ReleaseHost();
 #endif

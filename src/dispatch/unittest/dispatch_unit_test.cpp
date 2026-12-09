@@ -16,7 +16,7 @@
 
 // The dispatchers' libraries, in process: JSON, SHA-256, the activation
 // file, ALSA names, the farm, the compatibility manifest, the runtime
-// directory, the locks and the activation validator.
+// directory and the activation validator.
 
 #include <fcntl.h>
 #include <sys/file.h>
@@ -58,6 +58,7 @@ Host TestHost(const std::string& root) {
   host.proc_dir = root + "/proc";
   host.etc_owner = geteuid();
   host.run_owner = geteuid();
+  host.root_gid = getegid();
   host.group_id = []() -> std::optional<gid_t> { return getegid(); };
   host.user_name = [](uid_t) -> std::optional<std::string> {
     return "tester";
@@ -835,59 +836,6 @@ TEST_F(RuntimeTest, StateSocketDirRules) {
   EXPECT_FALSE(CheckStateSocketDir(dir_.path() + "/missing"));
 }
 
-TEST_F(RuntimeTest, LocksDirIsCreatedSharedAndSticky) {
-  const mode_t old = umask(022);
-  auto locks = EnsureLocksDir(host_, getegid());
-  umask(old);
-  ASSERT_TRUE(locks) << locks.error();
-  struct stat st {};
-  ASSERT_EQ(lstat(locks->c_str(), &st), 0);
-  EXPECT_EQ(st.st_mode & 07777, 01770u);
-  EXPECT_EQ(st.st_gid, getegid());
-  EXPECT_TRUE(EnsureLocksDir(host_, getegid()));
-  ASSERT_EQ(chmod(locks->c_str(), 0770), 0);
-  EXPECT_FALSE(EnsureLocksDir(host_, getegid()));
-}
-
-TEST_F(RuntimeTest, LockIsExclusiveInheritableAndNamesItsHolder) {
-  auto locks = EnsureLocksDir(host_, getegid());
-  ASSERT_TRUE(locks) << locks.error();
-  const mode_t old = umask(077);
-  auto first = AcquireLock(*locks, "instance-1.modem", "the modem", getegid());
-  umask(old);
-  ASSERT_TRUE(first) << first.error();
-  EXPECT_EQ(fcntl(*first, F_GETFD) & FD_CLOEXEC, 0);
-  struct stat st {};
-  ASSERT_EQ(stat((*locks + "/instance-1.modem").c_str(), &st), 0);
-  EXPECT_EQ(st.st_mode & 07777, 0660u);
-  EXPECT_EQ(st.st_gid, getegid());
-  EXPECT_EQ(ReadFile(*locks + "/instance-1.modem"),
-            std::to_string(getpid()) + "\n");
-
-  // A second open file description conflicts, even in the same process.
-  auto second = AcquireLock(*locks, "instance-1.modem", "the modem",
-                            getegid());
-  ASSERT_FALSE(second);
-  EXPECT_NE(second.error().find("the modem is already in use by process " +
-                                std::to_string(getpid())),
-            std::string::npos)
-      << second.error();
-
-  close(*first);
-  auto third = AcquireLock(*locks, "instance-1.modem", "the modem", getegid());
-  ASSERT_TRUE(third) << third.error();
-  close(*third);
-}
-
-TEST_F(RuntimeTest, LockFileMustBeARegularFile) {
-  auto locks = EnsureLocksDir(host_, getegid());
-  ASSERT_TRUE(locks);
-  Symlink("/dev/null", *locks + "/x");
-  EXPECT_FALSE(AcquireLock(*locks, "x", "x", getegid()));
-  MakeDir(*locks + "/y", 0700);
-  EXPECT_FALSE(AcquireLock(*locks, "y", "y", getegid()));
-}
-
 // ---------------------------------------------------------------- Validator
 
 class ValidatorTest : public ::testing::Test {
@@ -943,6 +891,12 @@ TEST_F(ValidatorTest, SameMbimDeviceThroughTwoLinks) {
   Write(2, "tester", "A2", "audio_device=hw:3,0");
   ExpectOneProblem({ActivationPath(host_, 2), ActivationPath(host_, 1),
                     "MBIM device 1:3"});
+}
+
+TEST_F(ValidatorTest, SameMbimDevicePathWhenItExists) {
+  Write(1, "tester", "A", "audio_device=hw:2,0");
+  Write(2, "tester", "A", "audio_device=hw:3,0");
+  ExpectOneProblem({ActivationPath(host_, 2), "MBIM device path"});
 }
 
 TEST_F(ValidatorTest, SameMissingMbimDevicePath) {

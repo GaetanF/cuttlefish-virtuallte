@@ -54,9 +54,15 @@ struct Host {
   std::string dev_dir = "/dev";
   // Where ALSA cards are listed (<proc_dir>/asound).
   std::string proc_dir = "/proc";
-  // Owner required of the activation files and of run_dir.
+  // The flock table (LockHolder, src/dispatch/locks.h).
+  std::string proc_locks = "/proc/locks";
+  // Owner required of the activation files and of run_dir. run_owner also
+  // owns <run_dir>/locks and the lock files, and is the only user the sync
+  // tool runs as.
   uid_t etc_owner = 0;
   uid_t run_owner = 0;
+  // Group of <run_dir>/locks.
+  gid_t root_gid = 0;
   // The group's id, or nullopt when it does not exist.
   std::function<std::optional<gid_t>()> group_id;
   // Name of a user id, or nullopt.

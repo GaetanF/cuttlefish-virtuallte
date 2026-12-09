@@ -1,0 +1,531 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// The lock files, the sync step and the activation records, in process and
+// unprivileged: the owners root has on a host are the test's own user and
+// group here (Host::run_owner, root_gid, group_id). dispatch_root_test
+// checks the same with root's real owners.
+
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <filesystem>
+#include <iostream>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "dispatch/activation.h"
+#include "dispatch/host.h"
+#include "dispatch/locks.h"
+#include "dispatch/runtime.h"
+#include "dispatch/sha256.h"
+#include "dispatch/sync.h"
+#include "dispatch/unittest/test_util.h"
+
+namespace cuttlefish::dispatch {
+namespace {
+
+using testing::MakeDir;
+using testing::ReadFile;
+using testing::Symlink;
+using testing::TempDir;
+using testing::WriteFile;
+
+class LocksTest : public ::testing::Test {
+ protected:
+  LocksTest() {
+    const std::string root = dir_.path();
+    host_ = ReleaseHost();
+    host_.etc_dir = root + "/etc";
+    host_.run_dir = root + "/run/cuttlefish-virtuallte";
+    host_.dev_dir = root + "/dev";
+    host_.proc_dir = root + "/proc";
+    host_.etc_owner = geteuid();
+    host_.run_owner = geteuid();
+    host_.root_gid = getegid();
+    host_.group_id = []() -> std::optional<gid_t> { return getegid(); };
+    host_.user_info = [](const std::string& name) {
+      UserInfo info;
+      info.exists = info.in_group = name == "tester";
+      return info;
+    };
+    MakeDir(host_.etc_dir, 0755);
+    MakeDir(root + "/run", 0755);
+    MakeDir(host_.run_dir, 01770);
+    MakeDir(Locks(), 0755);
+    Symlink("/dev/null", host_.dev_dir + "/cuttlefish-virtuallte/A");
+    Symlink("/dev/null", host_.dev_dir + "/cuttlefish-virtuallte/A2");
+    Symlink("/dev/zero", host_.dev_dir + "/cuttlefish-virtuallte/B");
+    WriteFile(host_.proc_dir + "/asound/card2/id", "Modem\n");
+    MakeDir(root + "/sockets", 0755);
+  }
+
+  std::string Locks() { return host_.run_dir + "/locks"; }
+  std::string Lock(const std::string& name) { return Locks() + "/" + name; }
+
+  std::string Text(const std::string& device, const std::string& audio) {
+    return "user=tester\nmbim_device=" + host_.dev_dir +
+           "/cuttlefish-virtuallte/" + device + "\n" + audio + "\n";
+  }
+  void Activate(int n, const std::string& device, const std::string& audio) {
+    WriteFile(ActivationPath(host_, n), Text(device, audio));
+  }
+  std::string Socket(const std::string& name) {
+    return "audio_socket=" + dir_.path() + "/sockets/" + name;
+  }
+
+  std::set<std::string> LockFiles() {
+    std::set<std::string> names;
+    for (const auto& entry : std::filesystem::directory_iterator(Locks())) {
+      names.insert(entry.path().filename());
+    }
+    return names;
+  }
+
+  SyncResult Sync() {
+    SyncResult r = SyncLocks(host_);
+    for (const auto& p : r.problems) {
+      std::cerr << "problem: " << p << "\n";
+    }
+    return r;
+  }
+
+  // Holds the lock file `name` from another open file description.
+  int Hold(const std::string& name) {
+    const int fd = open(Lock(name).c_str(), O_RDONLY | O_CLOEXEC);
+    EXPECT_GE(fd, 0) << name;
+    EXPECT_EQ(flock(fd, LOCK_EX | LOCK_NB), 0) << name;
+    return fd;
+  }
+
+  static bool Contains(const std::vector<std::string>& lines,
+                       std::initializer_list<std::string> words) {
+    return std::any_of(lines.begin(), lines.end(), [&](const std::string& l) {
+      return std::all_of(words.begin(), words.end(), [&](const std::string& w) {
+        return l.find(w) != std::string::npos;
+      });
+    });
+  }
+
+  std::string Sha(int n) {
+    return Sha256Hex(ReadFile(ActivationPath(host_, n)));
+  }
+
+  TempDir dir_;
+  Host host_;
+};
+
+// ------------------------------------------------------------ Names
+
+TEST(LockKey, KeepsSafeBytesAndEscapesTheRest) {
+  EXPECT_EQ(LockKey("cuttlefish-virtuallte/356938035643809"),
+            "cuttlefish-virtuallte_2f356938035643809");
+  EXPECT_EQ(LockKey("cdc-wdm0"), "cdc-wdm0");
+  // "_" itself is escaped: "a/b" and "a_2fb" stay apart.
+  EXPECT_EQ(LockKey("a_2fb"), "a_5f2fb");
+  EXPECT_NE(LockKey("a/b"), LockKey("a_2fb"));
+  EXPECT_EQ(LockKey("x y\xff"), "x_20y_ff");
+  const std::string long_value(200, 'a');
+  EXPECT_EQ(LockKey(long_value), "sha256-" + Sha256Hex(long_value));
+}
+
+TEST_F(LocksTest, NamesOfAnActivation) {
+  Activate(1, "A", "audio_device=plughw:CARD=Modem,DEV=1");
+  auto a = LoadActivation(host_, 1);
+  ASSERT_TRUE(a && a->has_value());
+  EXPECT_EQ(MbimLockName(host_, **a), "mbim-cuttlefish-virtuallte_2fA");
+  EXPECT_EQ(AudioLockName(**a), "audio-alsa-Modem");
+  EXPECT_EQ(InstanceLockName(1, true), "instance-1.modem");
+  EXPECT_EQ(InstanceLockName(1, false), "instance-1.webrtc");
+  Activate(2, "B", "audio_socket=/run/vl/voice.sock");
+  a = LoadActivation(host_, 2);
+  ASSERT_TRUE(a && a->has_value());
+  EXPECT_EQ(AudioLockName(**a), "audio-socket-_2frun_2fvl_2fvoice.sock");
+  EXPECT_EQ((*a)->sha256, Sha(2));
+}
+
+// ------------------------------------------------------------ Lock dir
+
+TEST_F(LocksTest, LockDirMustBeRootsAndNotWritableByOthers) {
+  EXPECT_TRUE(CheckLocksDir(host_));
+  for (mode_t mode : {01770, 0775, 0750}) {
+    ASSERT_EQ(chmod(Locks().c_str(), mode), 0);
+    auto r = CheckLocksDir(host_);
+    ASSERT_FALSE(r) << mode;
+    EXPECT_NE(r.error().find("mode 0755"), std::string::npos) << r.error();
+    EXPECT_NE(r.error().find("tmpfiles"), std::string::npos) << r.error();
+  }
+  ASSERT_EQ(chmod(Locks().c_str(), 0755), 0);
+  Host other = host_;
+  other.root_gid = getegid() + 1;
+  EXPECT_FALSE(CheckLocksDir(other));
+  other = host_;
+  other.run_owner = geteuid() + 1;
+  EXPECT_FALSE(CheckLocksDir(other));
+}
+
+TEST_F(LocksTest, LockDirIsNeverCreated) {
+  std::filesystem::remove(Locks());
+  auto r = CheckLocksDir(host_);
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("tmpfiles"), std::string::npos) << r.error();
+  EXPECT_FALSE(std::filesystem::exists(Locks()));
+  MakeDir(dir_.path() + "/elsewhere", 0755);
+  Symlink(dir_.path() + "/elsewhere", Locks());
+  EXPECT_FALSE(CheckLocksDir(host_));
+}
+
+// ------------------------------------------------------------ Sync
+
+TEST_F(LocksTest, SyncCreatesTheLockFilesOfEveryActivation) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  Activate(2, "B", Socket("two"));
+  SyncResult r = Sync();
+  EXPECT_TRUE(r.problems.empty());
+  EXPECT_EQ(LockFiles(),
+            (std::set<std::string>{
+                "instance-1.modem", "instance-1.webrtc", "instance-2.modem",
+                "instance-2.webrtc", "mbim-cuttlefish-virtuallte_2fA",
+                "mbim-cuttlefish-virtuallte_2fB", "audio-alsa-2",
+                "audio-socket-" + LockKey(dir_.path() + "/sockets/two")}));
+  for (const std::string& name : LockFiles()) {
+    struct stat st {};
+    ASSERT_EQ(lstat(Lock(name).c_str(), &st), 0);
+    EXPECT_TRUE(IsLockFile(host_, getegid(), st)) << name;
+    EXPECT_EQ(st.st_mode & 07777, 0640u) << name;
+  }
+  EXPECT_EQ(ReadFile(Lock("instance-1.modem")), Sha(1) + "\n");
+  EXPECT_EQ(ReadFile(Lock("instance-2.webrtc")), Sha(2) + "\n");
+  EXPECT_EQ(ReadFile(Lock("mbim-cuttlefish-virtuallte_2fA")), "");
+  EXPECT_TRUE(Contains(r.changes, {"instance 1", "recorded"}));
+  // Nothing to do the second time: the files stay the same inodes.
+  struct stat before {};
+  ASSERT_EQ(stat(Lock("instance-1.modem").c_str(), &before), 0);
+  r = Sync();
+  EXPECT_TRUE(r.problems.empty());
+  EXPECT_TRUE(r.changes.empty()) << ::testing::PrintToString(r.changes);
+  struct stat after {};
+  ASSERT_EQ(stat(Lock("instance-1.modem").c_str(), &after), 0);
+  EXPECT_EQ(before.st_ino, after.st_ino);
+}
+
+TEST_F(LocksTest, SyncNeverChangesAnActivationFile) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  const std::string before = ReadFile(ActivationPath(host_, 1));
+  struct stat st_before {};
+  ASSERT_EQ(stat(ActivationPath(host_, 1).c_str(), &st_before), 0);
+  Sync();
+  EXPECT_EQ(ReadFile(ActivationPath(host_, 1)), before);
+  struct stat st_after {};
+  ASSERT_EQ(stat(ActivationPath(host_, 1).c_str(), &st_after), 0);
+  EXPECT_EQ(st_before.st_ino, st_after.st_ino);
+  EXPECT_EQ(st_before.st_mtim.tv_nsec, st_after.st_mtim.tv_nsec);
+}
+
+TEST_F(LocksTest, SyncRunsOnlyAsTheRunOwner) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  host_.run_owner = geteuid() + 1;
+  SyncResult r = SyncLocks(host_);
+  EXPECT_TRUE(Contains(r.problems, {"must run as uid", "root"}));
+  EXPECT_TRUE(LockFiles().empty());
+}
+
+TEST_F(LocksTest, SyncChangesNothingWhenAnActivationIsInvalid) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  ASSERT_TRUE(Sync().problems.empty());
+  const std::set<std::string> before = LockFiles();
+  Activate(2, "A2", Socket("two"));  // the same device as instance 1
+  Activate(3, "B", "audio_device=hw:2,1");  // the same card as instance 1
+  SyncResult r = Sync();
+  EXPECT_TRUE(Contains(r.problems, {ActivationPath(host_, 2), "MBIM device"}));
+  EXPECT_TRUE(Contains(r.problems, {ActivationPath(host_, 3), "sound card"}));
+  EXPECT_TRUE(Contains(r.problems, {"no lock file was changed"}));
+  EXPECT_EQ(LockFiles(), before);
+}
+
+TEST_F(LocksTest, SyncNeedsTheLockDirAndTheGroup) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  ASSERT_EQ(chmod(Locks().c_str(), 01770), 0);
+  EXPECT_TRUE(Contains(Sync().problems, {"mode 0755"}));
+  ASSERT_EQ(chmod(Locks().c_str(), 0755), 0);
+  host_.group_id = []() -> std::optional<gid_t> { return std::nullopt; };
+  EXPECT_TRUE(Contains(Sync().problems, {"group cuttlefish-virtuallte"}));
+  EXPECT_TRUE(LockFiles().empty());
+}
+
+TEST_F(LocksTest, ChangedActivationIsRecordedWhenTheInstanceIsStopped) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  ASSERT_TRUE(Sync().problems.empty());
+  Activate(1, "B", "audio_device=hw:2,0");
+  SyncResult r = Sync();
+  EXPECT_TRUE(r.problems.empty());
+  EXPECT_EQ(ReadFile(Lock("instance-1.modem")), Sha(1) + "\n");
+  EXPECT_EQ(ReadFile(Lock("instance-1.webrtc")), Sha(1) + "\n");
+  // The old device's lock file is no longer named: removed.
+  EXPECT_EQ(LockFiles().count("mbim-cuttlefish-virtuallte_2fA"), 0u);
+  EXPECT_EQ(LockFiles().count("mbim-cuttlefish-virtuallte_2fB"), 1u);
+  EXPECT_TRUE(Contains(r.changes, {"removed", "mbim-cuttlefish-virtuallte_2fA"}));
+}
+
+TEST_F(LocksTest, ActivationOfARunningInstanceIsNotChanged) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  ASSERT_TRUE(Sync().problems.empty());
+  const std::string recorded = ReadFile(Lock("instance-1.modem"));
+  const int held = Hold("instance-1.webrtc");  // webRTC runs
+  Activate(1, "B", "audio_device=hw:2,0");
+  SyncResult r = Sync();
+  EXPECT_TRUE(Contains(r.problems,
+                       {"instance 1 runs", "process " +
+                                               std::to_string(getpid()),
+                        "was changed", "stop instance 1"}));
+  EXPECT_EQ(ReadFile(Lock("instance-1.modem")), recorded);
+  EXPECT_EQ(ReadFile(Lock("instance-1.webrtc")), recorded);
+
+  // Removed while running: refused too.
+  std::filesystem::remove(ActivationPath(host_, 1));
+  r = Sync();
+  EXPECT_TRUE(Contains(r.problems, {"instance 1 runs", "was removed"}));
+  EXPECT_EQ(LockFiles().count("instance-1.modem"), 1u);
+
+  close(held);
+  r = Sync();
+  EXPECT_TRUE(r.problems.empty());
+  EXPECT_TRUE(LockFiles().empty()) << ::testing::PrintToString(LockFiles());
+  EXPECT_TRUE(Contains(r.changes, {"instance 1", "removed its lock files"}));
+}
+
+TEST_F(LocksTest, AddedActivationOverStaleHeldLocksIsRefused) {
+  // Instance 1's lock files outlived its activation because they were held.
+  Activate(1, "A", "audio_device=hw:2,0");
+  ASSERT_TRUE(Sync().problems.empty());
+  const int held = Hold("instance-1.modem");
+  std::filesystem::remove(ActivationPath(host_, 1));
+  Sync();
+  Activate(1, "B", Socket("s"));
+  SyncResult r = Sync();
+  EXPECT_TRUE(Contains(r.problems, {"instance 1 runs", "was changed"}));
+  close(held);
+}
+
+TEST_F(LocksTest, StaleLockFilesAreRemovedOnlyWhenFree) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  Activate(2, "B", Socket("two"));
+  ASSERT_TRUE(Sync().problems.empty());
+  const std::string socket_lock =
+      "audio-socket-" + LockKey(dir_.path() + "/sockets/two");
+  const int held = Hold(socket_lock);
+  // Instance 2 moves to another socket; its old socket lock is held.
+  Activate(2, "B", Socket("other"));
+  SyncResult r = Sync();
+  EXPECT_TRUE(r.problems.empty());
+  EXPECT_TRUE(Contains(r.changes, {"kept", socket_lock, "holds it"}));
+  EXPECT_EQ(LockFiles().count(socket_lock), 1u);
+  close(held);
+  r = Sync();
+  EXPECT_TRUE(Contains(r.changes, {"removed", socket_lock}));
+  EXPECT_EQ(LockFiles().count(socket_lock), 0u);
+}
+
+TEST_F(LocksTest, BrokenLockFilesAreReplacedAndStrangersReported) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  ASSERT_TRUE(Sync().problems.empty());
+  ASSERT_EQ(chmod(Lock("audio-alsa-2").c_str(), 0666), 0);
+  std::filesystem::remove(Lock("instance-1.webrtc"));
+  Symlink("/dev/null", Lock("instance-1.webrtc"));
+  WriteFile(Lock(".sync.1.instance-1.modem"), "left by a crash");
+  WriteFile(Lock("README"), "?");
+  SyncResult r = Sync();
+  EXPECT_TRUE(Contains(r.problems, {Lock("README"), "left alone"}));
+  EXPECT_TRUE(Contains(r.changes, {"replaced", "audio-alsa-2"}));
+  struct stat st {};
+  ASSERT_EQ(lstat(Lock("audio-alsa-2").c_str(), &st), 0);
+  EXPECT_TRUE(IsLockFile(host_, getegid(), st));
+  ASSERT_EQ(lstat(Lock("instance-1.webrtc").c_str(), &st), 0);
+  EXPECT_TRUE(IsLockFile(host_, getegid(), st));
+  EXPECT_EQ(ReadFile(Lock("instance-1.webrtc")), Sha(1) + "\n");
+  EXPECT_EQ(LockFiles().count(".sync.1.instance-1.modem"), 0u);
+}
+
+TEST_F(LocksTest, OneSyncAtATime) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  const int fd = open(Locks().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  ASSERT_GE(fd, 0);
+  ASSERT_EQ(flock(fd, LOCK_EX | LOCK_NB), 0);
+  EXPECT_TRUE(Contains(SyncLocks(host_).problems, {"another", "is running"}));
+  close(fd);
+  EXPECT_TRUE(Sync().problems.empty());
+}
+
+// ------------------------------------------------------------ Acquire
+
+TEST_F(LocksTest, AcquireNeedsASyncedLockFile) {
+  auto r = AcquireLock(host_, getegid(), Locks(), "instance-1.modem",
+                       "the modem of instance 1", "/etc/x/instance-1.conf");
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("does not exist"), std::string::npos) << r.error();
+  EXPECT_NE(r.error().find("/etc/x/instance-1.conf"), std::string::npos);
+  EXPECT_NE(r.error().find("run cuttlefish-virtuallte-sync as root"),
+            std::string::npos)
+      << r.error();
+}
+
+TEST_F(LocksTest, AcquireRefusesALockFileNotMadeBySync) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  ASSERT_TRUE(Sync().problems.empty());
+  for (mode_t mode : {0660, 0644, 0600}) {
+    ASSERT_EQ(chmod(Lock("instance-1.modem").c_str(), mode), 0);
+    auto r = AcquireLock(host_, getegid(), Locks(), "instance-1.modem", "m",
+                         "f");
+    ASSERT_FALSE(r) << mode;
+    EXPECT_NE(r.error().find("mode 0640"), std::string::npos) << r.error();
+  }
+  ASSERT_EQ(chmod(Lock("instance-1.modem").c_str(), 0640), 0);
+  EXPECT_FALSE(AcquireLock(host_, getegid() + 1, Locks(), "instance-1.modem",
+                           "m", "f"));
+  // A second link would let its owner remove one name of a held file.
+  ASSERT_EQ(link(Lock("instance-1.modem").c_str(),
+                 (dir_.path() + "/second-link").c_str()),
+            0);
+  EXPECT_FALSE(AcquireLock(host_, getegid(), Locks(), "instance-1.modem",
+                           "m", "f"));
+  std::filesystem::remove(dir_.path() + "/second-link");
+  std::filesystem::remove(Lock("instance-1.modem"));
+  Symlink(Lock("instance-1.webrtc"), Lock("instance-1.modem"));
+  EXPECT_FALSE(AcquireLock(host_, getegid(), Locks(), "instance-1.modem",
+                           "m", "f"));
+}
+
+TEST_F(LocksTest, AcquireIsExclusiveInheritableAndNamesTheHolder) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  ASSERT_TRUE(Sync().problems.empty());
+  auto first = AcquireLock(host_, getegid(), Locks(), "instance-1.modem",
+                           "the modem of instance 1", "f.conf");
+  ASSERT_TRUE(first) << first.error();
+  EXPECT_EQ(fcntl(first->fd, F_GETFD) & FD_CLOEXEC, 0);
+  EXPECT_EQ(fcntl(first->fd, F_GETFL) & O_ACCMODE, O_RDONLY);
+  EXPECT_EQ(first->content, Sha(1) + "\n");
+  // The file is not written: no pid in it.
+  EXPECT_EQ(ReadFile(Lock("instance-1.modem")), Sha(1) + "\n");
+
+  auto second = AcquireLock(host_, getegid(), Locks(), "instance-1.modem",
+                            "the modem of instance 1", "f.conf");
+  ASSERT_FALSE(second);
+  EXPECT_NE(second.error().find("the modem of instance 1 is already in use "
+                                "by process " +
+                                std::to_string(getpid())),
+            std::string::npos)
+      << second.error();
+  EXPECT_NE(second.error().find("f.conf"), std::string::npos);
+
+  close(first->fd);
+  auto third = AcquireLock(host_, getegid(), Locks(), "instance-1.modem",
+                           "the modem of instance 1", "f.conf");
+  ASSERT_TRUE(third) << third.error();
+  close(third->fd);
+}
+
+TEST_F(LocksTest, HolderFromTheFlockTable) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  ASSERT_TRUE(Sync().problems.empty());
+  struct stat st {};
+  ASSERT_EQ(stat(Lock("instance-1.modem").c_str(), &st), 0);
+  EXPECT_EQ(LockHolder(host_, st.st_dev, st.st_ino), std::nullopt);
+  const int fd = Hold("instance-1.modem");
+  EXPECT_EQ(LockHolder(host_, st.st_dev, st.st_ino), getpid());
+  close(fd);
+  EXPECT_EQ(LockHolder(host_, st.st_dev, st.st_ino), std::nullopt);
+  // A table in the documented format.
+  host_.proc_locks = dir_.path() + "/locks-table";
+  WriteFile(host_.proc_locks,
+            "1: POSIX  ADVISORY  WRITE 11 00:2a:99 0 EOF\n"
+            "2: FLOCK  ADVISORY  WRITE 4242 fe:01:1234 0 EOF\n"
+            "2: -> FLOCK  ADVISORY  WRITE 4343 fe:01:1234 0 EOF\n");
+  EXPECT_EQ(LockHolder(host_, makedev(0xfe, 1), 1234), 4242);
+  EXPECT_EQ(LockHolder(host_, makedev(0, 0x2a), 99), std::nullopt);
+  host_.proc_locks = dir_.path() + "/missing";
+  EXPECT_EQ(LockHolder(host_, st.st_dev, st.st_ino), -1);
+}
+
+// ------------------------------------------------------------ Records
+
+class RecordTest : public LocksTest {
+ protected:
+  RecordTest() {
+    Activate(1, "A", "audio_device=hw:2,0");
+    EXPECT_TRUE(Sync().problems.empty());
+    auto loaded = LoadActivation(host_, 1);
+    EXPECT_TRUE(loaded && loaded->has_value());
+    a_ = **loaded;
+    instance_dir_ = host_.run_dir + "/instance-1";
+    MakeDir(instance_dir_, 0700);
+  }
+  std::string Record(const char* role) {
+    return instance_dir_ + "/activation." + role;
+  }
+  Activation a_;
+  std::string instance_dir_;
+};
+
+TEST_F(RecordTest, RecordsTheActivationAndThePid) {
+  ASSERT_TRUE(RecordActivation(host_, instance_dir_, Locks(), true, a_));
+  EXPECT_EQ(ReadFile(Record("modem")),
+            a_.sha256 + " " + std::to_string(getpid()) + "\n");
+  ASSERT_TRUE(RecordActivation(host_, instance_dir_, Locks(), false, a_));
+  EXPECT_EQ(ReadFile(Record("webrtc")),
+            a_.sha256 + " " + std::to_string(getpid()) + "\n");
+}
+
+TEST_F(RecordTest, RunningCounterpartWithAnotherActivationIsAnError) {
+  const int held = Hold("instance-1.modem");  // the modem runs: this pid
+  WriteFile(Record("modem"),
+            std::string(64, 'e') + " " + std::to_string(getpid()) + "\n",
+            0600);
+  auto r = RecordActivation(host_, instance_dir_, Locks(), false, a_);
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("runs with another version of " + a_.path),
+            std::string::npos)
+      << r.error();
+  EXPECT_NE(r.error().find("only while their instance is stopped"),
+            std::string::npos);
+  EXPECT_FALSE(std::filesystem::exists(Record("webrtc")));
+
+  // The same activation: fine.
+  WriteFile(Record("modem"),
+            a_.sha256 + " " + std::to_string(getpid()) + "\n", 0600);
+  EXPECT_TRUE(RecordActivation(host_, instance_dir_, Locks(), false, a_));
+  close(held);
+}
+
+TEST_F(RecordTest, StaleCounterpartRecordIsIgnored) {
+  // A record of a modem that no longer runs, or of another process than the
+  // one holding the lock now (it has not written its record yet).
+  WriteFile(Record("modem"), std::string(64, 'e') + " 1\n", 0600);
+  EXPECT_TRUE(RecordActivation(host_, instance_dir_, Locks(), false, a_));
+  const int held = Hold("instance-1.modem");
+  EXPECT_TRUE(RecordActivation(host_, instance_dir_, Locks(), false, a_));
+  close(held);
+}
+
+}  // namespace
+}  // namespace cuttlefish::dispatch

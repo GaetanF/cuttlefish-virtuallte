@@ -1,12 +1,14 @@
-# Checks the release dispatchers (docs/activation.md, "Build"):
+# Checks the release dispatchers and cuttlefish-virtuallte-sync
+# (docs/activation.md, "Build"):
 # - their only dynamic dependencies are glibc's (libc, libm, the dynamic
 #   loader): libstdc++ and libgcc are linked statically;
 # - they contain no CFVL_TEST_ string, so no test seam was compiled in. The
 #   test build TEST_BINARY must contain one, which shows the check works.
 #
-#   cmake -DMODEM=<path> -DWEBRTC=<path> -DTEST_BINARY=<path> -P <this file>
+#   cmake -DMODEM=<path> -DWEBRTC=<path> -DSYNC=<path> -DTEST_BINARY=<path> \
+#     -P <this file>
 
-foreach(binary IN ITEMS "${MODEM}" "${WEBRTC}")
+foreach(binary IN ITEMS "${MODEM}" "${WEBRTC}" "${SYNC}")
   execute_process(COMMAND readelf -d "${binary}"
     OUTPUT_VARIABLE dynamic RESULT_VARIABLE result)
   if(NOT result EQUAL 0)

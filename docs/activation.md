@@ -30,9 +30,11 @@ Sources: `src/dispatch/`. Format of the compatibility manifest:
 | `/usr/lib/cuttlefish-virtuallte/dispatch/modem_simulator` | dispatcher for the modem; the farm's `bin/modem_simulator` links to it |
 | `/usr/lib/cuttlefish-virtuallte/dispatch/webRTC` | dispatcher for webRTC; the farm's `bin/webRTC` links to it |
 | `/usr/lib/cuttlefish-virtuallte/bin/modem_simulator`, `.../bin/webRTC` | our binaries; must be regular files (not links) |
+| `/usr/lib/cuttlefish-virtuallte/dispatch/cuttlefish-virtuallte-sync` | the root-only tool that makes the lock files match the activation files ("Locks") |
 | `/usr/lib/cuttlefish-virtuallte/compat/manifest.json` | the compatibility manifest |
-| `/etc/cuttlefish-virtuallte/instance-<N>.conf` | activation files, written by the administrator or the management CLI |
+| `/etc/cuttlefish-virtuallte/instance-<N>.conf` | activation files, written by root (the administrator or the management CLI) |
 | `/run/cuttlefish-virtuallte/` | runtime root: `root:cuttlefish-virtuallte`, mode 1770 (tmpfiles.d) |
+| `/run/cuttlefish-virtuallte/locks/` | lock files: `root:root`, mode 0755 (tmpfiles.d); the files `root:cuttlefish-virtuallte`, mode 0640, made by `cuttlefish-virtuallte-sync` |
 
 `/usr/lib/cuttlefish-virtuallte` is the build-time constant `CFVL_PREFIX`
 (CMake cache variable of the same name).
@@ -153,7 +155,8 @@ In this order; the first failure is reported and nothing is executed.
    an unqualified one (one WARNING line).
 7. The runtime directory (below).
 8. Our binary is an executable regular file.
-9. The locks (below).
+9. The locks (below), and the activation they record.
+10. The activation record (below).
 
 These cover every configuration error webRTC and the modem would raise at
 startup (`docs/webrtc-patch.md`, "Configuration errors";
@@ -218,23 +221,115 @@ audio device or socket:
 
 | Program | Lock file under `/run/cuttlefish-virtuallte/locks/` | Covers |
 |---|---|---|
-| modem | `instance-<N>.modem` | the instance's modem |
-| modem | `mbim-<major>:<minor>` | the MBIM device, by device number: two links to one device collide |
-| webRTC | `instance-<N>.webrtc` | the instance's webRTC, and its call state socket path in `instance-<N>/` |
-| webRTC | `alsa-<card id>` | the sound card, by its id (`/proc/asound/card<i>/id`): every name of one card collides |
-| webRTC | `audio-socket-<16 hex>` | the audio socket: the first 16 hex digits of the SHA-256 of its canonical path (directory resolved when it exists) |
+| modem | `instance-<N>.modem` | the instance's modem; holds the SHA-256 of the activation file it was made for |
+| modem | `mbim-<key of mbim_device>` | the MBIM device, by `mbim_device` as written (without `/dev/`) |
+| webRTC | `instance-<N>.webrtc` | the instance's webRTC, and its call state socket path in `instance-<N>/`; holds the same SHA-256 |
+| webRTC | `audio-alsa-<key of the card>` | the sound card, by `audio_device`'s card as written (`hw:CARD=Modem,DEV=1`: `Modem`) |
+| webRTC | `audio-socket-<key of audio_socket>` | the audio socket, by `audio_socket` as written |
 
-- `locks/` is created when missing with group `cuttlefish-virtuallte` and
-  mode 1770 (an existing one must have them); lock files with that group and
-  mode 0660, so users of the group can lock each other's files. An existing
-  lock file is opened without `O_CREAT` (`fs.protected_regular` refuses
-  `O_CREAT` on another user's file in a sticky directory).
-- The lock descriptors are **not** close-on-exec: the program inherits them
-  and holds the locks until it exits; a crash releases them. The holder's
-  pid (the dispatcher's, which the program keeps) is written into the file.
-- A held lock is an error naming the resource, the lock file and, when the
-  file holds one, the holder's pid.
+The key of a value keeps `A`-`Z`, `a`-`z`, `0`-`9`, `.` and `-`, and writes
+every other byte as `_` and two hex digits (`cuttlefish-virtuallte/356938035643809`:
+`cuttlefish-virtuallte_2f356938035643809`), so two values never share a
+key; a key longer than 160 bytes is `sha256-<SHA-256 of the value>`.
+
+### Who makes them: cuttlefish-virtuallte-sync
+
+Lock files are **root's**. `cuttlefish-virtuallte-sync` (root only, no
+arguments; `SyncLocks()` in `src/dispatch/sync.h`, which the management CLI
+and the package's postinst call) makes them match the activation files:
+
+1. It checks every activation file with `ValidateActivations()` (below).
+   Any problem: it changes nothing and exits 1.
+2. For every activation it creates `instance-<N>.modem` and
+   `instance-<N>.webrtc` holding the file's SHA-256, and the device and audio
+   lock files, as `root:cuttlefish-virtuallte`, mode 0640. A lock file that
+   is not so (owner, group, mode, a link, more than one name) is replaced.
+3. An instance whose activation was added, changed or removed since the last
+   sync gets its instance lock files rewritten or removed, **unless one of
+   them is held**: the instance runs, which is reported (exit 1) and nothing
+   of that instance changes.
+4. A lock file no activation names is removed, unless it is held (it is
+   then kept, and reported).
+
+Files are written whole and renamed into place, and a lock file is replaced
+or removed only while the sync holds its lock. One sync runs at a time (it
+locks the lock directory). It never changes an activation file. Exit status:
+0, or 1 with one `cuttlefish-virtuallte-sync: ERROR: <what>. Fix: <how>`
+line per problem on stderr; what it did is on stdout.
+
+### How a dispatcher takes them
+
+- `locks/` must exist, not be a link, and be `root:root` with mode 0755: a
+  dispatcher never creates it (tmpfiles.d does, at boot).
+- A lock file is opened read-only, without following a link, and **not**
+  close-on-exec: the program inherits the descriptor and holds the lock
+  until it exits; a crash releases it. It must be a regular file with one
+  name, `root:cuttlefish-virtuallte`, mode 0640. A missing one means the
+  activation was not synced: an error asking to run
+  `cuttlefish-virtuallte-sync` as root.
+- After `flock`, the file at the path must still be the one locked (device
+  and inode): if the sync replaced it meanwhile, the dispatcher starts over,
+  at most 8 times, then fails.
+- The instance lock must hold the SHA-256 of the activation file the
+  dispatcher read: otherwise the file changed since the last sync, an
+  error.
+- A held lock is an error naming the resource, the lock file, the activation
+  file and the holder's pid, read from `/proc/locks` (nothing is written
+  into lock files).
 - The instance lock is taken first, then the resource lock.
+
+### Trust model
+
+- Only root creates, changes and removes activation files
+  (`/etc/cuttlefish-virtuallte`, root's, files `root:root` 0644) and lock
+  files (`locks/`, `root:root` 0755).
+- A member of the group `cuttlefish-virtuallte` can open and lock every lock
+  file (group read), but cannot create, remove, rename or write one: a group
+  member cannot remove another's locks, or replace one under its holder.
+  `dispatch_root_test` checks this with root's real owners and an
+  unprivileged member.
+- Users outside the group cannot open the lock files, nor reach
+  `/run/cuttlefish-virtuallte`.
+
+### What the locks do not see
+
+Device and audio locks are keyed by the activation's values **as written**,
+because only root makes lock files and a dispatcher cannot make one for the
+device number it finds. Two names of one device are caught by the sync,
+which compares device numbers (`mbim_device`), card ids (`audio_device`) and
+canonical paths (`audio_socket`) of the devices present when it runs. So:
+
+- name MBIM modems by their by-serial udev link
+  (`/dev/cuttlefish-virtuallte/<serial>`) and sound cards by id
+  (`hw:CARD=<id>`): those follow the device across re-plugs;
+- after re-plugging a modem or a sound card, or changing a link an
+  activation names, run `cuttlefish-virtuallte-sync` again: a name that
+  came to mean another instance's device after the last sync is not seen.
+
+## Changing an activation
+
+**An activation file is created, changed or removed only while its instance
+is stopped.** The two programs of an instance decide independently, each
+when run_cvd starts it, whether the instance is activated; an activation
+changed in between would leave one native and the other activated.
+
+What enforces or reveals it:
+
+- `cuttlefish-virtuallte-sync` refuses to apply an added, changed or removed
+  activation while the instance's lock files are held, and reports it on
+  every run until the instance stops. The management CLI writes activations
+  through it.
+- A file changed in `/etc` without a sync is refused by the activated
+  dispatchers (the instance lock records another SHA-256), and a file
+  created without a sync has no lock files: both are errors at start.
+- Each activated dispatcher records the activation's SHA-256 and its pid in
+  `/run/cuttlefish-virtuallte/instance-<N>/activation.modem` or
+  `activation.webrtc`. If the other program's record names the process that
+  holds the other program's instance lock (it runs) and another SHA-256,
+  the dispatcher fails.
+- Not seen: an activation file removed by root, without a sync, between the
+  two programs' starts. The program started first is activated and the
+  other native; a native program leaves no trace to compare with.
 
 ## Errors
 
@@ -272,9 +367,13 @@ cuttlefish-virtuallte <program> dispatcher: WARNING: the official host tools und
 | unqualified host without `allow_unqualified_host=true` | the four SHA-256, the farm fingerprint, the key to set |
 | run dir missing, a link, not a directory, wrong owner, group or mode | the path, what it has, what it needs |
 | instance dir not a directory, a link, wrong owner or mode; state socket dir rules | the path, what it has, what it needs |
-| locks dir wrong group or mode, a link; lock file not a regular file or unopenable | the path |
 | our binary not an executable regular file | its path |
-| lock held | the resource, the lock file, the holder's pid |
+| locks dir missing, a link, not a directory, wrong owner, group or mode | the path, what it has, what it needs, tmpfiles |
+| lock file missing (activation not synced) | the lock file, the resource, the activation file, `cuttlefish-virtuallte-sync` |
+| lock file unopenable (user outside the group), not as the sync makes it, or replaced 8 times while being taken | the lock file, the resource, `cuttlefish-virtuallte-sync` |
+| instance lock records another activation (changed since the last sync) | the activation file, the lock file, `cuttlefish-virtuallte-sync` |
+| lock held | the resource, the lock file, the activation file, the holder's pid |
+| the other program of the instance runs with another activation | both SHA-256, the other program's pid |
 | `execve` failed | the path and the reason |
 
 ## Validating all activation files (management CLI)
@@ -285,19 +384,22 @@ every `instance-<N>.conf` together and returns one message per problem:
 - a file that does not load (as above), or whose name has a malformed
   number (`instance-01.conf`: such a file is never read by a dispatcher);
 - a `user` that does not exist or lacks the group `cuttlefish-virtuallte`;
-- two files naming the same MBIM device (by device number when it resolves,
-  by path otherwise), the same sound card (by card id when it exists, by the
-  card as written otherwise) or the same audio socket (by canonical path).
+- two files naming the same MBIM device (by path as written, and by device
+  number when it resolves), the same sound card (by card id when it exists,
+  by the card as written otherwise) or the same audio socket (by canonical
+  path).
 
-The locks enforce the same at run time; the validator reports it before
-anything starts.
+`cuttlefish-virtuallte-sync` runs it first and changes nothing when it
+reports anything. At run time the locks catch two instances of the same
+value as written; the validator, at sync time, the other names of one
+device ("What the locks do not see").
 
 ## Build
 
 - C++20, our code only, linked with `-static-libstdc++ -static-libgcc`;
   glibc stays dynamic. `dispatch_release_test` checks that the release
-  dispatchers need nothing but `libc.so.6`, `libm.so.6` and the dynamic
-  loader. No GLib, libmbim, jsoncpp, fmt or Abseil: the JSON reader
+  dispatchers and sync tool need nothing but `libc.so.6`, `libm.so.6` and
+  the dynamic loader. No GLib, libmbim, jsoncpp, fmt or Abseil: the JSON reader
   (`src/dispatch/json.cpp`) and SHA-256 (`src/dispatch/sha256.cpp`) are
   ours.
 - Native mode reads the environment, `farm.json` and the activation file's
@@ -305,15 +407,22 @@ anything starts.
   Activated mode also hashes the four official binaries (about 190 MB/s on
   the arm64 build host: some 0.3 s for 60 MB of official binaries) and
   reads the instance configuration. No network, no waiting.
-- CMake targets: `cfvl_dispatch` (library), `dispatch-modem` and
-  `dispatch-webrtc` (files `dispatch/modem_simulator` and `dispatch/webRTC`
-  in the build tree), `compat-manifest` (`compat/manifest.json`).
+- CMake targets: `cfvl_dispatch` (library), `dispatch-modem`,
+  `dispatch-webrtc` and `dispatch-sync` (files `dispatch/modem_simulator`,
+  `dispatch/webRTC` and `dispatch/cuttlefish-virtuallte-sync` in the build
+  tree; the same link rules), `compat-manifest` (`compat/manifest.json`).
 
 ## Tests
 
-`dispatch_unit_test` (in process) and `dispatch_exec_test` (the dispatcher
-binaries, started as run_cvd starts them) run unprivileged in the build
-containers. The exec tests use a fake farm, copies of `dispatch_fake_program`
+`dispatch_unit_test` and `dispatch_locks_test` (in process) and
+`dispatch_exec_test` (the dispatcher binaries, started as run_cvd starts
+them) run unprivileged in the build containers; there the owners root has
+on a host (lock directory, lock files, run directory) are the test's own
+user and group. `dispatch_root_test` (ctest label `root`) runs as root, in
+the second pass of `scripts/test.sh`: the sync makes `root`-owned lock files
+with real `chown`, a child that drops to an unprivileged uid in the group
+locks them but cannot remove, rename, create or write one, a child outside
+the group cannot open them, and the sync tool refuses any uid but 0. The exec tests use a fake farm, copies of `dispatch_fake_program`
 as the official binaries and ours (a compiled program that dumps its
 executable, argv, environment and descriptors: a script would have its
 `argv[0]` replaced by the kernel and descriptors of the shell), and a fake
@@ -322,7 +431,8 @@ and prefix under a temporary directory.
 
 Those paths, the required owners, the group id and the user name come from
 `CFVL_TEST_*` variables, read only by the **test builds** of the dispatchers
-(`test-dispatch-modem`, `test-dispatch-webrtc`, compiled with
-`CFVL_DISPATCH_TEST_SEAMS`). The release dispatchers contain no code that
-reads them: `dispatch_release_test` checks that their files contain no
-`CFVL_TEST_` string (and that the test build does).
+(`test-dispatch-modem`, `test-dispatch-webrtc`, `test-dispatch-sync`,
+compiled with `CFVL_DISPATCH_TEST_SEAMS`, `src/dispatch/test_host.h`). The
+release dispatchers and sync tool contain no code that reads them:
+`dispatch_release_test` checks that their files contain no `CFVL_TEST_`
+string (and that the test build does).

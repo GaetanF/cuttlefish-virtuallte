@@ -1,7 +1,23 @@
 #!/bin/bash
 # Runs inside a cfvl-build or cfvl-test image (see scripts/test.sh). Source in
 # /src (read-only), build tree and reports in /out.
+#
+#   container-test.sh        builds, then runs every test but those labelled
+#                            "root", as the calling user
+#   container-test.sh root   runs the tests labelled "root" in the build tree
+#                            the first pass left, as root (ctest-root.log)
 set -euo pipefail
+
+if [[ "${1:-}" == root ]]; then
+  if [[ "$(id -u)" != 0 ]]; then
+    echo "container-test.sh root: must run as root" >&2
+    exit 1
+  fi
+  export GTEST_OUTPUT=xml:/out/gtest/
+  cd /out/build
+  ctest --output-on-failure -L root 2>&1 | tee /out/ctest-root.log
+  exit "${PIPESTATUS[0]}"
+fi
 
 # The release build flags (scripts/container-build.sh): the tests check the
 # code as it is shipped.
@@ -31,6 +47,6 @@ dpkg-query -W > /out/packages.txt
 rm -rf /out/gtest
 export GTEST_OUTPUT=xml:/out/gtest/
 cd /out/build
-ctest --output-on-failure -j "${CFVL_TEST_JOBS:-$(nproc)}" 2>&1 \
+ctest --output-on-failure -LE root -j "${CFVL_TEST_JOBS:-$(nproc)}" 2>&1 \
   | tee /out/ctest.log
 exit "${PIPESTATUS[0]}"

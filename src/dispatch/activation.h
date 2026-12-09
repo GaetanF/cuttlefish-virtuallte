@@ -42,6 +42,9 @@ struct Activation {
   std::string audio;  // audio_socket or audio_device, as written
   bool sandbox = true;
   bool allow_unqualified_host = false;
+  // SHA-256 of the file's bytes (LoadActivation): what the sync tool
+  // records in the instance's lock files.
+  std::string sha256;
 };
 
 inline constexpr size_t kMaxSocketPathLength = 107;  // sun_path minus NUL
@@ -75,11 +78,17 @@ tl::expected<MbimDevice, std::string> ResolveMbimDevice(const Activation& a);
 // which ParseActivation has checked has no ".", ".." or empty component.
 std::string CanonicalSocketPath(const std::string& path);
 
+// The instance numbers of the activation files under host.etc_dir, sorted.
+// A file named instance-<something else>.conf (instance-01.conf) is a
+// problem; a directory that does not exist has none.
+std::vector<int> ActivationInstances(const Host& host,
+                                     std::vector<std::string>* problems);
+
 // Checks every activation file under host.etc_dir together, for the
 // management CLI: each file must load; its user must exist and have the
 // cuttlefish-virtuallte group; no two may name the same MBIM device (by
-// device number when it exists, by path otherwise), the same sound card, or
-// the same audio socket. Returns one message per problem, empty when all is
+// path, and by device number when it exists), the same sound card, or the
+// same audio socket. Returns one message per problem, empty when all is
 // well.
 std::vector<std::string> ValidateActivations(const Host& host);
 

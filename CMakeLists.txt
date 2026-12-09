@@ -234,8 +234,10 @@ add_library(cfvl_dispatch STATIC
   src/dispatch/files.cpp
   src/dispatch/host.cpp
   src/dispatch/json.cpp
+  src/dispatch/locks.cpp
   src/dispatch/runtime.cpp
-  src/dispatch/sha256.cpp)
+  src/dispatch/sha256.cpp
+  src/dispatch/sync.cpp)
 target_include_directories(cfvl_dispatch
   PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_include_directories(cfvl_dispatch
@@ -246,15 +248,21 @@ target_link_libraries(cfvl_dispatch
   PUBLIC cfvl_instance_env)
 cfvl_warnings_strict(cfvl_dispatch)
 
-# cfvl_dispatcher(<target> <role> <output dir> [definitions...]): one
-# dispatcher binary, named as the program it stands for.
+# cfvl_dispatcher(<target> <role> <name> <output dir> [definitions...]): one
+# dispatcher binary, named as the program it stands for; role "sync" builds
+# cuttlefish-virtuallte-sync, which shares the dispatchers' code and rules.
 function(cfvl_dispatcher target role name dir)
-  add_executable(${target} src/dispatch/main.cpp)
+  if(role STREQUAL "sync")
+    add_executable(${target} src/dispatch/sync_main.cpp)
+    target_compile_definitions(${target} PRIVATE ${ARGN})
+  else()
+    add_executable(${target} src/dispatch/main.cpp)
+    target_compile_definitions(${target} PRIVATE CFVL_DISPATCH_ROLE=${role}
+      ${ARGN})
+  endif()
   set_target_properties(${target} PROPERTIES
     OUTPUT_NAME ${name}
     RUNTIME_OUTPUT_DIRECTORY ${dir})
-  target_compile_definitions(${target} PRIVATE CFVL_DISPATCH_ROLE=${role}
-    ${ARGN})
   target_link_libraries(${target} PRIVATE cfvl_copts cfvl_dispatch)
   target_link_options(${target} PRIVATE -static-libstdc++ -static-libgcc)
   cfvl_warnings_strict(${target})
@@ -263,6 +271,9 @@ endfunction()
 cfvl_dispatcher(dispatch-modem 0 modem_simulator
   ${CMAKE_CURRENT_BINARY_DIR}/dispatch)
 cfvl_dispatcher(dispatch-webrtc 1 webRTC
+  ${CMAKE_CURRENT_BINARY_DIR}/dispatch)
+# The root-only tool that makes the lock files (src/dispatch/sync.h).
+cfvl_dispatcher(dispatch-sync sync cuttlefish-virtuallte-sync
   ${CMAKE_CURRENT_BINARY_DIR}/dispatch)
 
 # The compatibility manifest (docs/compatibility.md), generated from the
@@ -405,6 +416,8 @@ if(BUILD_TESTING)
     ${CFVL_TEST_DISPATCH_DIR} CFVL_DISPATCH_TEST_SEAMS)
   cfvl_dispatcher(test-dispatch-webrtc 1 webRTC
     ${CFVL_TEST_DISPATCH_DIR} CFVL_DISPATCH_TEST_SEAMS)
+  cfvl_dispatcher(test-dispatch-sync sync cuttlefish-virtuallte-sync
+    ${CFVL_TEST_DISPATCH_DIR} CFVL_DISPATCH_TEST_SEAMS)
 
   # Stands for the official binaries and ours in the dispatcher tests: dumps
   # its argv, environment and descriptors.
@@ -440,6 +453,17 @@ if(BUILD_TESTING)
   target_compile_definitions(dispatch_crosscheck_test PRIVATE
     CFVL_COMPAT_MANIFEST="${CMAKE_CURRENT_BINARY_DIR}/compat/manifest.json")
 
+  # The lock files, the sync step and the activation records, unprivileged.
+  cfvl_dispatch_test(dispatch_locks_test)
+
+  # The same with root's real owners: run as root, in the second pass of
+  # scripts/test.sh (label "root"; the first pass excludes it).
+  cfvl_dispatch_test(dispatch_root_test)
+  add_dependencies(dispatch_root_test test-dispatch-sync)
+  target_compile_definitions(dispatch_root_test PRIVATE
+    CFVL_TEST_DISPATCH_SYNC="$<TARGET_FILE:test-dispatch-sync>")
+  set_tests_properties(dispatch_root_test PROPERTIES LABELS root)
+
   cfvl_dispatch_test(dispatch_exec_test)
   add_dependencies(dispatch_exec_test
     test-dispatch-modem test-dispatch-webrtc dispatch_fake_program
@@ -456,6 +480,7 @@ if(BUILD_TESTING)
     COMMAND ${CMAKE_COMMAND}
       -DMODEM=$<TARGET_FILE:dispatch-modem>
       -DWEBRTC=$<TARGET_FILE:dispatch-webrtc>
+      -DSYNC=$<TARGET_FILE:dispatch-sync>
       -DTEST_BINARY=$<TARGET_FILE:test-dispatch-modem>
       -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check-release-dispatchers.cmake)
 

@@ -42,7 +42,11 @@
 
 #include <gtest/gtest.h>
 
+#include "dispatch/activation.h"
+#include "dispatch/host.h"
+#include "dispatch/locks.h"
 #include "dispatch/sha256.h"
+#include "dispatch/sync.h"
 #include "dispatch/unittest/test_util.h"
 
 namespace cuttlefish::dispatch {
@@ -150,6 +154,7 @@ class DispatchExecTest : public ::testing::Test {
     MakeDir(Etc(), 0755);
     MakeDir(root_ + "/run", 0755);
     MakeDir(Run(), 01770);
+    MakeDir(Run() + "/locks", 0755);
     Symlink("/dev/null", Dev() + "/cuttlefish-virtuallte/SER1");
     Symlink("/dev/null", Dev() + "/cuttlefish-virtuallte/SER1-alias");
     Symlink("/dev/zero", Dev() + "/cuttlefish-virtuallte/SER2");
@@ -186,8 +191,42 @@ class DispatchExecTest : public ::testing::Test {
     chmod(to.c_str(), 0755);
   }
 
-  void Activate(int n, const std::string& text) {
+  // What the dispatchers' test seams give them (Env).
+  Host SeamHost() {
+    Host host = ReleaseHost();
+    host.etc_dir = Etc();
+    host.run_dir = Run();
+    host.prefix = Prefix();
+    host.dev_dir = Dev();
+    host.proc_dir = root_ + "/proc";
+    host.etc_owner = geteuid();
+    host.run_owner = geteuid();
+    host.root_gid = getegid();
+    host.group_id = []() -> std::optional<gid_t> { return getegid(); };
+    host.user_info = [](const std::string& name) {
+      UserInfo info;
+      info.exists = info.in_group = name == "tester";
+      return info;
+    };
+    return host;
+  }
+
+  // cuttlefish-virtuallte-sync, as root runs it after changing activations.
+  SyncResult Sync() { return SyncLocks(SeamHost()); }
+
+  // Writes the activation file without syncing.
+  void WriteActivation(int n, const std::string& text) {
     WriteFile(Etc() + "/instance-" + std::to_string(n) + ".conf", text);
+  }
+
+  // Writes the activation file and syncs, as the management CLI does.
+  void Activate(int n, const std::string& text) {
+    WriteActivation(n, text);
+    Sync();
+  }
+
+  std::string MbimLock(const char* name = "SER1") {
+    return "mbim-cuttlefish-virtuallte_2f" + std::string(name);
   }
 
   std::string Mbim(const char* name = "SER1") {
@@ -218,6 +257,7 @@ class DispatchExecTest : public ::testing::Test {
         "CFVL_TEST_PROC_DIR=" + root_ + "/proc",
         "CFVL_TEST_ETC_OWNER=" + std::to_string(geteuid()),
         "CFVL_TEST_RUN_OWNER=" + std::to_string(geteuid()),
+        "CFVL_TEST_ROOT_GID=" + std::to_string(getegid()),
         "CFVL_TEST_GROUP_GID=" + std::to_string(getegid()),
         "CFVL_TEST_USER_NAME=tester",
         "CFVL_DUMP_FILE=" + DumpPath(tag),
@@ -474,7 +514,7 @@ TEST_F(DispatchExecTest, NativeModemIsTheOfficialBinaryUnchanged) {
   }
   EXPECT_EQ(fds, (std::set<int>{0, 1, 2, 7, 9}));
   EXPECT_FALSE(std::filesystem::exists(Run() + "/instance-1"));
-  EXPECT_FALSE(std::filesystem::exists(Run() + "/locks"));
+  EXPECT_TRUE(std::filesystem::is_empty(Run() + "/locks"));
 }
 
 TEST_F(DispatchExecTest, NativeWebRtcIsTheOfficialBinaryUnchanged) {
@@ -532,7 +572,7 @@ TEST_F(DispatchExecTest, ModemWithAudioSocket) {
   EXPECT_EQ(dump->argv, ModemArgv());
   EXPECT_EQ(dump->env,
             Expected(env, kScrubbed, {"MODEM_MBIM_DEVICE=/dev/null"}));
-  ExpectFds(*dump, {"instance-1.modem", "mbim-1:3"});
+  ExpectFds(*dump, {"instance-1.modem", MbimLock()});
   struct stat st {};
   ASSERT_EQ(lstat((Run() + "/instance-1").c_str(), &st), 0);
   EXPECT_EQ(st.st_mode & 07777, 0700u);
@@ -551,7 +591,7 @@ TEST_F(DispatchExecTest, ModemWithAudioDeviceAndNoSandbox) {
                      {"MODEM_MBIM_DEVICE=/dev/null",
                       "MODEM_CALL_AUDIO_STATE_SOCKET=" + StateSocket(1),
                       "CFVL_MODEM_SANDBOX=off"}));
-  ExpectFds(*dump, {"instance-1.modem", "mbim-1:3"});
+  ExpectFds(*dump, {"instance-1.modem", MbimLock()});
 }
 
 TEST_F(DispatchExecTest, WebRtcWithAudioSocket) {
@@ -566,8 +606,7 @@ TEST_F(DispatchExecTest, WebRtcWithAudioSocket) {
   const std::string socket = root_ + "/virtuallte/audio.sock";
   EXPECT_EQ(dump->env,
             Expected(env, kScrubbed, {"MODEM_AUDIO_SOCKET=" + socket}));
-  ExpectFds(*dump, {"instance-1.webrtc",
-                    "audio-socket-" + Sha256Hex(socket).substr(0, 16)});
+  ExpectFds(*dump, {"instance-1.webrtc", "audio-socket-" + LockKey(socket)});
 }
 
 TEST_F(DispatchExecTest, WebRtcWithAudioDevice) {
@@ -582,7 +621,7 @@ TEST_F(DispatchExecTest, WebRtcWithAudioDevice) {
             Expected(env, kScrubbed,
                      {"MODEM_AUDIO_DEVICE=hw:Modem,0",
                       "MODEM_CALL_AUDIO_STATE_SOCKET=" + StateSocket(1)}));
-  ExpectFds(*dump, {"instance-1.webrtc", "alsa-Modem"});
+  ExpectFds(*dump, {"instance-1.webrtc", "audio-alsa-Modem"});
 }
 
 TEST_F(DispatchExecTest, UnqualifiedHostWarnsOnceWhenAllowed) {
@@ -825,7 +864,7 @@ TEST_F(DispatchExecTest, MissingOurBinary) {
 
 TEST_F(DispatchExecTest, RunDirMissing) {
   Activate(1, SocketActivation());
-  std::filesystem::remove(Run());
+  std::filesystem::remove_all(Run());
   ExpectError(Run(ModemArgv(), Env(1, "t")), {Run(), "tmpfiles"}, "t");
 }
 
@@ -863,19 +902,24 @@ TEST_F(DispatchExecTest, InstanceDirIsALink) {
 
 TEST_F(DispatchExecTest, LocksAreHeldAcrossExecAndReleasedAtExit) {
   Activate(1, SocketActivation());
+  const std::string recorded = ReadFile(Run() + "/locks/instance-1.modem");
   Child child = Start(ModemArgv(), Env(1, "held"), /*keep_running=*/true);
   auto dump = AwaitDump("held");
   ASSERT_TRUE(dump);
   EXPECT_EQ(dump->exe, Prefix() + "/bin/modem_simulator");
-  // The dispatcher's pid is the program's: exec keeps it.
-  EXPECT_EQ(ReadFile(Run() + "/locks/instance-1.modem"),
-            std::to_string(child.pid) + "\n");
+  // The lock files are not written; the activation record names the
+  // dispatcher's pid, which exec keeps.
+  EXPECT_EQ(ReadFile(Run() + "/locks/instance-1.modem"), recorded);
+  const std::string sha = *Sha256File(Etc() + "/instance-1.conf");
+  EXPECT_EQ(recorded, sha + "\n");
+  EXPECT_EQ(ReadFile(Run() + "/instance-1/activation.modem"),
+            sha + " " + std::to_string(child.pid) + "\n");
   EXPECT_FALSE(LockIsFree("instance-1.modem"));
-  EXPECT_FALSE(LockIsFree("mbim-1:3"));
+  EXPECT_FALSE(LockIsFree(MbimLock()));
   Result r = Wait(child);
   EXPECT_EQ(r.status, 0) << r.stderr_text;
   EXPECT_TRUE(LockIsFree("instance-1.modem"));
-  EXPECT_TRUE(LockIsFree("mbim-1:3"));
+  EXPECT_TRUE(LockIsFree(MbimLock()));
 }
 
 TEST_F(DispatchExecTest, SameInstanceTwice) {
@@ -885,7 +929,7 @@ TEST_F(DispatchExecTest, SameInstanceTwice) {
   ExpectError(Run(ModemArgv(), Env(1, "second")),
               {"the modem of instance 1 is already in use by process " +
                    std::to_string(first.pid),
-               "instance-1.modem"},
+               "instance-1.modem", Etc() + "/instance-1.conf"},
               "second");
   // webRTC has its own lock: it can run alongside the modem.
   Result w = Run(WebRtcArgv(), Env(1, "webrtc"));
@@ -907,47 +951,78 @@ TEST_F(DispatchExecTest, SameWebRtcInstanceTwiceCoversTheStateSocket) {
   Wait(first);
 }
 
-TEST_F(DispatchExecTest, SameMbimDeviceThroughTwoLinks) {
+TEST_F(DispatchExecTest, SameMbimDeviceOfTwoInstances) {
   Activate(1, SocketActivation());
-  Activate(2, "user=tester\n" + Mbim("SER1-alias") + "audio_socket=" + root_ +
-                  "/virtuallte/other.sock\nallow_unqualified_host=true\n");
   Child first = Start(ModemArgv(), Env(1, "first"), true);
   ASSERT_TRUE(AwaitDump("first"));
+  // The same device as written: the lock collides at run time.
+  const std::string second_socket =
+      "audio_socket=" + root_ + "/virtuallte/other.sock\n"
+      "allow_unqualified_host=true\n";
+  Activate(2, "user=tester\n" + Mbim("SER1") + second_socket);
+  // Sync refused the second activation (the same device), so it has no
+  // lock files.
   ExpectError(Run(ModemArgv(), Env(2, "second")),
-              {"the MBIM device 1:3", "SER1-alias -> /dev/null",
-               "already in use by process " + std::to_string(first.pid)},
+              {"instance-2.modem", "has not been synced",
+               "run cuttlefish-virtuallte-sync as root"},
               "second");
   Wait(first);
-  Result again = Run(ModemArgv(), Env(2, "again"));
-  EXPECT_EQ(again.status, 0) << again.stderr_text;
 }
 
-TEST_F(DispatchExecTest, SameSoundCardUnderTwoNames) {
+TEST_F(DispatchExecTest, DuplicateResourcesAreRefusedBySync) {
   Activate(1, DeviceActivation("2"));
-  Activate(2, "user=tester\n" + Mbim("SER2") +
-                  "audio_device=plughw:CARD=Modem,DEV=1\n"
-                  "allow_unqualified_host=true\n");
-  Child first = Start(WebRtcArgv(), Env(1, "first"), true);
-  ASSERT_TRUE(AwaitDump("first"));
-  ExpectError(Run(WebRtcArgv(), Env(2, "second")),
-              {"the sound card Modem", "already in use by process " +
-                                           std::to_string(first.pid)},
-              "second");
-  Wait(first);
+  for (const std::string& text :
+       {"user=tester\n" + Mbim("SER1-alias") + "audio_device=hw:3\n",
+        "user=tester\n" + Mbim("SER2") +
+            "audio_device=plughw:CARD=Modem,DEV=1\n"}) {
+    WriteActivation(2, text + "allow_unqualified_host=true\n");
+    SyncResult r = Sync();
+    ASSERT_FALSE(r.problems.empty()) << text;
+    EXPECT_NE(r.problems[0].find(Etc() + "/instance-2.conf"),
+              std::string::npos)
+        << r.problems[0];
+    EXPECT_FALSE(std::filesystem::exists(Run() + "/locks/instance-2.modem"));
+    ExpectError(Run(ModemArgv(), Env(2, "second")), {"has not been synced"},
+                "second");
+  }
 }
 
-TEST_F(DispatchExecTest, SameAudioSocketThroughALink) {
-  Symlink(root_ + "/virtuallte", root_ + "/virtuallte-link");
+TEST_F(DispatchExecTest, ActivationChangedWithoutSync) {
   Activate(1, SocketActivation());
-  Activate(2, "user=tester\n" + Mbim("SER2") + "audio_socket=" + root_ +
-                  "/virtuallte-link/audio.sock\nallow_unqualified_host=true\n");
-  Child first = Start(WebRtcArgv(), Env(1, "first"), true);
-  ASSERT_TRUE(AwaitDump("first"));
-  ExpectError(Run(WebRtcArgv(), Env(2, "second")),
-              {"the audio socket " + root_ + "/virtuallte/audio.sock",
-               "already in use"},
-              "second");
-  Wait(first);
+  WriteActivation(1, DeviceActivation());
+  for (bool modem : {true, false}) {
+    ExpectError(Run(modem ? ModemArgv() : WebRtcArgv(), Env(1, "t")),
+                {Etc() + "/instance-1.conf",
+                 "is not the activation cuttlefish-virtuallte-sync last "
+                 "recorded for instance 1",
+                 "run cuttlefish-virtuallte-sync as root"},
+                "t");
+    EXPECT_TRUE(LockIsFree("instance-1.modem"));
+    EXPECT_TRUE(LockIsFree("instance-1.webrtc"));
+  }
+  ASSERT_TRUE(Sync().problems.empty());
+  EXPECT_EQ(Run(ModemArgv(), Env(1, "m")).status, 0);
+}
+
+TEST_F(DispatchExecTest, ActivationNeverSynced) {
+  WriteActivation(1, SocketActivation());
+  ExpectError(Run(WebRtcArgv(), Env(1, "t")),
+              {"the lock file " + Run() + "/locks/instance-1.webrtc",
+               "does not exist", "run cuttlefish-virtuallte-sync as root"},
+              "t");
+}
+
+TEST_F(DispatchExecTest, LockDirOfTheWrongModeOrMissing) {
+  Activate(1, SocketActivation());
+  chmod((Run() + "/locks").c_str(), 01770);
+  ExpectError(Run(ModemArgv(), Env(1, "t")),
+              {Run() + "/locks", "mode 1770", "mode 0755", "tmpfiles"}, "t");
+  chmod((Run() + "/locks").c_str(), 0755);
+  std::filesystem::remove_all(Run() + "/locks");
+  ExpectError(Run(ModemArgv(), Env(1, "t")), {Run() + "/locks", "tmpfiles"},
+              "t");
+  // The dispatcher never creates it.
+  EXPECT_FALSE(std::filesystem::exists(Run() + "/locks"));
 }
 
 TEST_F(DispatchExecTest, DistinctInstancesRunTogether) {

@@ -20,11 +20,12 @@
 
 #include <string>
 
+#include "dispatch/activation.h"
 #include "dispatch/host.h"
 #include "tl/expected.hpp"
 
-// The runtime directories under host.run_dir and the uniqueness locks
-// (docs/activation.md, "Runtime directory" and "Locks").
+// The runtime directories under host.run_dir (docs/activation.md, "Runtime
+// directory").
 namespace cuttlefish::dispatch {
 
 // "%04o" of the permission bits.
@@ -46,19 +47,15 @@ tl::expected<std::string, std::string> EnsureInstanceDir(const Host& host,
 // root or the effective user.
 tl::expected<void, std::string> CheckStateSocketDir(const std::string& dir);
 
-// <run_dir>/locks, created when missing with mode 1770 and `group`; an
-// existing one must have them and must not be a symbolic link.
-tl::expected<std::string, std::string> EnsureLocksDir(const Host& host,
-                                                      gid_t group);
-
-// Takes the exclusive lock <locks_dir>/<name> (flock, LOCK_EX | LOCK_NB) and
-// writes our pid into it. The lock file is created with mode 0660 and
-// `group`. The descriptor is returned WITHOUT close-on-exec: the program the
-// dispatcher executes keeps the lock until it exits. `what` names the
-// resource in the error when the lock is held.
-tl::expected<int, std::string> AcquireLock(const std::string& locks_dir,
-                                           const std::string& name,
-                                           const std::string& what,
-                                           gid_t group);
+// Records, in <instance_dir>/activation.<modem|webrtc>, the SHA-256 of the
+// activation this program runs with and its pid. When the other program's
+// record names the process that holds the other program's instance lock
+// (it runs now) and another SHA-256, the two would run different
+// activations: an error. `locks_dir` holds the instance locks.
+tl::expected<void, std::string> RecordActivation(const Host& host,
+                                                 const std::string& instance_dir,
+                                                 const std::string& locks_dir,
+                                                 bool modem,
+                                                 const Activation& a);
 
 }  // namespace cuttlefish::dispatch

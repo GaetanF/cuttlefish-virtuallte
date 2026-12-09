@@ -17,7 +17,6 @@
 #include "dispatch/dispatcher.h"
 
 #include <sys/stat.h>
-#include <sys/sysmacros.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -34,8 +33,8 @@
 #include "dispatch/farm.h"
 #include "dispatch/files.h"
 #include "dispatch/json.h"
+#include "dispatch/locks.h"
 #include "dispatch/runtime.h"
-#include "dispatch/sha256.h"
 
 namespace cuttlefish::dispatch {
 namespace {
@@ -244,11 +243,12 @@ tl::expected<ExecPlan, std::string> PlanDispatch(Role role, const Host& host,
   }
 
   // What this program uses.
-  std::string lock_instance = "instance-" + n + ".modem";
+  const bool modem = role == Role::kModem;
+  const std::string lock_instance = InstanceLockName(*instance, modem);
   std::string what_instance = "the modem of instance " + n;
   std::string lock_resource;
   std::string what_resource;
-  if (role == Role::kModem) {
+  if (modem) {
     if (const char* fds = FlagValue(argc, argv, "server_fds")) {
       // "-server_fds=" with nothing after it: no descriptor.
       const size_t count =
@@ -266,13 +266,10 @@ tl::expected<ExecPlan, std::string> PlanDispatch(Role role, const Host& host,
       return tl::unexpected(device.error());
     }
     plan.env.push_back("MODEM_MBIM_DEVICE=" + device->canonical);
-    const std::string number = std::to_string(major(device->rdev)) + ":" +
-                               std::to_string(minor(device->rdev));
-    lock_resource = "mbim-" + number;
-    what_resource = "the MBIM device " + number + " (" + a.mbim_device +
-                    " -> " + device->canonical + ")";
+    lock_resource = MbimLockName(host, a);
+    what_resource = "the MBIM device " + a.mbim_device + " (" +
+                    device->canonical + ")";
   } else {
-    lock_instance = "instance-" + n + ".webrtc";
     if (a.transport == AudioTransport::kDevice) {
       auto card = ResolveAlsaCard(a.audio, host.proc_dir);
       if (!card) {
@@ -281,14 +278,12 @@ tl::expected<ExecPlan, std::string> PlanDispatch(Role role, const Host& host,
                               ". Fix: plug in the call audio device, or "
                               "correct audio_device");
       }
-      lock_resource = "alsa-" + card->id;
       what_resource = "the sound card " + card->id + " (audio_device=" +
                       a.audio + ")";
     } else {
-      const std::string canonical = CanonicalSocketPath(a.audio);
-      lock_resource = "audio-socket-" + Sha256Hex(canonical).substr(0, 16);
-      what_resource = "the audio socket " + canonical;
+      what_resource = "the audio socket " + a.audio;
     }
+    lock_resource = AudioLockName(a);
   }
 
   // The official host build must be a qualified one.
@@ -331,7 +326,7 @@ tl::expected<ExecPlan, std::string> PlanDispatch(Role role, const Host& host,
                           " is longer than " +
                           std::to_string(kMaxSocketPathLength) + " bytes");
   }
-  if (role == Role::kWebRtc) {
+  if (!modem) {
     what_instance =
         "the webRTC of instance " + n + " (and its call state socket " +
         state_socket + ")";
@@ -347,22 +342,42 @@ tl::expected<ExecPlan, std::string> PlanDispatch(Role role, const Host& host,
                           "reinstall cuttlefish-virtuallte");
   }
 
-  // The locks, last: nothing above can fail once they are held.
-  auto locks_dir = EnsureLocksDir(host, *group);
+  // The locks, last but the activation record.
+  auto locks_dir = CheckLocksDir(host);
   if (!locks_dir) {
     return tl::unexpected(locks_dir.error());
   }
+  auto release = [&plan] {
+    for (int held : plan.lock_fds) {
+      close(held);
+    }
+    plan.lock_fds.clear();
+  };
   for (const auto& [name, what] :
        {std::pair{lock_instance, what_instance},
         std::pair{lock_resource, what_resource}}) {
-    auto fd = AcquireLock(*locks_dir, name, what, *group);
-    if (!fd) {
-      for (int held : plan.lock_fds) {
-        close(held);
-      }
-      return tl::unexpected(fd.error());
+    auto held = AcquireLock(host, *group, *locks_dir, name, what, a.path);
+    if (!held) {
+      release();
+      return tl::unexpected(held.error());
     }
-    plan.lock_fds.push_back(*fd);
+    plan.lock_fds.push_back(held->fd);
+    // The sync tool records the activation it made the locks for in the
+    // instance locks: another one has not been synced, and its resource
+    // locks may not be its own.
+    if (name == lock_instance && held->content != a.sha256 + "\n") {
+      release();
+      return tl::unexpected(
+          a.path + " is not the activation " + kSyncToolName + " last "
+          "recorded for instance " + n + " (in " + *locks_dir + "/" + name +
+          "): it changed since. Fix: stop instance " + n + " if it runs, run " +
+          kSyncToolName + " as root, then start it");
+    }
+  }
+  if (auto ok = RecordActivation(host, *instance_dir, *locks_dir, modem, a);
+      !ok) {
+    release();
+    return tl::unexpected(ok.error());
   }
 
   // The environment: the activation's MODEM_* (docs/activation.md,

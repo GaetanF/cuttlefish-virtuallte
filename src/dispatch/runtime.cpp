@@ -20,14 +20,17 @@
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <charconv>
 #include <cstring>
 #include <string>
 #include <string_view>
+
+#include "dispatch/files.h"
+#include "dispatch/locks.h"
 
 namespace cuttlefish::dispatch {
 namespace {
@@ -186,105 +189,62 @@ tl::expected<void, std::string> CheckStateSocketDir(const std::string& dir) {
   return {};
 }
 
-tl::expected<std::string, std::string> EnsureLocksDir(const Host& host,
-                                                      gid_t group) {
-  const std::string path = host.run_dir + "/locks";
-  std::string error;
-  if (!CreateDirAtomically(path, 01770, group, &error) && errno != EEXIST) {
-    return tl::unexpected(error);
-  }
-  struct stat st {};
-  if (lstat(path.c_str(), &st) != 0) {
-    return tl::unexpected(path + ": " + Errno(errno));
-  }
-  if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode) || st.st_gid != group ||
-      (st.st_mode & 07777) != 01770) {
-    return tl::unexpected(
-        path + ": must be a directory of group " + kGroupName + " (gid " +
-        std::to_string(group) + ") with mode 1770, not a symbolic link (it " +
-        "has gid " + std::to_string(st.st_gid) + ", mode " +
-        ModeString(st.st_mode) + "). Fix: chgrp " + kGroupName +
-        " and chmod 1770 it, or remove it when no instance runs");
-  }
-  return path;
-}
-
-tl::expected<int, std::string> AcquireLock(const std::string& locks_dir,
-                                           const std::string& name,
-                                           const std::string& what,
-                                           gid_t group) {
-  const std::string path = locks_dir + "/" + name;
-  int fd = -1;
-  // An existing lock file is opened without O_CREAT: with
-  // fs.protected_regular, O_CREAT on another user's file in a sticky
-  // directory can be refused even though the file exists.
-  for (int attempt = 0; attempt < 8 && fd < 0; ++attempt) {
-    fd = open(path.c_str(), O_RDWR | O_NOFOLLOW | O_NOCTTY);
-    if (fd >= 0 || errno != ENOENT) {
-      break;
+tl::expected<void, std::string> RecordActivation(const Host& host,
+                                                 const std::string& instance_dir,
+                                                 const std::string& locks_dir,
+                                                 bool modem,
+                                                 const Activation& a) {
+  const char* self = modem ? "modem" : "webrtc";
+  const char* other = modem ? "webrtc" : "modem";
+  const std::string other_record = instance_dir + "/activation." + other;
+  if (auto text = ReadSmallFile(other_record, 256)) {
+    // "<sha256> <pid>\n"
+    const size_t space = text->find(' ');
+    const std::string sha = text->substr(0, space);
+    long pid = 0;
+    if (space != std::string::npos) {
+      const char* p = text->data() + space + 1;
+      std::from_chars(p, text->data() + text->size(), pid);
     }
-    fd = open(path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_NOCTTY,
-              0660);
-    if (fd >= 0) {
-      if (fchown(fd, static_cast<uid_t>(-1), group) != 0 ||
-          fchmod(fd, 0660) != 0) {
-        const int saved = errno;
-        close(fd);
-        unlink(path.c_str());
-        return tl::unexpected("cannot set the group and mode of the lock " +
-                              path + ": " + Errno(saved));
+    struct stat st {};
+    const std::string other_lock =
+        locks_dir + "/" + InstanceLockName(a.instance, !modem);
+    if (pid > 0 && sha != a.sha256 && stat(other_lock.c_str(), &st) == 0) {
+      const auto holder = LockHolder(host, st.st_dev, st.st_ino);
+      if (holder && *holder == pid) {
+        return tl::unexpected(
+            "the " + std::string(other) + " of instance " +
+            std::to_string(a.instance) + " (process " + std::to_string(pid) +
+            ") runs with another version of " + a.path + " (SHA-256 " + sha +
+            ") than this one (" + a.sha256 + "): the file changed while the "
+            "instance ran. Fix: stop the instance, run " + kSyncToolName +
+            " as root, and start it again; change activation files only "
+            "while their instance is stopped");
       }
-      break;
-    }
-    if (errno != EEXIST) {
-      break;
     }
   }
+  const std::string record = instance_dir + "/activation." + self;
+  const std::string temp =
+      record + ".tmp." + std::to_string(static_cast<long>(getpid()));
+  unlink(temp.c_str());
+  const int fd = open(temp.c_str(),
+                      O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                      0600);
   if (fd < 0) {
-    return tl::unexpected("cannot open the lock " + path + " for " + what +
-                          ": " + Errno(errno) +
-                          ". Fix: lock files must be regular files of group " +
-                          kGroupName + " with mode 0660");
+    return tl::unexpected("cannot create " + temp + ": " + Errno(errno));
   }
-  struct stat st {};
-  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-    close(fd);
-    return tl::unexpected("the lock " + path + " is not a regular file");
+  const std::string content =
+      a.sha256 + " " + std::to_string(static_cast<long>(getpid())) + "\n";
+  const bool written = write(fd, content.data(), content.size()) ==
+                       static_cast<ssize_t>(content.size());
+  const int write_error = errno;
+  close(fd);
+  if (!written || rename(temp.c_str(), record.c_str()) != 0) {
+    const int error = written ? errno : write_error;
+    unlink(temp.c_str());
+    return tl::unexpected("cannot write " + record + ": " + Errno(error));
   }
-  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-    const int saved = errno;
-    std::string holder;
-    if (saved == EWOULDBLOCK) {
-      char buf[32] = {};
-      const ssize_t n = pread(fd, buf, sizeof(buf) - 1, 0);
-      std::string_view text(buf, n > 0 ? static_cast<size_t>(n) : 0);
-      while (!text.empty() && (text.back() == '\n' || text.back() == ' ')) {
-        text.remove_suffix(1);
-      }
-      if (!text.empty() &&
-          text.find_first_not_of("0123456789") == std::string_view::npos) {
-        holder = " by process " + std::string(text);
-      }
-    }
-    close(fd);
-    if (saved == EWOULDBLOCK) {
-      return tl::unexpected(what + " is already in use" + holder +
-                            " (lock " + path +
-                            "). Fix: stop the instance that uses it, or give "
-                            "this instance its own in its activation file");
-    }
-    return tl::unexpected("cannot lock " + path + ": " + Errno(saved));
-  }
-  const std::string pid = std::to_string(static_cast<long>(getpid())) + "\n";
-  if (ftruncate(fd, 0) != 0 ||
-      pwrite(fd, pid.data(), pid.size(), 0) !=
-          static_cast<ssize_t>(pid.size())) {
-    const int saved = errno;
-    close(fd);
-    return tl::unexpected("cannot write to the lock " + path + ": " +
-                          Errno(saved));
-  }
-  return fd;
+  return {};
 }
 
 }  // namespace cuttlefish::dispatch

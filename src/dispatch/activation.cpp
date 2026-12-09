@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "dispatch/alsa.h"
+#include "dispatch/sha256.h"
 
 namespace cuttlefish::dispatch {
 namespace {
@@ -375,6 +376,7 @@ tl::expected<std::optional<Activation>, std::string> LoadActivation(
   if (!parsed) {
     return tl::unexpected(parsed.error());
   }
+  parsed->sha256 = Sha256Hex(text);
   return std::optional<Activation>(std::move(*parsed));
 }
 
@@ -414,17 +416,17 @@ std::string CanonicalSocketPath(const std::string& path) {
   return out + path.substr(slash + 1);
 }
 
-std::vector<std::string> ValidateActivations(const Host& host) {
-  std::vector<std::string> problems;
+std::vector<int> ActivationInstances(const Host& host,
+                                     std::vector<std::string>* problems) {
+  std::vector<int> instances;
   DIR* dir = opendir(host.etc_dir.c_str());
   if (dir == nullptr) {
     if (errno != ENOENT) {
-      problems.push_back(host.etc_dir + ": cannot be listed: " +
-                         std::strerror(errno));
+      problems->push_back(host.etc_dir + ": cannot be listed: " +
+                          std::strerror(errno));
     }
-    return problems;
+    return instances;
   }
-  std::vector<int> instances;
   while (const struct dirent* entry = readdir(dir)) {
     const std::string_view name(entry->d_name);
     constexpr std::string_view kPrefix = "instance-";
@@ -441,16 +443,22 @@ std::vector<std::string> ValidateActivations(const Host& host) {
         std::from_chars(digits.data(), digits.data() + digits.size(), instance);
     if (ec != std::errc() || ptr != digits.data() + digits.size() ||
         instance <= 0 || digits[0] == '0') {
-      problems.push_back(host.etc_dir + "/" + std::string(name) +
-                         ": the instance number in the file name must be a "
-                         "positive decimal number without leading zeros, as "
-                         "in instance-1.conf; this file is never read");
+      problems->push_back(host.etc_dir + "/" + std::string(name) +
+                          ": the instance number in the file name must be a "
+                          "positive decimal number without leading zeros, as "
+                          "in instance-1.conf; this file is never read");
       continue;
     }
     instances.push_back(instance);
   }
   closedir(dir);
   std::sort(instances.begin(), instances.end());
+  return instances;
+}
+
+std::vector<std::string> ValidateActivations(const Host& host) {
+  std::vector<std::string> problems;
+  const std::vector<int> instances = ActivationInstances(host, &problems);
 
   std::map<std::string, std::string> mbim_owner;   // key -> file
   std::map<std::string, std::string> audio_owner;  // key -> file
@@ -478,22 +486,24 @@ std::vector<std::string> ValidateActivations(const Host& host) {
       }
     }
 
-    std::string mbim_key;
-    std::string mbim_label;
+    // By path as written, and by device number when the device exists:
+    // two links to one device collide.
+    std::vector<std::pair<std::string, std::string>> mbim_keys = {
+        {"path:" + a.mbim_device, "MBIM device path " + a.mbim_device}};
     if (auto device = ResolveMbimDevice(a)) {
-      mbim_key = "rdev:" + std::to_string(major(device->rdev)) + ":" +
-                 std::to_string(minor(device->rdev));
-      mbim_label = "MBIM device " + std::to_string(major(device->rdev)) + ":" +
-                   std::to_string(minor(device->rdev)) + " (" +
-                   device->canonical + ")";
-    } else {
-      mbim_key = "path:" + a.mbim_device;
-      mbim_label = "MBIM device path " + a.mbim_device;
+      const std::string number = std::to_string(major(device->rdev)) + ":" +
+                                 std::to_string(minor(device->rdev));
+      mbim_keys.emplace_back("rdev:" + number, "MBIM device " + number +
+                                                   " (" + device->canonical +
+                                                   ")");
     }
-    if (auto [it, added] = mbim_owner.emplace(mbim_key, a.path); !added) {
-      problems.push_back(a.path + ": names the same " + mbim_label + " as " +
-                         it->second +
-                         ". Fix: give each instance its own MBIM modem");
+    for (const auto& [key, label] : mbim_keys) {
+      if (auto [it, added] = mbim_owner.emplace(key, a.path); !added) {
+        problems.push_back(a.path + ": names the same " + label + " as " +
+                           it->second +
+                           ". Fix: give each instance its own MBIM modem");
+        break;
+      }
     }
 
     std::string audio_key;

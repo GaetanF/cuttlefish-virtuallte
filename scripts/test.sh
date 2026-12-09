@@ -9,9 +9,14 @@
 # It first checks that patches/webrtc carries the modem's call_audio_state.h
 # unchanged (scripts/check-call-audio-state-header.sh).
 #
-# Output: out/test-<distro>-<arch>/ (build tree, ctest log, one gtest XML
-# report per test binary, library versions). CFVL_TEST_JOBS sets the number
-# of tests run at once (default: the number of CPUs).
+# Two passes: every test but those labelled "root" as the calling user, then
+# those labelled "root" as root (they check the lock files with root's real
+# owners).
+#
+# Output: out/test-<distro>-<arch>/ (build tree, ctest.log and
+# ctest-root.log, one gtest XML report per test binary, library versions).
+# CFVL_TEST_JOBS sets the number of tests run at once in the first pass
+# (default: the number of CPUs).
 set -euo pipefail
 
 usage() {
@@ -65,3 +70,10 @@ docker run --rm --name "cfvl-test-$distro-$arch" \
   -e CFVL_SANDBOX_TESTS_REQUIRED="$sandbox_required" \
   -v "$repo:/src:ro" -v "$out:/out" \
   -w /src "$image" /src/scripts/container-test.sh
+
+# The tests that need root's real owners (ctest label "root":
+# dispatch_root_test), in the same build tree.
+docker run --rm --name "cfvl-test-$distro-$arch-root" \
+  --platform "linux/$arch" --network none \
+  -v "$repo:/src:ro" -v "$out:/out" \
+  -w /src "$image" /src/scripts/container-test.sh root
