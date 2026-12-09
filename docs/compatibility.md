@@ -88,7 +88,9 @@ For an activated instance, in the order of `docs/activation.md`:
 
 The `cuttlefish_base` range is not checked at dispatch: a fetched host
 package is not the deb, and the SHA-256 identify the binaries exactly. The
-range is for the package's `Depends`.
+range is for the package's `Depends`. A cuttlefish-base changed under an
+existing farm is caught earlier, in both modes, by the farm's stamps of the
+official binaries ([farm.md](farm.md), "Stale farms").
 
 The fingerprint covers those four binaries only. Our webRTC also serves the
 official web client (`-client_dir=<farm>/usr/share/webrtc/assets`, links to

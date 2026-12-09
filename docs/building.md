@@ -18,6 +18,8 @@ repository is mounted read-only. The build tree and the results go to
 - `dispatch/modem_simulator`, `dispatch/webRTC`: the dispatchers;
   `dispatch/cuttlefish-virtuallte-sync`: the root-only lock file tool; and
   `dispatch/ldd.txt`;
+- `farm/cuttlefish-virtuallte-farm`: the farm generator ([farm.md](farm.md)),
+  and `farm/ldd.txt`;
 - `compat/manifest.json`: the compatibility manifest;
 - `packages.txt`: the Debian packages of the image, with their versions;
 - `build/`: the CMake build tree, reused by the next build.
@@ -155,6 +157,11 @@ CMake targets:
   `dispatch/webRTC` and `dispatch/cuttlefish-virtuallte-sync`, with libstdc++
   and libgcc linked statically and only glibc dynamic
   ([activation.md](activation.md));
+- `cfvl_farm`, `farm-tool`: the farm generator's library and binary, file
+  `farm/cuttlefish-virtuallte-farm`, linked as the dispatchers
+  ([farm.md](farm.md)). `CFVL_VERSION` (cache variable, default
+  `0.1.0~dev`) is the version farms and dispatchers compare: the package
+  build sets it to the Debian version;
 - `compat-manifest`: `compat/manifest.json`, generated from the vendored
   run_cvd sources ([compatibility.md](compatibility.md));
 - one target per test binary, named after its source file (`service_test`,
