@@ -1,27 +1,50 @@
 #!/bin/bash
-# Builds and tests everything of one architecture on a dedicated, native
-# Debian build host with Docker (docs/building-amd64-native.md):
+# Builds and qualifies the whole set of one architecture, both Debian
+# releases, in one run, on a dedicated native Debian build host with Docker
+# (docs/building-amd64-native.md):
 #
-#   build-all-native.sh <bookworm|trixie>
+#   build-all-native.sh [--dry-run] <virtuallte .deb> <upstream clone>
+#                       [build-webrtc.sh options]
 #
-#   1. the modem, for <distro> (scripts/build.sh);
-#   2. the modem's tests for <distro> (scripts/test.sh), with the sandbox
-#      tests required: on a native host they fail, never skip, when the
-#      kernel lacks Landlock or seccomp;
-#   3. the patched webRTC and its tests (scripts/build-webrtc.sh): the
-#      compatibility patches (patches/webrtc-compat/) then the VirtualLTE
-#      patches (patches/webrtc/), and the compile-time CUDA driver ABI test.
-#      webRTC is built on bookworm whatever <distro> is, as upstream builds
-#      cuttlefish-base; the binary runs on bookworm and trixie;
-#   4. the licence inventory of that webRTC (scripts/webrtc-licenses.sh, check
-#      mode): its dependency graph for this architecture must be exactly
-#      build/webrtc/licenses.txt, with the same texts, or the run stops;
-#   5. the Debian package for <distro> (scripts/package.sh), with that
-#      webRTC; it runs the unit tests again, as the package build does.
-#      The tree must be committed (package.sh refuses uncommitted changes).
+#   <virtuallte .deb>  VirtualLTE's lab package of this architecture, for
+#                      the package tests;
+#   <upstream clone>   a Git clone of google/android-cuttlefish with the
+#                      v1.59.3 tag, for the compatibility check;
+#   --dry-run          print the steps and their commands, run nothing.
 #
-# The architecture is the host's. Extra arguments after <distro> go to
-# scripts/build-webrtc.sh (for example --upstream <path>).
+# In this order, stopping at the first failure up to step 4:
+#
+#   1. the patched webRTC and its tests (scripts/build-webrtc.sh): the
+#      compatibility patches (patches/webrtc-compat/), then the VirtualLTE
+#      patches (patches/webrtc/), the compile-time CUDA driver ABI test;
+#      built on bookworm for both releases, as upstream builds
+#      cuttlefish-base;
+#   2. its licence inventory (scripts/webrtc-licenses.sh, check mode): the
+#      dependency graph of this architecture must be exactly
+#      build/webrtc/licenses.txt, with the same texts and components.tsv;
+#   3. the modem's unit tests, both passes (as the user, then the "root"
+#      ones), for bookworm and trixie (scripts/test.sh), the sandbox tests
+#      required: on a native host they fail, never skip;
+#   4. the packages for bookworm and trixie (scripts/package.sh), each with
+#      its unit tests, scripts/check-package.sh (files, licences, SBOM),
+#      the embedded-library gate and lintian;
+#   5. for each release, the test upgrade package (scripts/make-upgrade-deb.sh,
+#      in a scratch clone under out/native-<arch>/upgrade/, never committed),
+#      then the package tests: install, lifecycle, coexistence, piuparts,
+#      and the 1.59.3 compatibility check. A failed test is recorded and the
+#      others still run.
+#
+# Then a summary table (out/native-<arch>/summary.md) and
+# out/native-<arch>/SHA256SUMS (the .deb, dbgsym, .buildinfo, .changes and
+# SBOM of each release). Logs: out/native-<arch>/logs/; the tests' evidence:
+# out/native-<arch>/evidence/<release>/. Exit status 0 only when every step
+# passed.
+#
+# The tree must be committed (package.sh refuses uncommitted changes). The
+# architecture is the host's. The 1.59.3 check installs cuttlefish-base from
+# CFVL_COMPAT_CHANNEL (android-cuttlefish-unstable), version
+# CFVL_COMPAT_VERSION (1.59~git202612032038.b9bcd432), and reads tag
+# CFVL_COMPAT_TAG (v1.59.3) of the clone.
 #
 # A build host only: never run this on the Android VM that runs Cuttlefish.
 # It refuses a host with cuttlefish-base installed, unless
@@ -29,69 +52,182 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 <bookworm|trixie> [build-webrtc.sh options]" >&2
+  echo "usage: $0 [--dry-run] <virtuallte .deb> <upstream clone> [build-webrtc.sh options]" >&2
   exit 2
 }
 
-[[ $# -ge 1 ]] || usage
-distro=$1
-shift
-case "$distro" in bookworm|trixie) ;; *) usage ;; esac
+dry_run=0
+if [[ "${1:-}" == --dry-run ]]; then
+  dry_run=1
+  shift
+fi
+[[ $# -ge 2 ]] || usage
+vlte_deb=$1
+upstream_clone=$2
+shift 2
+webrtc_options=("$@")
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
+distros=(bookworm trixie)
+compat=("${CFVL_COMPAT_CHANNEL:-android-cuttlefish-unstable}"
+        "${CFVL_COMPAT_VERSION:-1.59~git202612032038.b9bcd432}"
+        "${CFVL_COMPAT_TAG:-v1.59.3}")
 
-if [[ "$(uname -s)" != Linux ]]; then
-  echo "error: run this on a Linux (Debian) build host" >&2
-  exit 1
-fi
 case "$(uname -m)" in
   x86_64) arch=amd64 ;;
-  aarch64) arch=arm64 ;;
+  aarch64|arm64) arch=arm64 ;;
   *) echo "error: unsupported architecture $(uname -m)" >&2; exit 1 ;;
 esac
-case "$(docker info --format '{{.Architecture}}')" in
-  x86_64|amd64) docker_arch=amd64 ;;
-  aarch64|arm64) docker_arch=arm64 ;;
-  *) docker_arch= ;;
-esac
-if [[ "$docker_arch" != "$arch" ]]; then
-  echo "error: the Docker daemon runs ${docker_arch:-another architecture}," \
-       "the host $arch: use a native Docker daemon" >&2
-  exit 1
-fi
-if [[ -e /usr/lib/cuttlefish-common && "${CFVL_ALLOW_CUTTLEFISH_HOST:-0}" != 1 ]]; then
-  echo "error: cuttlefish-base is installed here: this looks like a" \
-       "Cuttlefish host, not a build host (CFVL_ALLOW_CUTTLEFISH_HOST=1" \
-       "overrides)" >&2
-  exit 1
-fi
-if ! grep -qw landlock /sys/kernel/security/lsm 2>/dev/null; then
-  echo "error: Landlock is not enabled in this kernel" \
-       "(/sys/kernel/security/lsm); the sandbox tests need it" >&2
-  exit 1
-fi
+native=$repo/out/native-$arch
+logs=$native/logs
+
+host_checks() {
+  if [[ "$(uname -s)" != Linux ]]; then
+    echo "error: run this on a Linux (Debian) build host" >&2
+    exit 1
+  fi
+  local docker_arch
+  case "$(docker info --format '{{.Architecture}}')" in
+    x86_64|amd64) docker_arch=amd64 ;;
+    aarch64|arm64) docker_arch=arm64 ;;
+    *) docker_arch= ;;
+  esac
+  if [[ "$docker_arch" != "$arch" ]]; then
+    echo "error: the Docker daemon runs ${docker_arch:-another architecture}," \
+         "the host $arch: use a native Docker daemon" >&2
+    exit 1
+  fi
+  if [[ -e /usr/lib/cuttlefish-common && "${CFVL_ALLOW_CUTTLEFISH_HOST:-0}" != 1 ]]; then
+    echo "error: cuttlefish-base is installed here: this looks like a" \
+         "Cuttlefish host, not a build host (CFVL_ALLOW_CUTTLEFISH_HOST=1" \
+         "overrides)" >&2
+    exit 1
+  fi
+  if ! grep -qw landlock /sys/kernel/security/lsm 2>/dev/null; then
+    echo "error: Landlock is not enabled in this kernel" \
+         "(/sys/kernel/security/lsm); the sandbox tests need it" >&2
+    exit 1
+  fi
+  if [[ ! -f "$vlte_deb" ]]; then
+    echo "error: no VirtualLTE package $vlte_deb" >&2
+    exit 1
+  fi
+  if ! git -C "$upstream_clone" rev-parse -q --verify "refs/tags/${compat[2]}" > /dev/null; then
+    echo "error: $upstream_clone has no tag ${compat[2]}" >&2
+    exit 1
+  fi
+  if [[ -n "$(git -C "$repo" status --porcelain)" ]]; then
+    echo "error: the tree has uncommitted changes (scripts/package.sh refuses them)" >&2
+    exit 1
+  fi
+}
 
 started=$(date +%s)
-step() { echo; echo "=== $* ($(( $(date +%s) - started )) s)"; }
+results=()
+failed=0
 
-step "modem: build ($distro, $arch)"
-"$repo/scripts/build.sh" "$distro" "$arch"
+summary() {
+  echo "| Step | Release | Result | Log |"
+  echo "|---|---|---|---|"
+  local row
+  for row in ${results[@]+"${results[@]}"}; do
+    echo "| ${row//|/ | } |"
+  done
+}
 
-step "modem: tests ($distro, $arch, sandbox tests required)"
-"$repo/scripts/test.sh" "$distro" "$arch"
+# run <must pass: 1|0> <step> <release|-> <command...>: runs the command, its
+# output in logs/<step>[-<release>].log, and records the result. A failed
+# step that must pass ends the run.
+run() {
+  local must=$1 name=$2 release=$3
+  shift 3
+  local log=$logs/$name-$release.log
+  [[ "$release" == - ]] && log=$logs/$name.log
+  if [[ $dry_run == 1 ]]; then
+    printf '%-14s %-9s %s\n' "$name" "$release" "$*"
+    return 0
+  fi
+  echo "=== $name $release ($(( $(date +%s) - started )) s): $log"
+  local status=0
+  "$@" > "$log" 2>&1 || status=$?
+  local verdict=PASS
+  if [[ $status -ne 0 ]]; then
+    verdict="FAIL (exit $status)"
+    failed=1
+  fi
+  results+=("$name|$release|$verdict|${log#"$repo"/}")
+  echo "    $verdict"
+  if [[ $status -ne 0 && $must == 1 ]]; then
+    summary
+    echo "error: $name $release failed: see $log" >&2
+    exit 1
+  fi
+}
 
-step "webRTC: build and tests ($arch)"
-"$repo/scripts/build-webrtc.sh" "$arch" "$@"
+if [[ $dry_run == 1 ]]; then
+  echo "build-all-native.sh --dry-run: $arch, ${distros[*]}; the host checks, then:"
+else
+  host_checks
+  rm -rf "$native"
+  mkdir -p "$logs" "$native/evidence"
+fi
 
-step "webRTC: licence inventory ($arch)"
-"$repo/scripts/webrtc-licenses.sh" "$arch"
+run 1 webrtc - "$repo/scripts/build-webrtc.sh" "$arch" ${webrtc_options[@]+"${webrtc_options[@]}"}
+run 1 licences - "$repo/scripts/webrtc-licenses.sh" "$arch"
+for distro in "${distros[@]}"; do
+  run 1 unit-tests "$distro" "$repo/scripts/test.sh" "$distro" "$arch"
+done
+for distro in "${distros[@]}"; do
+  run 1 package "$distro" "$repo/scripts/package.sh" "$distro" "$arch"
+done
 
-step "package ($distro, $arch)"
-"$repo/scripts/package.sh" "$distro" "$arch"
+for distro in "${distros[@]}"; do
+  export CFVL_EVIDENCE_DIR=$native/evidence/$distro
+  [[ $dry_run == 1 ]] || mkdir -p "$CFVL_EVIDENCE_DIR"
+  run 0 upgrade-deb "$distro" "$repo/scripts/make-upgrade-deb.sh" "$distro" "$arch" \
+    "$native/upgrade/$distro"
+  if [[ $dry_run == 1 ]]; then
+    upgrade="<the upgrade .deb, last line of upgrade-deb>"
+  else
+    upgrade=$(tail -n 1 "$logs/upgrade-deb-$distro.log")
+  fi
+  run 0 install "$distro" "$repo/scripts/package-install-test.sh" "$distro" "$arch" "$vlte_deb"
+  if [[ $dry_run == 1 || -f "$upgrade" ]]; then
+    run 0 lifecycle "$distro" "$repo/scripts/lifecycle-test.sh" "$distro" "$arch" \
+      "$vlte_deb" "$upgrade"
+  else
+    results+=("lifecycle|$distro|FAIL (no upgrade package)|-")
+    failed=1
+  fi
+  run 0 coexistence "$distro" "$repo/scripts/coexistence-test.sh" "$distro" "$arch" "$vlte_deb"
+  run 0 piuparts "$distro" "$repo/scripts/piuparts-test.sh" "$distro" "$arch" "$vlte_deb"
+  run 0 compat-1.59.3 "$distro" "$repo/scripts/compat-host-check.sh" "$distro" "$arch" \
+    "${compat[@]}" "$upstream_clone" "$vlte_deb"
+done
+unset CFVL_EVIDENCE_DIR
 
-step "done"
-echo "modem:   $repo/out/$distro-$arch/modem_simulator"
-echo "tests:   $repo/out/test-$distro-$arch/ctest.log"
-echo "webRTC:  $repo/out/webrtc/$arch/webRTC"
-echo "licences: $repo/out/webrtc/$arch/licenses/"
-echo "package: $repo/out/deb/$distro-$arch/"
+if [[ $dry_run == 1 ]]; then
+  echo "then the summary table ($native/summary.md) and $native/SHA256SUMS"
+  exit 0
+fi
+
+# The checksums of what was built, per release.
+(
+  cd "$repo/out/deb"
+  for distro in "${distros[@]}"; do
+    find "$distro-$arch" -maxdepth 1 -type f \
+      \( -name '*.deb' -o -name '*.buildinfo' -o -name '*.changes' -o -name '*.spdx.json' \) \
+      | sort | while read -r f; do sha256sum "$f"; done
+  done
+) > "$native/SHA256SUMS"
+
+echo
+summary | tee "$native/summary.md"
+echo
+echo "webRTC:    $repo/out/webrtc/$arch/"
+echo "packages:  $repo/out/deb/<release>-$arch/"
+echo "checksums: $native/SHA256SUMS"
+if [[ $failed != 0 ]]; then
+  echo "error: a step failed (table above)" >&2
+  exit 1
+fi

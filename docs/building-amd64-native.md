@@ -36,17 +36,27 @@ have no place there. `scripts/build-all-native.sh` refuses to run where
 
 ```
 git clone <cuttlefish-virtuallte> && cd cuttlefish-virtuallte
-scripts/build-all-native.sh bookworm      # and/or trixie
+scripts/build-all-native.sh --dry-run <virtuallte_*_amd64.deb> <android-cuttlefish clone>
+scripts/build-all-native.sh <virtuallte_*_amd64.deb> <android-cuttlefish clone>
 ```
 
-The script checks that it runs on Linux, that the Docker daemon has the
-host's architecture, that Landlock is enabled and that this is not a
-Cuttlefish host. Then:
+One run builds and qualifies the whole amd64 set, both releases.
+`<virtuallte_*_amd64.deb>` is VirtualLTE's lab package of the same
+architecture (the package tests install it); `<android-cuttlefish clone>`
+is a Git clone of `google/android-cuttlefish` with the `v1.59.3` tag (the
+compatibility check reads its sources). `--dry-run` prints every step and
+its command and runs nothing. Options after the two arguments go to
+`build-webrtc.sh`, for example `--upstream /path/to/android-cuttlefish` to
+fetch from a local clone instead of GitHub (`build-info.txt` still records
+`https://github.com/google/android-cuttlefish` and the pinned commit, which
+the clone must have).
 
-1. `scripts/build.sh <distro> amd64`: the modem, `out/<distro>-amd64/`;
-2. `scripts/test.sh <distro> amd64`: the modem's unit tests, with the
-   sandbox tests required (native), `out/test-<distro>-amd64/`;
-3. `scripts/build-webrtc.sh amd64`: the patched webRTC and the tests of its
+The script checks that it runs on Linux, that the Docker daemon has the
+host's architecture, that Landlock is enabled, that this is not a
+Cuttlefish host, that both arguments exist and that the checkout is
+committed. Then, in this order:
+
+1. `scripts/build-webrtc.sh amd64`: the patched webRTC and the tests of its
    Bazel package, `out/webrtc/amd64/` (see `docs/webrtc-patch.md`). It
    applies the compatibility patches (`patches/webrtc-compat/`: the CUDA
    driver declarations from nv-codec-headers, no NVIDIA CUDA toolkit) and
@@ -54,31 +64,46 @@ Cuttlefish host. Then:
    lists both in that order. Among the tests, `cuda_driver_abi_test`
    checks at compile time, on amd64 itself, that those declarations have
    the CUDA driver ABI (so far checked for x86_64 by compiling the
-   assertions with a cross compiler only). It is built on bookworm whatever
-   `<distro>` is, as upstream builds `cuttlefish-base`; the binary runs on
-   bookworm and trixie;
-4. `scripts/webrtc-licenses.sh amd64`: the licence inventory of that
+   assertions with a cross compiler only). It is built on bookworm for both
+   releases, as upstream builds `cuttlefish-base`;
+2. `scripts/webrtc-licenses.sh amd64`: the licence inventory of that
    webRTC, in check mode. The dependency graph of the amd64 build must be
    exactly `build/webrtc/licenses.txt` (made on arm64), with the same
-   texts; any repository added or gone stops the script. Then review the
-   graph for NVIDIA components as on arm64 (below);
-5. `scripts/package.sh <distro> amd64`: the Debian package with that
-   webRTC, `out/deb/<distro>-amd64/` (`docs/packaging.md`). It builds and
-   runs the unit tests again inside the package build. The checkout must
-   be committed: `package.sh` refuses uncommitted changes.
+   texts and the same versions and origins (`build/webrtc/components.tsv`,
+   for the SBOM); any repository added or gone stops the script. Then
+   review the graph for NVIDIA components as on arm64 (below);
+3. `scripts/test.sh <release> amd64` for bookworm and trixie: the modem's
+   unit tests, both passes (as the user, then the `root`-labelled ones as
+   root), with the sandbox tests required (native),
+   `out/test-<release>-amd64/`;
+4. `scripts/package.sh <release> amd64` for bookworm and trixie: the
+   Debian package with that webRTC, `out/deb/<release>-amd64/`
+   (`docs/packaging.md`): the unit tests again inside the package build,
+   `check-package.sh` (the file list, the licences, the SBOM), the
+   embedded-library gate and lintian;
+5. for each release: the test upgrade package, made by
+   `scripts/make-upgrade-deb.sh` in a scratch clone under
+   `out/native-amd64/upgrade/<release>/` (a `+deb12u<n+1>` changelog entry
+   committed in that clone only; never in this repository, never
+   released), then `package-install-test.sh`, `lifecycle-test.sh` (with
+   that upgrade package), `coexistence-test.sh`, `piuparts-test.sh` and
+   `compat-host-check.sh` against cuttlefish-base 1.59.3
+   (`docs/packaging.md`, "Tests of the package"). These need network
+   access for apt.
 
-To get both releases' packages, run the script for `bookworm`, then
-`scripts/package.sh trixie amd64` (webRTC is the same for both; running the
-whole script for `trixie` also works, and rebuilds webRTC).
+Steps 1 to 4 stop the run at the first failure; in step 5 a failed test is
+recorded and the others still run. The run ends with a table of every
+step and its result (`out/native-amd64/summary.md`) and
+`out/native-amd64/SHA256SUMS` (the `.deb`, `-dbgsym` `.deb`, `.buildinfo`,
+`.changes` and SBOM of each release); the logs are in
+`out/native-amd64/logs/`, the tests' evidence in
+`out/native-amd64/evidence/<release>/`. The exit status is 0 only when
+every step passed.
 
-Then, with network access for apt, the install test of each package:
-`scripts/package-install-test.sh <distro> amd64 <virtuallte_*_amd64.deb>`
-(`docs/packaging.md`, "Tests of the package").
-
-Any failure stops the script with a non-zero status. Options after the
-distribution go to `build-webrtc.sh`, for example
-`--upstream /path/to/android-cuttlefish` to use a local clone instead of
-GitHub.
+The compatibility check installs cuttlefish-base
+`1.59~git202612032038.b9bcd432` from `android-cuttlefish-unstable` and
+reads tag `v1.59.3`; `CFVL_COMPAT_VERSION`, `CFVL_COMPAT_CHANNEL` and
+`CFVL_COMPAT_TAG` change them if that version is gone from the channel.
 
 **Lockfile.** The webRTC build must resolve to
 `build/webrtc/MODULE.bazel.lock`, which was produced on arm64. Its module
@@ -90,7 +115,7 @@ only adds entries, and commit it as `build/webrtc/MODULE.bazel.lock`; then
 build arm64 again with it, so that both artefacts come from the same
 lockfile (`docs/webrtc-patch.md`).
 
-If step 4 fails, the amd64 graph differs from arm64's: run
+If step 2 fails, the amd64 graph differs from arm64's: run
 `scripts/webrtc-licenses.sh amd64 --update` and review the change to
 `build/webrtc/licenses/`, add or remove the repositories in
 `build/webrtc/licenses.txt` and `debian/copyright`, and commit; the
@@ -104,21 +129,24 @@ strings -n 6 out/webrtc/amd64/webRTC | grep -ciE 'End User License|cudart|CUDA T
 
 ## Results to bring back
 
-- `out/<distro>-amd64/modem_simulator` with `ldd.txt` and `packages.txt`;
-- `out/test-<distro>-amd64/ctest.log` and `gtest/`;
+- `out/native-amd64/`: `summary.md`, `SHA256SUMS`, `logs/` and
+  `evidence/`;
+- `out/test-<release>-amd64/ctest.log`, `ctest-root.log` and `gtest/`;
 - `out/webrtc/amd64/webRTC`, `SHA256SUMS`, `build-info.txt`, `test.log`,
   `testlogs/`, `ldd.txt`, and `licenses/` (the inventory run);
-- `out/deb/<distro>-amd64/`: the `.deb`, the `-dbgsym` `.deb`,
-  `.buildinfo`, `.changes`, `SHA256SUMS` and the logs (`build.log`,
-  `check.log`, `lintian.txt`); `out/pkg-it-<distro>-amd64/` if the install
-  test ran.
+- `out/deb/<release>-amd64/`: the `.deb`, the `-dbgsym` `.deb`,
+  `.buildinfo`, `.changes`, the SBOM (`.spdx.json`), `SHA256SUMS` and the
+  logs (`build.log`, `check.log`, `lintian.txt`); `out/pkg-it-<release>-amd64/`
+  from the install test.
 
 ## Docker resources
 
 The scripts create only `cfvl-*` resources: the images `cfvl-build:<distro>`
 and `cfvl-webrtc-build:bookworm`, the volume `cfvl-webrtc-bazel-cache`, and
 `--rm` containers named `cfvl-build-*`, `cfvl-test-*`,
-`cfvl-webrtc-build-*`, `cfvl-webrtc-licenses-*`, `cfvl-pkg-*` and `cfvl-pkg-it-*` (the install test,
-from the official `debian:<distro>` image). A rebuilt image replaces the old one, which
+`cfvl-webrtc-build-*`, `cfvl-webrtc-licenses-*`, `cfvl-pkg-*`, and for the
+package tests `cfvl-pkg-it-*`, `cfvl-lc-*`, `cfvl-coexist-*`,
+`cfvl-piuparts-*` and `cfvl-compat-*` (from the official `debian:<release>`
+images). A rebuilt image replaces the old one, which
 `build-webrtc.sh` removes by ID. Nothing is pruned; to free the space, remove
 these by name.
