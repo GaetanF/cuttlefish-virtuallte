@@ -211,13 +211,27 @@ journalctl -u cuttlefish-virtuallte-sync -b
 
 ## 8. Upgrade and rollback
 
-Before the upgrade, run `cvd-virtuallte check` as root. This release
-accepts only the per-serial MBIM link (`/dev/cuttlefish-virtuallte/<serial>`);
-an activation that names a kernel device (`mbim_device=/dev/cdc-wdm<N>`),
-which earlier releases accepted, makes the postinst's sync fail and that
-instance's dispatchers refuse. Rewrite each such activation first, with
-`cvd-virtuallte activate <N> --mbim-device=/dev/cuttlefish-virtuallte/<serial>
-...` (its instance stopped), then check again.
+Before the upgrade, look for what this release refuses and earlier ones
+accepted. The installed `cvd-virtuallte check` is the old one and does not
+know these rules, so look by hand, as root:
+
+```
+grep -l '^mbim_device=/dev/cdc-wdm' /etc/cuttlefish-virtuallte/instance-*.conf
+for s in $(sed -n 's/^audio_socket=//p' /etc/cuttlefish-virtuallte/instance-*.conf); do d=$(dirname "$s"); [ "$(realpath -m "$d")" = "$d" ] || echo "$d has a symbolic link on its path"; done
+```
+
+- An activation that names a kernel device (`mbim_device=/dev/cdc-wdm<N>`)
+  makes the postinst's sync fail and that instance's dispatchers refuse:
+  this release accepts only the per-serial MBIM link
+  (`/dev/cuttlefish-virtuallte/<serial>`). Rewrite it with
+  `cvd-virtuallte activate <N> --mbim-device=/dev/cuttlefish-virtuallte/<serial>
+  ...` (its instance stopped).
+- An `audio_socket` whose directory has a symbolic link on its path is
+  refused by the webRTC dispatcher: point the activation at the resolved
+  directory.
+
+Or run the new `cvd-virtuallte check` right after the upgrade, before any
+instance restarts, and correct what it reports.
 
 Upgrade with the new package, checked as in step 3:
 
@@ -243,9 +257,12 @@ cvd-virtuallte start 3       # refreshes the stopped group's farm, then starts i
 ```
 
 Before it changes anything, `start` checks the activation, the sound card,
-the plan of the new farm (with the Cuttlefish line) and that the farms'
-file system can exchange directories atomically; on a refusal the farm
-and the group are as they were. `cvd-virtuallte refresh 3` refreshes only,
+the plan of the new farm (with the Cuttlefish line), that the farms'
+file system can exchange directories atomically, and the farm's in-use
+lock; on a refusal the farm and the group are as they were. The start's
+own checks (the qualified-host check, webRTC's pairing and socket
+directory, cvd's) run after the refresh: a refusal there leaves the group
+stopped on its refreshed farm. `cvd-virtuallte refresh 3` refreshes only,
 before a raw `cvd start` (which otherwise fails, naming the refresh). See
 [farm.md](farm.md), "Refresh".
 A real KVM boot of a group across an upgrade and refresh is not yet

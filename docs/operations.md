@@ -261,7 +261,9 @@ may change or go.
   --group_name=virtuallte_<N> --instance_name=<N> restart|powerwash`; on a
   stale farm, a running group is refused (never stopped); a stopped group's
   farm is refreshed, then the group started (and then powerwashed, for
-  powerwash);
+  powerwash). On a current farm, a stopped group is passed to cvd as is,
+  and cvd's `restart` and `powerwash` need its launcher running: start the
+  group first (the refresh path starts it because it has to);
 - `refresh <N>`, or `refresh --group=virtuallte_<N>`: refreshes the farm of
   the stopped group in place ("Upgrades");
 - `stop <N>`, or `stop --group=<name>` for any group of this user:
@@ -362,11 +364,15 @@ those `cvd-virtuallte` sets itself (`--enable_audio`,
   which refreshes the farm of the stopped group first (`restart` and
   `powerwash` of a stopped group do the same, then start it, and
   powerwash it); `cvd-virtuallte refresh <N>` only refreshes (for a raw
-  `cvd start` afterwards, which otherwise fails naming the refresh). Every
-  check runs before the farm changes: the activation, the sound card, the
+  `cvd start` afterwards, which otherwise fails naming the refresh). Before
+  the farm changes, `start` checks the activation, the sound card, the
   plan with the Cuttlefish line, a test exchange on the farms' file system,
   and the farm's in-use lock (waited for up to 3 s, for programs still
-  exiting). The group keeps its disks and data
+  exiting); a refusal there changes nothing. The start's own checks run
+  only after the refresh, at `cvd start`: the dispatchers' qualified-host
+  check (`allow_unqualified_host`), the webRTC dispatcher's pairing and
+  socket directory, and cvd's; a refusal there leaves the group stopped on
+  its refreshed, current farm. The group keeps its disks and data
   ([farm.md](farm.md), "Refresh"). Not yet qualified with a real KVM boot
   across an upgrade.
 - **cuttlefish-virtuallte** upgraded: the same, since farms carry the

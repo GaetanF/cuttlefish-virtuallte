@@ -287,8 +287,12 @@ data: `cvd-virtuallte refresh <N>`, or `cvd-virtuallte start`, `restart`
 or `powerwash`, which refresh the farm of a stopped group first. A
 running group with a stale farm is refused by all of them, never stopped
 ([operations.md](operations.md)). Before the farm changes, the CLI checks
-what the start after it needs: the activation and the sound card
-(`start`, `restart`, `powerwash`); then the steps below check the rest.
+the activation and the sound card (`start`, `restart`, `powerwash`); then
+the steps below check the plan, the exchange and the in-use lock. The
+start's own checks (the dispatchers' qualified-host check, the webRTC
+dispatcher's pairing and socket directory, cvd's) run only at `cvd start`,
+after the refresh: a refusal there leaves the group stopped on its
+refreshed, current farm.
 
 **Why in place.** cvd records the farm's path in the group
 (`artifacts/host_tools`, a link to the `--host_path` of `cvd create`) and
