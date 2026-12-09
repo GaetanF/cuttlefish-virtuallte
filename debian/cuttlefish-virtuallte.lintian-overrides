@@ -4,6 +4,8 @@
 # build/webrtc/MODULE.bazel.lock, exactly as the official cuttlefish-base
 # webRTC is built. Building it against Debian's copies would make a
 # webRTC nobody has tested, and differ from the binary it stands in for.
+# Every embedded library is in the licence inventory, which the build
+# checks (build/webrtc/licenses.txt, docs/licenses.md).
 embedded-library freetype [usr/lib/cuttlefish-virtuallte/bin/webRTC]
 embedded-library libjpeg [usr/lib/cuttlefish-virtuallte/bin/webRTC]
 embedded-library libjsoncpp [usr/lib/cuttlefish-virtuallte/bin/webRTC]
@@ -16,3 +18,8 @@ embedded-library srtp [usr/lib/cuttlefish-virtuallte/bin/webRTC]
 # AppStream modalias would make software centres offer this package for
 # that real modem. (Raised by trixie's lintian.)
 appstream-metadata-missing-modalias-provide match rule usb:v2C7Cp0800d* [usr/lib/udev/rules.d/72-cuttlefish-virtuallte.rules:*]
+
+# postinst reads the sync unit's state with "systemctl show" (whether the
+# sync ran, and its exit status) to report it; it changes nothing.
+# deb-systemd-invoke starts the unit and daemon-reload is debhelper's own.
+maintainer-script-calls-systemctl [postinst:*]
