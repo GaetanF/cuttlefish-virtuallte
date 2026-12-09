@@ -35,10 +35,11 @@ std::vector<std::string> CvdEnvironment(
 struct CvdRun {
   int status = 0;      // exit status, or 128 + the signal
   std::string output;  // stdout, when captured
+  std::string errors;  // stderr, when captured
 };
 
 // Runs host.cvd with `args` (after the program name) and CvdEnvironment;
-// stdin and stderr are inherited, stdout too unless `capture`.
+// stdin is inherited, stdout and stderr too unless `capture`.
 tl::expected<CvdRun, std::string> RunCvd(const CliHost& host,
                                          const std::vector<std::string>& args,
                                          bool capture);
@@ -81,10 +82,27 @@ struct VirtualLteGroup {
 tl::expected<VirtualLteGroup, std::string> CheckGroup(const FleetGroup& group,
                                                       int instance);
 
-// Whether cvd's instance lock <cvd dir>/lock/local-instance-<N>.lock says
-// "in use" ('I'): instance N belongs to a cvd group, of any user, running
-// or not. Read without locking it.
-bool CvdInstanceAllocated(const CliHost& host, int instance,
-                          std::string* lock_file);
+// cvd's instance lock <cvd dir>/lock/local-instance-<N>.lock: whether it
+// says "in use" ('I'), that is, instance N belongs to a cvd group of some
+// user, running or not.
+//
+// cvd makes these directories writable by every user, so anyone can put a
+// link, a FIFO or a device there. The file is therefore opened only with
+// O_PATH and O_NOFOLLOW (which neither follows a link nor opens a device or
+// a FIFO), checked to be a regular file, and only then read through that
+// handle. As root, all of it runs in a child that is first switched to
+// host.unprivileged_uid/gid: root never opens anything there.
+struct CvdLock {
+  enum class State {
+    kAbsent,    // no lock file in any cvd directory
+    kFree,      // "not in use"
+    kInUse,     // 'I'
+    kUnusable,  // not a regular file, or unreadable: see `detail`
+  };
+  State state = State::kAbsent;
+  std::string path;
+  std::string detail;
+};
+CvdLock ReadCvdInstanceLock(const CliHost& host, int instance);
 
 }  // namespace cuttlefish::cli

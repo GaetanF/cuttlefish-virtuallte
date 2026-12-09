@@ -17,6 +17,7 @@
 #include "cli/processes.h"
 
 #include <dirent.h>
+#include <sys/stat.h>
 #include <limits.h>
 #include <unistd.h>
 
@@ -112,9 +113,12 @@ tl::expected<InstanceActivity, std::string> LookOnce(const CliHost& host,
     bool unreadable = false;
     const auto value = InstanceVariable(base + "/environ", &unreadable);
     if (!value) {
-      // A process that is gone, a kernel thread, or one this user may not
-      // read: only the last hides an instance, and the administrator runs
-      // as root, who reads them all.
+      // An environment that cannot be read (too large, or not this user's)
+      // could hide the instance: undetermined, unless the process is gone.
+      struct stat st {};
+      if (unreadable && lstat(base.c_str(), &st) == 0) {
+        ++activity.undetermined;
+      }
       continue;
     }
     bool defaulted = false;

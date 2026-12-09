@@ -18,6 +18,7 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <sys/file.h>
@@ -25,6 +26,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cstring>
 #include <map>
@@ -39,6 +41,7 @@
 #include "cli/cvd.h"
 #include "cli/processes.h"
 #include "dispatch/activation.h"
+#include "dispatch/alsa.h"
 #include "dispatch/farm.h"
 #include "dispatch/files.h"
 #include "dispatch/locks.h"
@@ -84,10 +87,10 @@ constexpr char kUsageText[] =
     "  create <N> --host-tools=<dir> --product-path=<dir> [--nostart]\n"
     "         [cvd launch flags]\n"
     "  start <N> [cvd launch flags]\n"
-    "  stop <N> [cvd stop flags]\n"
+    "  stop (<N> | --group=<name>) [cvd stop flags]\n"
     "  restart <N> [cvd restart flags]\n"
     "  powerwash <N> [cvd powerwash flags]\n"
-    "  remove <N>\n"
+    "  remove (<N> | --group=<name>)\n"
     "  status [<N>]\n"
     "  gc\n"
     "\n"
@@ -156,6 +159,118 @@ int RunSync(const CliHost& host, const Io& io) {
   return static_cast<int>(result.status);
 }
 
+// ------------------------------------------------------------- Audio
+
+// An ALSA name that keeps naming the same card when cards are plugged in
+// another order: hw:CARD=<id> or plughw:CARD=<id>, optionally ",DEV=<n>",
+// the id not a number. An error saying why and what to write instead.
+tl::expected<void, std::string> CheckStableAlsaName(std::string_view name) {
+  const std::string fix =
+      ". Fix: name the card by its id, as hw:CARD=<id>,DEV=<n> (or "
+      "plughw:CARD=<id>,DEV=<n>); cat /proc/asound/cards shows the ids "
+      "(docs/operations.md, \"Call audio\")";
+  std::string_view rest = name;
+  for (std::string_view prefix : {"plughw:", "hw:"}) {
+    if (rest.substr(0, prefix.size()) == prefix) {
+      rest.remove_prefix(prefix.size());
+      break;
+    }
+  }
+  if (rest.size() == name.size() || rest.substr(0, 5) != "CARD=") {
+    return tl::unexpected("audio device \"" + std::string(name) +
+                          "\" does not name its card as CARD=<id>: a card "
+                          "index changes with the order cards appear in" +
+                          fix);
+  }
+  rest.remove_prefix(5);
+  const std::string_view id = rest.substr(0, rest.find(','));
+  if (id.empty() ||
+      id.find_first_not_of("0123456789") == std::string_view::npos) {
+    return tl::unexpected("audio device \"" + std::string(name) +
+                          "\" names its card by index (CARD=" +
+                          std::string(id) +
+                          "), which changes with the order cards appear in" +
+                          fix);
+  }
+  for (char c : id) {
+    if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') {
+      return tl::unexpected("audio device \"" + std::string(name) +
+                            "\": \"" + std::string(id) +
+                            "\" is not an ALSA card id" + fix);
+    }
+  }
+  if (id.size() < rest.size()) {
+    const std::string_view device = rest.substr(id.size());
+    if (device.substr(0, 5) != ",DEV=" || device.size() == 5 ||
+        device.substr(5).find_first_not_of("0123456789") !=
+            std::string_view::npos) {
+      return tl::unexpected("audio device \"" + std::string(name) +
+                            "\": after the card, only ,DEV=<n> is accepted" +
+                            fix);
+    }
+  }
+  if (auto parsed = dispatch::ParseAlsaName(name); !parsed) {
+    return tl::unexpected("audio device \"" + std::string(name) +
+                          "\": " + parsed.error() + fix);
+  }
+  return {};
+}
+
+std::string GroupNameOf(gid_t gid) {
+  if (const struct group* g = getgrgid(gid)) {
+    return g->gr_name;
+  }
+  return std::to_string(gid);
+}
+
+// The instance's call audio can be opened by this user: the sound card's
+// control device, or VirtualLTE's audio socket. Absent (not plugged in, or
+// VirtualLTE not running yet) is a warning: the dispatchers check again
+// when the instance starts.
+tl::expected<void, std::string> CheckAudioAccess(
+    const CliHost& host, const Io& io, const dispatch::Activation& a,
+    const std::string& user) {
+  std::string path;
+  if (a.transport == dispatch::AudioTransport::kDevice) {
+    auto card = dispatch::ResolveAlsaCard(a.audio, host.host.proc_dir);
+    if (!card) {
+      io.Warning("the sound card of " + a.audio + " is not present (" +
+                 card.error() +
+                 "): call audio works once VirtualLTE's card appears");
+      return {};
+    }
+    path = host.host.dev_dir + "/snd/controlC" + std::to_string(card->index);
+  } else {
+    path = a.audio;
+  }
+  struct stat st {};
+  if (stat(path.c_str(), &st) != 0) {
+    const int error = errno;
+    io.Warning(path + ": " + Errno(error) +
+               (a.transport == dispatch::AudioTransport::kDevice
+                    ? std::string(": call audio works once the card's "
+                                  "device exists")
+                    : std::string(": call audio works once VirtualLTE "
+                                  "creates its audio socket")));
+    return {};
+  }
+  if (faccessat(AT_FDCWD, path.c_str(), R_OK | W_OK, AT_EACCESS) != 0) {
+    const int error = errno;
+    const std::string group = GroupNameOf(st.st_gid);
+    return tl::unexpected(
+        "user " + user + " cannot open " + path + " (" + Errno(error) +
+        "; it belongs to group " + group + "), so the call would have no "
+        "audio. Fix: as root, usermod -aG " + group + " " + user +
+        ", then log in again" +
+        (a.transport == dispatch::AudioTransport::kSocket
+             ? std::string(" (VirtualLTE makes its socket for the group "
+                           "virtuallte; its [voice] audio_socket_mode=0666 "
+                           "opens it to every local user instead)")
+             : std::string()));
+  }
+  return {};
+}
+
 // ---------------------------------------------------------- Users
 
 bool RunAsAdmin(const CliHost& host) {
@@ -214,18 +329,26 @@ int RefuseRunning(const CliHost& host, const Io& io, int instance,
   }
   if (activity->undetermined > 0) {
     io.Error(std::to_string(activity->undetermined) +
-             " run_cvd, modem_simulator or webRTC processes could not be "
-             "read, so instance " + n +
+             " processes could not be read (their program, or their "
+             "environment), so instance " + n +
              " cannot be shown to be stopped. Fix: run cvd-virtuallte " +
              command + " again; if this persists, find them with "
              "pgrep -a 'run_cvd|modem_simulator|webRTC'");
     return kBlocked;
   }
-  std::string lock_file;
-  if (CvdInstanceAllocated(host, instance, &lock_file)) {
-    io.Say("note: instance " + n + " belongs to a cvd group (" + lock_file +
+  // A stopped cvd group of instance N is allowed: an activation changes
+  // only while no program of the instance runs, and both programs read it
+  // at their next start (docs/operations.md, "When an instance counts as
+  // running").
+  const CvdLock lock = ReadCvdInstanceLock(host, instance);
+  if (lock.state == CvdLock::State::kInUse) {
+    io.Say("note: instance " + n + " belongs to a cvd group (" + lock.path +
            " says in use), which is stopped: its next start uses the "
            "change");
+  } else if (lock.state == CvdLock::State::kUnusable) {
+    io.Say("note: " + lock.path + " was not read (" + lock.detail +
+           "); it only tells whether a stopped cvd group holds instance " +
+           n + ", which does not block this");
   }
   return kOk;
 }
@@ -338,6 +461,12 @@ int Activate(const CliHost& host, const Io& io,
     return RefuseNonAdmin(io, "activate");
   }
 
+  if (!request.audio_device.empty()) {
+    if (auto stable = CheckStableAlsaName(request.audio_device); !stable) {
+      io.Error(stable.error());
+      return kFailed;
+    }
+  }
   const std::string path = dispatch::ActivationPath(host.host, *instance);
   const std::string text = FormatActivation(request);
   if (auto parsed =
@@ -484,6 +613,11 @@ int Check(const CliHost& host, const Io& io) {
                  ". Fix: plug the VirtualLTE modem, then run cvd-virtuallte "
                  "sync");
     }
+    if (a.transport == dispatch::AudioTransport::kDevice) {
+      if (auto stable = CheckStableAlsaName(a.audio); !stable) {
+        problem("instance " + n + ": " + stable.error());
+      }
+    }
     auto detected = dispatch::DetectNativeUnderActivation(host.host, instance);
     io.out << "instance " << n << ": user " << a.user << ", " << device
            << ", " << (a.transport == dispatch::AudioTransport::kSocket
@@ -568,8 +702,12 @@ tl::expected<dispatch::Activation, std::string> ReadyActivation(
                           ", or ask an administrator to activate another "
                           "instance number for you");
   }
+  // Problems of this activation, and those of no activation in particular
+  // (the directories, the group), block; another activation's do not.
+  const std::string any_activation = host.host.etc_dir + "/instance-";
   for (const std::string& p : dispatch::ValidateActivations(host.host)) {
-    if (p.find(a.path) != std::string::npos) {
+    if (p.find(a.path) != std::string::npos ||
+        p.find(any_activation) == std::string::npos) {
       return tl::unexpected(p);
     }
   }
@@ -578,6 +716,18 @@ tl::expected<dispatch::Activation, std::string> ReadyActivation(
     return tl::unexpected(std::string("the group ") + dispatch::kGroupName +
                           " does not exist. Fix: reinstall "
                           "cuttlefish-virtuallte");
+  }
+  // The directories the dispatchers check before anything else.
+  if (auto etc = dispatch::CheckEtcDir(host.host); !etc) {
+    return tl::unexpected(etc.error() +
+                          " (the dispatchers refuse to start any instance "
+                          "until an administrator corrects it)");
+  }
+  if (auto run = dispatch::CheckRunDir(host.host, *gid); !run) {
+    return tl::unexpected(run.error());
+  }
+  if (auto locks = dispatch::CheckLocksDir(host.host); !locks) {
+    return tl::unexpected(locks.error());
   }
   if (!HasGroup(*gid)) {
     return tl::unexpected(
@@ -662,6 +812,7 @@ tl::expected<std::string, std::string> OfficialRoot(const std::string& farm) {
 // Runs a cvd command that (re)launches the instance's programs, between the
 // farm checks (docs/farm.md, "Contract for the CLI and the package").
 int LaunchWithChecks(const CliHost& host, const Io& io, int instance,
+                     const std::string& command,
                      const std::vector<std::string>& cvd_args) {
   const std::string n = std::to_string(instance);
   auto group = FindGroup(host, instance);
@@ -669,8 +820,13 @@ int LaunchWithChecks(const CliHost& host, const Io& io, int instance,
     io.Error(group.error());
     return kFailed;
   }
-  if (auto ready = ReadyActivation(host, instance); !ready) {
+  auto ready = ReadyActivation(host, instance);
+  if (!ready) {
     io.Error(ready.error());
+    return kFailed;
+  }
+  if (auto audio = CheckAudioAccess(host, io, *ready, ready->user); !audio) {
+    io.Error(audio.error());
     return kFailed;
   }
   if (auto verified = farm::VerifyExistingFarm(host.farm, group->farm);
@@ -695,7 +851,7 @@ int LaunchWithChecks(const CliHost& host, const Io& io, int instance,
     return kFailed;
   }
   if (run->status != 0) {
-    io.Error("cvd " + cvd_args[1] + " failed (exit " +
+    io.Error("cvd " + command + " failed (exit " +
              std::to_string(run->status) +
              "; its messages are above). Fix: correct what cvd reports");
     status = kFailed;
@@ -703,7 +859,7 @@ int LaunchWithChecks(const CliHost& host, const Io& io, int instance,
 
   if (auto verified = farm::VerifyExistingFarm(host.farm, group->farm);
       !verified) {
-    io.Error("after cvd " + cvd_args[1] + ", the farm of group " +
+    io.Error("after cvd " + command + ", the farm of group " +
              group->group.name + " no longer verifies: " + verified.error());
     io.Error("the group was not stopped: its dispatchers refuse a changed "
              "farm at their next start" + RecreateFix(instance));
@@ -747,8 +903,7 @@ bool HasImages(const std::string& dir, std::string* example) {
       return name.size() > suffix.size() &&
              name.substr(name.size() - suffix.size()) == suffix;
     };
-    if (ends(".img") || ends(".zip") ||
-        name == "fetcher_config.json") {
+    if (ends(".img") || ends(".zip")) {
       *example = std::string(name);
       found = true;
       break;
@@ -774,9 +929,10 @@ tl::expected<std::string, std::string> CheckHostTools(
   const std::string tools = a;
   const std::string images = b;
   const std::string fix =
-      ". Fix: give --host-tools a directory that holds the host tools only "
-      "(bin/, lib64/, etc/, usr/ of the host package), apart from the "
-      "images: the farm hashes and links every file of it";
+      ". Fix: give --host-tools the directory cvd fetch put the host package "
+      "in, apart from the images (docs/operations.md, \"Fetching\"): the "
+      "farm hashes and links every file of it but what cvd fetch adds "
+      "(fetcher_config.json, fetch.log, ...)";
   if (tools == images || images.rfind(tools + "/", 0) == 0 ||
       tools.rfind(images + "/", 0) == 0) {
     return tl::unexpected("--host-tools " + tools + " and --product-path " +
@@ -830,6 +986,22 @@ int Create(const CliHost& host, const Io& io,
   if (host_tools.empty() || product.empty()) {
     return Usage(io, "create needs --host-tools and --product-path");
   }
+  for (const auto& [option, value] :
+       {std::pair<const char*, const std::string*>{"--host-tools", &host_tools},
+        {"--product-path", &product}}) {
+    if ((*value)[0] == '~') {
+      io.Error(std::string(option) + " " + *value +
+               " starts with \"~\", which the shell does not expand after "
+               "\"=\" and cvd-virtuallte does not expand either. Fix: write "
+               "$HOME/... or the full path");
+      return kFailed;
+    }
+  }
+  if (!start && !flags.empty()) {
+    return Usage(io, "create --nostart takes no launch flag (" + flags[0] +
+                         "): cvd applies them when the group starts. Fix: "
+                         "give them to cvd-virtuallte start");
+  }
   if (auto checked = CheckPassthrough(Passthrough::kLaunch, flags);
       !checked) {
     io.Error(checked.error());
@@ -839,8 +1011,13 @@ int Create(const CliHost& host, const Io& io,
     return RefuseRoot(io, "create");
   }
   const std::string n = std::to_string(*instance);
-  if (auto ready = ReadyActivation(host, *instance); !ready) {
+  auto ready = ReadyActivation(host, *instance);
+  if (!ready) {
     io.Error(ready.error());
+    return kFailed;
+  }
+  if (auto audio = CheckAudioAccess(host, io, *ready, ready->user); !audio) {
+    io.Error(audio.error());
     return kFailed;
   }
   auto tools = CheckHostTools(host_tools, product);
@@ -860,10 +1037,18 @@ int Create(const CliHost& host, const Io& io,
              "; its disks and data are lost)");
     return kFailed;
   }
-  std::string lock_file;
-  if (CvdInstanceAllocated(host, *instance, &lock_file)) {
+  const CvdLock cvd_lock = ReadCvdInstanceLock(host, *instance);
+  if (cvd_lock.state == CvdLock::State::kUnusable) {
+    io.Error("cvd's instance lock " + cvd_lock.path + " is unusable (" +
+             cvd_lock.detail + "), so whether another cvd group holds "
+             "instance " + n + " cannot be told, and cvd itself would fail "
+             "on it. Fix: its owner removes it (ls -l shows the owner), or "
+             "an administrator does");
+    return kFailed;
+  }
+  if (cvd_lock.state == CvdLock::State::kInUse) {
     io.Error("instance " + n + " already belongs to a cvd group (" +
-             lock_file +
+             cvd_lock.path +
              " says in use), maybe another user's: cvd does not refuse a "
              "number another user's group holds. Fix: remove that group "
              "(its user: cvd rm), or ask an administrator for another "
@@ -935,83 +1120,27 @@ int Create(const CliHost& host, const Io& io,
                                        "start", "--enable_audio=true",
                                        "--modem_simulator_count=1"};
   cvd_args.insert(cvd_args.end(), flags.begin(), flags.end());
-  return LaunchWithChecks(host, io, *instance, cvd_args);
+  return LaunchWithChecks(host, io, *instance, "start", cvd_args);
 }
 
-// start, restart, powerwash, stop, remove: <command> <N> [flags]
-int GroupCommand(const CliHost& host, const Io& io,
-                 const std::vector<std::string>& args) {
-  const std::string& command = args[0];
-  if (args.size() < 2) {
-    return Usage(io, command + " needs an instance number");
+bool ValidGroupName(std::string_view name) {
+  if (name.empty() || name.size() > 128 ||
+      !(std::isalpha(static_cast<unsigned char>(name[0])) || name[0] == '_')) {
+    return false;
   }
-  const auto instance = ParseInstance(args[1]);
-  if (!instance) {
-    return Usage(io, "\"" + args[1] + "\" is not an instance number");
+  for (char c : name) {
+    if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') {
+      return false;
+    }
   }
-  const std::vector<std::string> flags(args.begin() + 2, args.end());
-  const Passthrough kind =
-      command == "start"                               ? Passthrough::kLaunch
-      : command == "stop"                              ? Passthrough::kStop
-      : command == "restart" || command == "powerwash" ? Passthrough::kRestart
-                                                       : Passthrough::kRemove;
-  if (auto checked = CheckPassthrough(kind, flags); !checked) {
-    io.Error(checked.error());
-    return kUsage;
-  }
-  if (RunAsRoot(host)) {
-    return RefuseRoot(io, command);
-  }
-  const std::string group = "--group_name=" + GroupName(*instance);
-  const std::string n = std::to_string(*instance);
-  if (command == "start") {
-    std::vector<std::string> cvd_args = {group, "start", "--enable_audio=true",
-                                         "--modem_simulator_count=1"};
-    cvd_args.insert(cvd_args.end(), flags.begin(), flags.end());
-    return LaunchWithChecks(host, io, *instance, cvd_args);
-  }
-  if (command == "restart" || command == "powerwash") {
-    std::vector<std::string> cvd_args = {group, "--instance_name=" + n,
-                                         command};
-    cvd_args.insert(cvd_args.end(), flags.begin(), flags.end());
-    return LaunchWithChecks(host, io, *instance, cvd_args);
-  }
-  // stop and remove work on any group of that name, even one whose farm
-  // no longer resolves.
-  auto found = FindFleetGroup(host, *instance);
-  if (!found) {
-    io.Error(found.error());
-    return kFailed;
-  }
-  if (!*found) {
-    io.Error("this user has no group " + GroupName(*instance) +
-             ". Fix: cvd-virtuallte status lists this user's VirtualLTE "
-             "groups");
-    return kFailed;
-  }
-  std::vector<std::string> cvd_args = {group,
-                                       command == "stop" ? "stop" : "rm"};
-  cvd_args.insert(cvd_args.end(), flags.begin(), flags.end());
-  auto run = RunCvd(host, cvd_args, /*capture=*/false);
-  if (!run) {
-    io.Error(run.error());
-    return kFailed;
-  }
-  if (run->status != 0) {
-    io.Error("cvd " + cvd_args[1] + " failed (exit " +
-             std::to_string(run->status) +
-             "; its messages are above). Fix: correct what cvd reports");
-    return kFailed;
-  }
-  if (command == "stop") {
-    io.Say("stopped group " + GroupName(*instance));
-    return kOk;
-  }
-  io.Say("removed group " + GroupName(*instance));
+  return true;
+}
+
+void CollectAfterRemove(const CliHost& host, const Io& io) {
   auto farms_dir = farm::FarmsDirFromEnvironment();
   if (!farms_dir) {
     io.Warning("gc skipped: " + farms_dir.error());
-    return kOk;
+    return;
   }
   auto report = farm::CollectGarbage(host.farm, *farms_dir);
   if (!report) {
@@ -1025,7 +1154,217 @@ int GroupCommand(const CliHost& host, const Io& io,
       io.Say("gc: removed farm " + name);
     }
   }
+}
+
+// stop and remove: <command> (<N> | --group=<name>) [flags]. They need no
+// farm and no cvd fleet: cvd finds the group by name itself, so they work
+// on a group whose farm is gone, and when cvd fleet fails.
+int StopOrRemove(const CliHost& host, const Io& io,
+                 const std::vector<std::string>& args) {
+  const std::string& command = args[0];
+  std::string group;
+  size_t i = 1;
+  auto named = TakeOption(args, &i, "group");
+  if (!named) {
+    return Usage(io, named.error());
+  }
+  if (*named) {
+    group = **named;
+    if (!ValidGroupName(group)) {
+      return Usage(io, "\"" + group + "\" is not a cvd group name");
+    }
+  } else {
+    if (args.size() < 2) {
+      return Usage(io, command + " needs an instance number or --group");
+    }
+    const auto instance = ParseInstance(args[1]);
+    if (!instance) {
+      return Usage(io, "\"" + args[1] + "\" is not an instance number");
+    }
+    group = GroupName(*instance);
+    i = 2;
+  }
+  const std::vector<std::string> flags(args.begin() + static_cast<long>(i),
+                                       args.end());
+  if (auto checked = CheckPassthrough(
+          command == "stop" ? Passthrough::kStop : Passthrough::kRemove,
+          flags);
+      !checked) {
+    io.Error(checked.error());
+    return kUsage;
+  }
+  if (RunAsRoot(host)) {
+    return RefuseRoot(io, command);
+  }
+  // cvd fleet, when it works, gives a clearer message for a group that does
+  // not exist; when it fails, cvd is asked anyway.
+  auto groups = Fleet(host);
+  if (groups) {
+    const bool exists =
+        std::any_of(groups->begin(), groups->end(),
+                    [&](const FleetGroup& g) { return g.name == group; });
+    if (!exists) {
+      io.Error("this user has no group " + group +
+               ". Fix: cvd-virtuallte status lists this user's VirtualLTE "
+               "groups");
+      return kFailed;
+    }
+  } else {
+    io.Warning(groups.error());
+    io.Warning("going on without cvd fleet: cvd " +
+               std::string(command == "stop" ? "stop" : "rm") +
+               " finds group " + group + " itself");
+  }
+  const std::string verb = command == "stop" ? "stop" : "rm";
+  std::vector<std::string> cvd_args = {"--group_name=" + group, verb};
+  cvd_args.insert(cvd_args.end(), flags.begin(), flags.end());
+  auto run = RunCvd(host, cvd_args, /*capture=*/false);
+  if (!run) {
+    io.Error(run.error());
+    return kFailed;
+  }
+  if (run->status != 0) {
+    io.Error("cvd " + verb + " of group " + group + " failed (exit " +
+             std::to_string(run->status) +
+             "; its messages are above). Fix: correct what cvd reports");
+    return kFailed;
+  }
+  if (command == "stop") {
+    io.Say("stopped group " + group);
+    return kOk;
+  }
+  io.Say("removed group " + group);
+  CollectAfterRemove(host, io);
   return kOk;
+}
+
+// start, restart, powerwash: <command> <N> [flags]
+int GroupCommand(const CliHost& host, const Io& io,
+                 const std::vector<std::string>& args) {
+  const std::string& command = args[0];
+  if (command == "stop" || command == "remove") {
+    return StopOrRemove(host, io, args);
+  }
+  if (args.size() < 2) {
+    return Usage(io, command + " needs an instance number");
+  }
+  const auto instance = ParseInstance(args[1]);
+  if (!instance) {
+    return Usage(io, "\"" + args[1] + "\" is not an instance number");
+  }
+  const std::vector<std::string> flags(args.begin() + 2, args.end());
+  const Passthrough kind =
+      command == "start" ? Passthrough::kLaunch : Passthrough::kRestart;
+  if (auto checked = CheckPassthrough(kind, flags); !checked) {
+    io.Error(checked.error());
+    return kUsage;
+  }
+  if (RunAsRoot(host)) {
+    return RefuseRoot(io, command);
+  }
+  const std::string group = "--group_name=" + GroupName(*instance);
+  const std::string n = std::to_string(*instance);
+  if (command == "start") {
+    std::vector<std::string> cvd_args = {group, "start", "--enable_audio=true",
+                                         "--modem_simulator_count=1"};
+    cvd_args.insert(cvd_args.end(), flags.begin(), flags.end());
+    return LaunchWithChecks(host, io, *instance, "start", cvd_args);
+  }
+  std::vector<std::string> cvd_args = {group, "--instance_name=" + n, command};
+  cvd_args.insert(cvd_args.end(), flags.begin(), flags.end());
+  return LaunchWithChecks(host, io, *instance, command, cvd_args);
+}
+
+// What status can tell from this add-on's own state when cvd fleet fails:
+// the activations of this user, their lock files and processes, and the
+// farms this user's cvd group directories lead to. Exit 4 when an activated
+// instance runs native, else 1 (cvd fleet failed).
+int StatusWithoutFleet(const CliHost& host, const Io& io,
+                       std::optional<int> only) {
+  io.out << "cvd fleet failed: no cvd group state; from cvd-virtuallte's own "
+            "state:\n";
+  int status = kFailed;
+  auto user = CurrentUser(host);
+  std::vector<std::string> problems;
+  const std::vector<int> instances =
+      dispatch::ActivationInstances(host.host, &problems);
+  bool any = false;
+  for (int instance : instances) {
+    if (only && *only != instance) {
+      continue;
+    }
+    auto loaded = dispatch::LoadActivation(host.host, instance);
+    if (!loaded || !*loaded || !user || (*loaded)->user != *user) {
+      continue;
+    }
+    any = true;
+    const std::string n = std::to_string(instance);
+    io.out << "instance " << n << " (activated for " << *user << "):\n";
+    if (auto ready = ReadyActivation(host, instance); ready) {
+      io.out << "  activation: " << ready->path << ", synced\n";
+    } else {
+      io.Error("instance " + n + ": " + ready.error());
+    }
+    auto detected = dispatch::DetectNativeUnderActivation(
+        host.host, instance, {host.farm.common_dir});
+    if (!detected) {
+      io.Error("instance " + n + ": " + detected.error());
+      continue;
+    }
+    if (detected->native) {
+      io.Error("instance " + n + ": " + detected->message);
+      status = kNative;
+    } else {
+      io.out << "  " << detected->message << "\n";
+    }
+    io.out << "  instance locks: modem "
+           << (detected->modem_lock_held ? "held" : "free") << ", webRTC "
+           << (detected->webrtc_lock_held ? "held" : "free") << "\n";
+  }
+  if (!any) {
+    io.out << "no activation for this user"
+           << (only ? " for instance " + std::to_string(*only) : "") << "\n";
+  }
+  // The farms of this user's cvd group directories (<cvd dir>/<uid>/<id>/
+  // artifacts/host_tools), without the names cvd gives the groups.
+  for (const std::string& cvd_dir : host.farm.cvd_dirs) {
+    const std::string mine = cvd_dir + "/" + std::to_string(getuid());
+    DIR* d = opendir(mine.c_str());
+    if (d == nullptr) {
+      continue;
+    }
+    std::vector<std::string> bases;
+    while (const dirent* e = readdir(d)) {
+      const std::string name = e->d_name;
+      if (name != "." && name != "..") {
+        bases.push_back(mine + "/" + name);
+      }
+    }
+    closedir(d);
+    std::sort(bases.begin(), bases.end());
+    for (const std::string& base : bases) {
+      char resolved[PATH_MAX];
+      const std::string link = base + "/artifacts/host_tools";
+      if (realpath(link.c_str(), resolved) == nullptr) {
+        continue;
+      }
+      const std::string farm_path = resolved;
+      struct stat st {};
+      if (lstat((farm_path + "/" + dispatch::kFarmJsonPath).c_str(), &st) !=
+          0) {
+        continue;
+      }
+      io.out << "group directory " << base << ": farm " << farm_path;
+      if (auto verified = farm::VerifyExistingFarm(host.farm, farm_path);
+          verified) {
+        io.out << ", verified\n";
+      } else {
+        io.out << "\n";
+        io.Error(base + ": " + verified.error());
+      }
+    }
+  }
+  return status;
 }
 
 int Status(const CliHost& host, const Io& io,
@@ -1046,7 +1385,7 @@ int Status(const CliHost& host, const Io& io,
   auto groups = Fleet(host);
   if (!groups) {
     io.Error(groups.error());
-    return kFailed;
+    return StatusWithoutFleet(host, io, only);
   }
   int status = kOk;
   bool any = false;

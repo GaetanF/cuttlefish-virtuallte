@@ -41,6 +41,7 @@
 #include "dispatch/activation.h"
 #include "dispatch/unittest/test_util.h"
 #include "farm/generator.h"
+#include "farm/farm_host.h"
 
 namespace cuttlefish::cli {
 namespace {
@@ -592,13 +593,13 @@ TEST_F(CliTest, UsageErrors) {
            {"activate", "3", "--user=alice"},
            {"activate", "3", "--user=alice", "--mbim-device=" + Serial()},
            {"activate", "3", "--user=alice", "--mbim-device=" + Serial(),
-            "--audio-device=hw:0", "--audio-socket=/run/a.sock"},
+            "--audio-device=hw:CARD=Card0", "--audio-socket=/run/a.sock"},
            {"activate", "3", "--user=alice", "--user=bob",
-            "--mbim-device=" + Serial(), "--audio-device=hw:0"},
+            "--mbim-device=" + Serial(), "--audio-device=hw:CARD=Card0"},
            {"activate", "3", "--user=alice", "--mbim-device=" + Serial(),
-            "--audio-device=hw:0", "--sandbox=maybe"},
+            "--audio-device=hw:CARD=Card0", "--sandbox=maybe"},
            {"activate", "3", "--user=alice", "--mbim-device=" + Serial(),
-            "--audio-device=hw:0", "--bogus"},
+            "--audio-device=hw:CARD=Card0", "--bogus"},
            {"deactivate"},
            {"deactivate", "0"},
            {"sync", "now"},
@@ -663,9 +664,9 @@ TEST_F(CliTest, ActivateRefusesAnInvalidActivation) {
   for (const std::vector<std::string>& args :
        std::vector<std::vector<std::string>>{
            {"activate", "3", "--user=mallory", "--mbim-device=" + Serial(),
-            "--audio-device=hw:0"},
+            "--audio-device=hw:CARD=Card0"},
            {"activate", "3", "--user=alice", "--mbim-device=/tmp/x",
-            "--audio-device=hw:0"},
+            "--audio-device=hw:CARD=Card0"},
            {"activate", "3", "--user=alice", "--mbim-device=" + Serial(),
             "--audio-device=default"}}) {
     EXPECT_EQ(Run(args), kFailed) << args[2] << " " << args[3] << " "
@@ -686,7 +687,7 @@ TEST_F(CliTest, ActivateRefusesWhileTheInstanceRuns) {
     fs::remove_all(Fake() + "/staged");
     ProcessOnCvd("", 4242, Common() + "/bin/" + program, 3);
     EXPECT_EQ(Run({"activate", "3", "--user=alice",
-                   "--mbim-device=" + Serial(), "--audio-device=hw:0"}),
+                   "--mbim-device=" + Serial(), "--audio-device=hw:CARD=Card0"}),
               kBlocked)
         << program;
     EXPECT_NE(Err().find("pid 4242"), std::string::npos) << Err();
@@ -695,7 +696,7 @@ TEST_F(CliTest, ActivateRefusesWhileTheInstanceRuns) {
     EXPECT_FALSE(Exists(path)) << program;
     // Another instance's processes do not matter.
     EXPECT_EQ(Run({"activate", "4", "--user=alice",
-                   "--mbim-device=" + Serial(2), "--audio-device=hw:1"}),
+                   "--mbim-device=" + Serial(2), "--audio-device=hw:CARD=Card1"}),
               kOk)
         << Err();
     ASSERT_EQ(Run({"deactivate", "4"}), kOk) << Err();
@@ -706,7 +707,7 @@ TEST_F(CliTest, ActivateRefusesWhileTheInstanceRuns) {
   // An activated instance holding its lock (its webRTC runs): refused,
   // the activation unchanged.
   ASSERT_EQ(Run({"activate", "3", "--user=alice", "--mbim-device=" + Serial(),
-                 "--audio-device=hw:0"}),
+                 "--audio-device=hw:CARD=Card0"}),
             kOk)
       << Err();
   const std::string before = ReadFile(path);
@@ -715,7 +716,7 @@ TEST_F(CliTest, ActivateRefusesWhileTheInstanceRuns) {
   ASSERT_GE(fd, 0);
   ASSERT_EQ(flock(fd, LOCK_EX | LOCK_NB), 0);
   EXPECT_EQ(Run({"activate", "3", "--user=alice", "--mbim-device=" + Serial(2),
-                 "--audio-device=hw:0"}),
+                 "--audio-device=hw:CARD=Card0"}),
             kBlocked);
   EXPECT_NE(Err().find("instance-3.webrtc is held"), std::string::npos)
       << Err();
@@ -732,7 +733,7 @@ TEST_F(CliTest, AStoppedCvdGroupIsANoteNotARefusal) {
   AsAdmin();
   WriteFile(CvdDir() + "/lock/local-instance-3.lock", "I");
   EXPECT_EQ(Run({"activate", "3", "--user=alice", "--mbim-device=" + Serial(),
-                 "--audio-device=hw:0"}),
+                 "--audio-device=hw:CARD=Card0"}),
             kOk)
       << Err();
   EXPECT_NE(Out().find("belongs to a cvd group"), std::string::npos)
@@ -745,7 +746,7 @@ TEST_F(CliTest, SyncFailuresUndoTheChange) {
   // activate puts the directory back as it was.
   WriteFile(Etc() + "/instance-9.conf", "user=alice\n");
   EXPECT_EQ(Run({"activate", "3", "--user=alice", "--mbim-device=" + Serial(),
-                 "--audio-device=hw:0"}),
+                 "--audio-device=hw:CARD=Card0"}),
             kFailed);
   EXPECT_NE(Err().find("instance-9.conf"), std::string::npos) << Err();
   EXPECT_NE(Err().find("an activation file is invalid"), std::string::npos)
@@ -764,11 +765,11 @@ TEST_F(CliTest, SyncFailuresUndoTheChange) {
   // sync: every sync refuses (2) until it stops, so activating 3 is undone
   // and its previous activation restored.
   ASSERT_EQ(Run({"activate", "5", "--user=alice", "--mbim-device=" + Serial(2),
-                 "--audio-device=hw:5"}),
+                 "--audio-device=hw:CARD=Card5"}),
             kOk)
       << Err();
   ASSERT_EQ(Run({"activate", "3", "--user=alice", "--mbim-device=" + Serial(),
-                 "--audio-device=hw:3"}),
+                 "--audio-device=hw:CARD=Card3"}),
             kOk)
       << Err();
   const std::string three = ReadFile(Etc() + "/instance-3.conf");
@@ -779,7 +780,7 @@ TEST_F(CliTest, SyncFailuresUndoTheChange) {
   WriteFile(Etc() + "/instance-5.conf",
             ReadFile(Etc() + "/instance-5.conf") + "# changed\n");
   EXPECT_EQ(Run({"activate", "3", "--user=bob", "--mbim-device=" + Serial(),
-                 "--audio-device=hw:3"}),
+                 "--audio-device=hw:CARD=Card3"}),
             kBlocked);
   EXPECT_NE(Err().find("a running instance blocks the change"),
             std::string::npos)
@@ -880,7 +881,7 @@ TEST_F(CliTest, CreateRefusals) {
   // Activated for someone else.
   AsAdmin();
   ASSERT_EQ(Run({"activate", "3", "--user=bob", "--mbim-device=" + Serial(),
-                 "--audio-device=hw:0"}),
+                 "--audio-device=hw:CARD=Card0"}),
             kOk)
       << Err();
   AsUser();
@@ -1148,6 +1149,307 @@ TEST_F(CliTest, StatusReportsAStaleFarm) {
       << Err();
 }
 
+// ------------------------------------ cvd's instance locks, read safely
+
+TEST_F(CliTest, CvdLockIsReadWithoutFollowingAnything) {
+  const std::string lock = CvdDir() + "/lock/local-instance-3.lock";
+  EXPECT_EQ(ReadCvdInstanceLock(host_, 3).state, CvdLock::State::kAbsent);
+  WriteFile(lock, "N");
+  EXPECT_EQ(ReadCvdInstanceLock(host_, 3).state, CvdLock::State::kFree);
+  WriteFile(lock, "I");
+  const CvdLock in_use = ReadCvdInstanceLock(host_, 3);
+  EXPECT_EQ(in_use.state, CvdLock::State::kInUse);
+  EXPECT_EQ(in_use.path, lock);
+  fs::remove(lock);
+
+  // A link to a character device: never followed, so the device is never
+  // opened.
+  Symlink("/dev/zero", lock);
+  CvdLock planted = ReadCvdInstanceLock(host_, 3);
+  EXPECT_EQ(planted.state, CvdLock::State::kUnusable);
+  EXPECT_NE(planted.detail.find("symbolic link"), std::string::npos)
+      << planted.detail;
+  fs::remove(lock);
+  // A FIFO: not opened (an open for reading would wait for a writer).
+  ASSERT_EQ(mkfifo(lock.c_str(), 0666), 0);
+  planted = ReadCvdInstanceLock(host_, 3);
+  EXPECT_EQ(planted.state, CvdLock::State::kUnusable);
+  EXPECT_NE(planted.detail.find("not a regular file"), std::string::npos)
+      << planted.detail;
+  // A directory, likewise.
+  fs::remove(lock);
+  MakeDir(lock, 0755);
+  EXPECT_EQ(ReadCvdInstanceLock(host_, 3).state, CvdLock::State::kUnusable);
+}
+
+TEST_F(CliTest, APlantedCvdLockNeitherBlocksNorFoolsTheAdministrator) {
+  const std::string lock = CvdDir() + "/lock/local-instance-3.lock";
+  for (int kind = 0; kind < 2; ++kind) {
+    fs::remove_all(lock);
+    if (kind == 0) {
+      Symlink("/dev/zero", lock);
+    } else {
+      ASSERT_EQ(mkfifo(lock.c_str(), 0666), 0);
+    }
+    AsAdmin();
+    EXPECT_EQ(Run({"activate", "3", "--user=alice", "--mbim-device=" + Serial(),
+                   "--audio-device=hw:CARD=Card0"}),
+              kOk)
+        << Err();
+    EXPECT_NE(Out().find("was not read"), std::string::npos) << Out();
+    // The user's create refuses: cvd would fail on it too.
+    AsUser();
+    EXPECT_EQ(Run({"create", "3", "--host-tools=" + Tools(),
+                   "--product-path=" + Product(), "--nostart"}),
+              kFailed);
+    EXPECT_NE(Err().find("is unusable"), std::string::npos) << Err();
+    EXPECT_EQ(Calls().find("create"), std::string::npos) << Calls();
+    AsAdmin();
+    ASSERT_EQ(Run({"deactivate", "3"}), kOk) << Err();
+  }
+}
+
+// --------------------------------------------- When cvd fleet fails
+
+void FleetFails(const std::string& fake) {
+  WriteFile(fake + "/fleet.status", "255");
+  WriteFile(fake + "/on-fleet",
+            "#!/bin/sh\necho 'cvd log line' >&2\n"
+            "echo 'Failed to get status of group virtuallte_9' >&2\n",
+            0755);
+}
+
+TEST_F(CliTest, StopAndRemoveWorkWithoutCvdFleet) {
+  const std::string farm = Group(3);
+  FleetFails(Fake());
+  EXPECT_EQ(Run({"stop", "3"}), kOk) << Err();
+  EXPECT_NE(Err().find("cvd fleet failed (exit 255)"), std::string::npos)
+      << Err();
+  EXPECT_NE(Err().find("Failed to get status of group virtuallte_9"),
+            std::string::npos)
+      << Err();
+  EXPECT_NE(Calls().find("--group_name=virtuallte_3 stop\n"),
+            std::string::npos)
+      << Calls();
+  // An explicit group name, any group of this user.
+  ClearCalls();
+  EXPECT_EQ(Run({"stop", "--group=old_group", "--wait_for_launcher_seconds=3"}),
+            kOk)
+      << Err();
+  EXPECT_NE(Calls().find("--group_name=old_group stop "
+                         "--wait_for_launcher_seconds=3\n"),
+            std::string::npos)
+      << Calls();
+  EXPECT_EQ(Run({"stop", "--group", "bad-name"}), kUsage);
+  EXPECT_EQ(Run({"remove", "--group=x", "--cpus=1"}), kUsage);
+  // remove, then gc, without fleet.
+  ClearCalls();
+  WriteFile(Fake() + "/on-rm", "#!/bin/sh\nrm -rf '" + Base() + "'\n", 0755);
+  EXPECT_EQ(Run({"remove", "--group", "virtuallte_3"}), kOk) << Err();
+  EXPECT_NE(Calls().find("--group_name=virtuallte_3 rm\n"), std::string::npos)
+      << Calls();
+  EXPECT_FALSE(Exists(farm));
+}
+
+TEST_F(CliTest, StatusWithoutCvdFleetShowsOurOwnState) {
+  const std::string farm = Group(3);
+  FleetFails(Fake());
+  EXPECT_EQ(Run({"status"}), kFailed);
+  EXPECT_NE(Err().find("cvd fleet failed (exit 255): cvd log line"),
+            std::string::npos)
+      << Err();
+  EXPECT_NE(Out().find("instance 3 (activated for alice)"), std::string::npos)
+      << Out();
+  EXPECT_NE(Out().find("activation: " + Etc() + "/instance-3.conf, synced"),
+            std::string::npos)
+      << Out();
+  EXPECT_NE(Out().find("instance locks: modem free, webRTC free"),
+            std::string::npos)
+      << Out();
+  EXPECT_NE(Out().find("farm " + farm + ", verified"), std::string::npos)
+      << Out();
+  // Native under activation is still found.
+  ProcessOnCvd("", 4401, Common() + "/bin/modem_simulator", 3);
+  EXPECT_EQ(Run({"status", "3"}), kNative);
+  EXPECT_NE(Err().find("running native"), std::string::npos) << Err();
+  // start fails closed.
+  ClearCalls();
+  EXPECT_EQ(Run({"start", "3"}), kFailed);
+  EXPECT_EQ(Calls(), "fleet\n");
+}
+
+// ------------------------------------------------- Host tools from cvd fetch
+
+TEST_F(CliTest, CreateTakesTheDirectoryCvdFetchMade) {
+  // What cvd fetch --host_package_build writes besides the host package.
+  WriteFile(Tools() + "/fetcher_config.json", "{\"cvd_files\": {}}\n");
+  WriteFile(Tools() + "/fetch.log", "fetching\n");
+  MakeDir(Tools() + "/otatools", 0777);
+  MakeDir(Tools() + "/test_suites", 0777);
+  Activate(3);
+  FakeCreateMakesGroup(3);
+  ASSERT_EQ(Run({"create", "3", "--host-tools=" + Tools(),
+                 "--product-path=" + Product(), "--nostart"}),
+            kOk)
+      << Err();
+  const std::string farm = Canonical(Base() + "/artifacts/host_tools");
+  for (const char* name :
+       {"fetcher_config.json", "fetch.log", "otatools", "test_suites"}) {
+    EXPECT_FALSE(Exists(farm + "/" + name)) << name;
+  }
+  EXPECT_TRUE(Exists(farm + "/bin/run_cvd"));
+  // fetch's own files may change or go: the farm still verifies.
+  WriteFile(Tools() + "/fetch.log", "fetching again\n");
+  fs::remove(Tools() + "/fetcher_config.json");
+  EXPECT_TRUE(farm::VerifyExistingFarm(host_.farm, farm));
+}
+
+TEST_F(CliTest, CreateRefusesAnUnexpandedTilde) {
+  Activate(3);
+  EXPECT_EQ(Run({"create", "3", "--host-tools=~/fetched/host",
+                 "--product-path=" + Product(), "--nostart"}),
+            kFailed);
+  EXPECT_NE(Err().find("does not expand"), std::string::npos) << Err();
+  EXPECT_NE(Err().find("$HOME"), std::string::npos) << Err();
+  EXPECT_EQ(Run({"create", "3", "--host-tools=" + Tools(),
+                 "--product-path=~/images", "--nostart"}),
+            kFailed);
+  EXPECT_EQ(Calls(), "");
+}
+
+TEST_F(CliTest, CreateNostartTakesNoLaunchFlag) {
+  Activate(3);
+  EXPECT_EQ(Run({"create", "3", "--host-tools=" + Tools(),
+                 "--product-path=" + Product(), "--nostart",
+                 "--memory_mb=8192"}),
+            kUsage);
+  EXPECT_NE(Err().find("give them to cvd-virtuallte start"),
+            std::string::npos)
+      << Err();
+  EXPECT_EQ(Calls(), "");
+}
+
+// ------------------------------------------------------------ Call audio
+
+TEST_F(CliTest, ActivateRequiresAStableAlsaName) {
+  AsAdmin();
+  for (const char* name : {"hw:2", "hw:2,0", "plughw:1,0", "hw:Modem",
+                           "hw:CARD=2", "hw:CARD=2,DEV=0", "hw:CARD=Modem,0",
+                           "hw:CARD=Modem,DEV=", "hw:CARD=a/b", "default"}) {
+    EXPECT_EQ(Run({"activate", "3", "--user=alice",
+                   "--mbim-device=" + Serial(),
+                   std::string("--audio-device=") + name}),
+              kFailed)
+        << name;
+    EXPECT_NE(Err().find("hw:CARD=<id>,DEV=<n>"), std::string::npos)
+        << name << ": " << Err();
+    EXPECT_FALSE(Exists(Etc() + "/instance-3.conf")) << name;
+  }
+  for (const char* name : {"hw:CARD=Modem", "hw:CARD=Modem_1,DEV=0",
+                           "plughw:CARD=VirtualLTE,DEV=1"}) {
+    EXPECT_EQ(Run({"activate", "3", "--user=alice",
+                   "--mbim-device=" + Serial(),
+                   std::string("--audio-device=") + name}),
+              kOk)
+        << name << ": " << Err();
+  }
+  // A numeric name written by hand: check reports it.
+  WriteFile(Etc() + "/instance-3.conf",
+            "user=alice\nmbim_device=" + Serial() + "\naudio_device=hw:2,0\n");
+  ASSERT_EQ(Run({"sync"}), kOk) << Err();
+  EXPECT_EQ(Run({"check"}), kFailed);
+  EXPECT_NE(Err().find("does not name its card as CARD=<id>"),
+            std::string::npos)
+      << Err();
+}
+
+TEST_F(CliTest, StartNeedsAccessToTheSoundCard) {
+  // Card 2, id Modem, as /proc/asound shows it.
+  WriteFile(Proc() + "/asound/card2/id", "Modem\n");
+  Symlink("card2", Proc() + "/asound/Modem");
+  AsAdmin();
+  ASSERT_EQ(Run({"activate", "3", "--user=alice", "--mbim-device=" + Serial(),
+                 "--audio-device=hw:CARD=Modem,DEV=0"}),
+            kOk)
+      << Err();
+  AsUser();
+  FakeCreateMakesGroup(3);
+  // Absent device node: a warning only.
+  ASSERT_EQ(Run({"create", "3", "--host-tools=" + Tools(),
+                 "--product-path=" + Product(), "--nostart"}),
+            kOk)
+      << Err();
+  EXPECT_NE(Err().find("snd/controlC2"), std::string::npos) << Err();
+  // Not accessible to this user: refused before cvd runs.
+  WriteFile(Dev() + "/snd/controlC2", "", 0000);
+  ClearCalls();
+  EXPECT_EQ(Run({"start", "3"}), kFailed);
+  EXPECT_NE(Err().find("cannot open " + Dev() + "/snd/controlC2"),
+            std::string::npos)
+      << Err();
+  EXPECT_NE(Err().find("usermod -aG"), std::string::npos) << Err();
+  EXPECT_EQ(Calls(), "fleet\n");
+  // Accessible: started.
+  chmod((Dev() + "/snd/controlC2").c_str(), 0660);
+  EXPECT_EQ(Run({"start", "3"}), kOk) << Err();
+}
+
+TEST_F(CliTest, StartNeedsAccessToTheAudioSocket) {
+  const std::string socket = root_ + "/run/ue1.sock";
+  AsAdmin();
+  ASSERT_EQ(Run({"activate", "3", "--user=alice", "--mbim-device=" + Serial(),
+                 "--audio-socket=" + socket}),
+            kOk)
+      << Err();
+  AsUser();
+  FakeCreateMakesGroup(3);
+  WriteFile(socket, "", 0000);
+  EXPECT_EQ(Run({"create", "3", "--host-tools=" + Tools(),
+                 "--product-path=" + Product(), "--nostart"}),
+            kFailed);
+  EXPECT_NE(Err().find("cannot open " + socket), std::string::npos) << Err();
+  EXPECT_NE(Err().find("audio_socket_mode"), std::string::npos) << Err();
+  EXPECT_EQ(Calls().find("create"), std::string::npos) << Calls();
+}
+
+// ------------------------------------------------------------ Smaller
+
+TEST_F(CliTest, AFailingRestartNamesTheCommand) {
+  Group(3);
+  WriteFile(Fake() + "/restart.status", "1");
+  EXPECT_EQ(Run({"restart", "3"}), kFailed);
+  EXPECT_NE(Err().find("cvd restart failed (exit 1"), std::string::npos)
+      << Err();
+}
+
+TEST_F(CliTest, AProblemOfNoActivationBlocksCreate) {
+  Activate(3);
+  chmod(Etc().c_str(), 0775);
+  EXPECT_EQ(Run({"create", "3", "--host-tools=" + Tools(),
+                 "--product-path=" + Product(), "--nostart"}),
+            kFailed);
+  EXPECT_NE(Err().find(Etc()), std::string::npos) << Err();
+  EXPECT_EQ(Calls(), "");
+  chmod(Etc().c_str(), 0755);
+  // Another activation's problem does not.
+  WriteFile(Etc() + "/instance-9.conf", "user=alice\n");
+  FakeCreateMakesGroup(3);
+  EXPECT_EQ(Run({"create", "3", "--host-tools=" + Tools(),
+                 "--product-path=" + Product(), "--nostart"}),
+            kOk)
+      << Err();
+}
+
+TEST_F(CliTest, AnUnreadableEnvironmentIsUndetermined) {
+  AsAdmin();
+  MakeDir(Proc() + "/4500", 0755);  // no environ to read
+  EXPECT_EQ(Run({"activate", "3", "--user=alice", "--mbim-device=" + Serial(),
+                 "--audio-device=hw:CARD=Card0"}),
+            kBlocked);
+  EXPECT_NE(Err().find("could not be read"), std::string::npos) << Err();
+  EXPECT_FALSE(Exists(Etc() + "/instance-3.conf"));
+}
+
 // ------------------------------------------------------- The binaries
 
 class CliBinaryTest : public CliTest {
@@ -1179,7 +1481,7 @@ class CliBinaryTest : public CliTest {
 TEST_F(CliBinaryTest, TestBuildRunsTheCommands) {
   auto ran = RunProgram({CFVL_TEST_CLI_TOOL, "activate", "3", "--user=alice",
                          "--mbim-device=" + Serial(),
-                         "--audio-device=hw:0"},
+                         "--audio-device=hw:CARD=Card0"},
                         Env(getuid()), root_);
   EXPECT_EQ(ran.status, kOk) << ran.err;
   EXPECT_TRUE(Exists(Etc() + "/instance-3.conf"));
@@ -1208,7 +1510,7 @@ TEST_F(CliBinaryTest, ReleaseBuildRefusesAdministratorCommandsToAUser) {
        std::vector<std::vector<std::string>>{
            {"activate", "3", "--user=alice",
             "--mbim-device=/dev/cuttlefish-virtuallte/x",
-            "--audio-device=hw:0"},
+            "--audio-device=hw:CARD=Card0"},
            {"deactivate", "3"},
            {"sync"},
            {"check"}}) {

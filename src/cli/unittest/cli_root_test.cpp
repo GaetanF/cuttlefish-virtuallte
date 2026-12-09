@@ -174,6 +174,55 @@ TEST_F(CliRootTest, TestBuildActivatesWithRootsOwners) {
   EXPECT_EQ(status.status, 5) << status.err;
 }
 
+TEST_F(CliRootTest, RootNeverOpensCvdsInstanceLock) {
+  const std::string dir = root_ + "/cvd/lock";
+  MakeDir(root_ + "/cvd", 0777);
+  MakeDir(dir, 0777);
+  const std::string lock = dir + "/local-instance-3.lock";
+  const std::vector<std::string> activate = {
+      CFVL_TEST_CLI_TOOL, "activate", "3", "--user=alice",
+      "--mbim-device=" + root_ + "/dev/cuttlefish-virtuallte/deadbeef0001",
+      "--audio-device=hw:CARD=VirtualLTE,DEV=0"};
+  struct Case {
+    std::string what;
+    std::string says;
+  };
+  for (const Case& c :
+       std::vector<Case>{{"link", "symbolic link"},
+                         {"fifo", "not a regular file"},
+                         {"root-only", "Permission denied"}}) {
+    fs::remove_all(lock);
+    if (c.what == "link") {
+      Symlink("/dev/zero", lock);
+    } else if (c.what == "fifo") {
+      ASSERT_EQ(mkfifo(lock.c_str(), 0666), 0);
+    } else {
+      // Root could read it; the unprivileged reader cannot, which shows
+      // root never opened it.
+      const int fd = open(lock.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+      ASSERT_GE(fd, 0);
+      ASSERT_EQ(write(fd, "I", 1), 1);
+      close(fd);
+    }
+    const Ran ran = RunAs(activate, TestEnv(), root_);
+    EXPECT_EQ(ran.status, 0) << c.what << ": " << ran.err;
+    EXPECT_NE(ran.out.find("was not read (" ), std::string::npos)
+        << c.what << ": " << ran.out;
+    EXPECT_NE(ran.out.find(c.says), std::string::npos)
+        << c.what << ": " << ran.out;
+  }
+  // A plain lock file nobody may read is read as nobody: in use, a note.
+  fs::remove_all(lock);
+  const int fd = open(lock.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+  ASSERT_GE(fd, 0);
+  ASSERT_EQ(write(fd, "I", 1), 1);
+  close(fd);
+  const Ran ran = RunAs(activate, TestEnv(), root_);
+  EXPECT_EQ(ran.status, 0) << ran.err;
+  EXPECT_NE(ran.out.find("belongs to a cvd group"), std::string::npos)
+      << ran.out;
+}
+
 TEST_F(CliRootTest, AnotherUserMayNotAdminister) {
   for (const std::vector<std::string>& args :
        std::vector<std::vector<std::string>>{
@@ -181,7 +230,7 @@ TEST_F(CliRootTest, AnotherUserMayNotAdminister) {
            {"activate", "3", "--user=alice",
             "--mbim-device=" + root_ +
                 "/dev/cuttlefish-virtuallte/deadbeef0001",
-            "--audio-device=hw:0"}}) {
+            "--audio-device=hw:CARD=Card0"}}) {
     std::vector<std::string> argv = {CFVL_TEST_CLI_TOOL};
     argv.insert(argv.end(), args.begin(), args.end());
     const Ran ran = RunAs(argv, TestEnv(), root_, kNobody);

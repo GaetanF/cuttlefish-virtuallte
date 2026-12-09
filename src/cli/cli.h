@@ -67,6 +67,11 @@ struct CliHost {
   // How many times, 100 ms apart, the administrator's commands look again
   // when a process's instance could not be read.
   int settle_tries = 3;
+  // Who reads cvd's instance locks when this process runs as root: they are
+  // in directories any user can write (docs/operations.md, "When an
+  // instance counts as running").
+  uid_t unprivileged_uid = 65534;
+  gid_t unprivileged_gid = 65534;
 };
 
 // What a sync status means, and what to do: the message the administrator's

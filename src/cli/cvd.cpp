@@ -17,8 +17,10 @@
 #include "cli/cvd.h"
 
 #include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -96,6 +98,18 @@ tl::expected<CvdRun, std::string> RunCvd(const CliHost& host,
     const int error = errno;
     return tl::unexpected("cannot make a pipe for cvd: " + Errno(error));
   }
+  // stderr goes to a memory file, read once cvd has exited: no pipe that
+  // could fill while stdout is being read.
+  int errors_fd = -1;
+  if (capture) {
+    errors_fd = memfd_create("cvd-stderr", MFD_CLOEXEC);
+    if (errors_fd < 0) {
+      const int error = errno;
+      close(pipe_fds[0]);
+      close(pipe_fds[1]);
+      return tl::unexpected("cannot capture cvd's messages: " + Errno(error));
+    }
+  }
   std::cout.flush();
   std::cerr.flush();
   std::fflush(nullptr);
@@ -105,11 +119,13 @@ tl::expected<CvdRun, std::string> RunCvd(const CliHost& host,
     if (capture) {
       close(pipe_fds[0]);
       close(pipe_fds[1]);
+      close(errors_fd);
     }
     return tl::unexpected("cannot start " + host.cvd + ": " + Errno(error));
   }
   if (pid == 0) {
-    if (capture && dup2(pipe_fds[1], STDOUT_FILENO) < 0) {
+    if (capture && (dup2(pipe_fds[1], STDOUT_FILENO) < 0 ||
+                    dup2(errors_fd, STDERR_FILENO) < 0)) {
       _exit(127);
     }
     execve(host.cvd.c_str(), argv.data(), envp.data());
@@ -146,6 +162,23 @@ tl::expected<CvdRun, std::string> RunCvd(const CliHost& host,
   }
   run.status = WIFEXITED(wstatus) ? WEXITSTATUS(wstatus)
                                   : 128 + WTERMSIG(wstatus);
+  if (capture) {
+    char buffer[65536];
+    off_t offset = 0;
+    for (;;) {
+      const ssize_t n = pread(errors_fd, buffer, sizeof(buffer), offset);
+      if (n > 0) {
+        run.errors.append(buffer, static_cast<size_t>(n));
+        offset += n;
+        continue;
+      }
+      if (n < 0 && errno == EINTR) {
+        continue;
+      }
+      break;
+    }
+    close(errors_fd);
+  }
   return run;
 }
 
@@ -226,10 +259,22 @@ tl::expected<std::vector<FleetGroup>, std::string> Fleet(const CliHost& host) {
     return tl::unexpected(run.error());
   }
   if (run->status != 0) {
+    // cvd's last lines say why; its log lines before them do not.
+    std::string errors = run->errors;
+    while (!errors.empty() && (errors.back() == '\n' || errors.back() == ' ')) {
+      errors.pop_back();
+    }
+    constexpr size_t kTail = 2000;
+    if (errors.size() > kTail) {
+      errors = "..." + errors.substr(errors.size() - kTail);
+    }
     return tl::unexpected(
-        "cvd fleet failed (exit " + std::to_string(run->status) +
-        "; its messages are above). Fix: correct what cvd reports; a group "
-        "whose status cannot be read makes cvd fleet fail for every group");
+        "cvd fleet failed (exit " + std::to_string(run->status) + "): " +
+        (errors.empty() ? std::string("no message") : errors) +
+        "\nFix: correct what cvd reports; a group whose status cannot be "
+        "read makes cvd fleet fail for every group. cvd-virtuallte stop and "
+        "remove work without it (see docs/operations.md, \"When cvd fleet "
+        "fails\")");
   }
   return ParseFleet(run->output);
 }
@@ -284,20 +329,181 @@ tl::expected<VirtualLteGroup, std::string> CheckGroup(const FleetGroup& group,
   return found;
 }
 
-bool CvdInstanceAllocated(const CliHost& host, int instance,
-                          std::string* lock_file) {
+namespace {
+
+// One lock file, read without following a link and without opening
+// anything that is not a regular file.
+CvdLock ReadOneLock(const std::string& path) {
+  CvdLock lock;
+  lock.path = path;
+  const int handle = open(path.c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC);
+  if (handle < 0) {
+    const int error = errno;
+    if (error == ENOENT || error == ENOTDIR) {
+      return lock;
+    }
+    lock.state = CvdLock::State::kUnusable;
+    lock.detail = Errno(error);
+    return lock;
+  }
+  struct stat st {};
+  if (fstat(handle, &st) != 0) {
+    const int error = errno;
+    close(handle);
+    lock.state = CvdLock::State::kUnusable;
+    lock.detail = "cannot stat it: " + Errno(error);
+    return lock;
+  }
+  if (S_ISLNK(st.st_mode)) {
+    close(handle);
+    lock.state = CvdLock::State::kUnusable;
+    lock.detail = "it is a symbolic link, which is never followed";
+    return lock;
+  }
+  if (!S_ISREG(st.st_mode)) {
+    close(handle);
+    lock.state = CvdLock::State::kUnusable;
+    lock.detail = "it is not a regular file";
+    return lock;
+  }
+  // The handle only names the file; this opens that very inode.
+  const std::string self = "/proc/self/fd/" + std::to_string(handle);
+  const int fd = open(self.c_str(), O_RDONLY | O_NONBLOCK | O_NOCTTY |
+                                        O_CLOEXEC);
+  const int open_error = errno;
+  close(handle);
+  if (fd < 0) {
+    lock.state = CvdLock::State::kUnusable;
+    lock.detail = "cannot read it: " + Errno(open_error);
+    return lock;
+  }
+  char first = 0;
+  ssize_t n;
+  do {
+    n = read(fd, &first, 1);
+  } while (n < 0 && errno == EINTR);
+  const int read_error = errno;
+  close(fd);
+  if (n < 0) {
+    lock.state = CvdLock::State::kUnusable;
+    lock.detail = "cannot read it: " + Errno(read_error);
+    return lock;
+  }
+  lock.state = n == 1 && first == 'I' ? CvdLock::State::kInUse
+                                      : CvdLock::State::kFree;
+  return lock;
+}
+
+char StateCode(CvdLock::State state) {
+  switch (state) {
+    case CvdLock::State::kAbsent:
+      return 'A';
+    case CvdLock::State::kFree:
+      return 'F';
+    case CvdLock::State::kInUse:
+      return 'I';
+    case CvdLock::State::kUnusable:
+      return 'U';
+  }
+  return 'U';
+}
+
+// ReadOneLock in a child switched to uid/gid: its result comes back as one
+// state code and the detail.
+CvdLock ReadOneLockAs(const std::string& path, uid_t uid, gid_t gid) {
+  CvdLock lock;
+  lock.path = path;
+  lock.state = CvdLock::State::kUnusable;
+  int pipe_fds[2] = {-1, -1};
+  if (pipe2(pipe_fds, O_CLOEXEC) != 0) {
+    const int error = errno;
+    lock.detail = "cannot make a pipe: " + Errno(error);
+    return lock;
+  }
+  const pid_t pid = fork();
+  if (pid < 0) {
+    const int error = errno;
+    close(pipe_fds[0]);
+    close(pipe_fds[1]);
+    lock.detail = "cannot fork: " + Errno(error);
+    return lock;
+  }
+  if (pid == 0) {
+    close(pipe_fds[0]);
+    if (setgroups(0, nullptr) != 0 || setresgid(gid, gid, gid) != 0 ||
+        setresuid(uid, uid, uid) != 0) {
+      _exit(2);
+    }
+    const CvdLock read = ReadOneLock(path);
+    const std::string message = std::string(1, StateCode(read.state)) +
+                                read.detail;
+    (void)!write(pipe_fds[1], message.data(), message.size());
+    _exit(0);
+  }
+  close(pipe_fds[1]);
+  std::string message;
+  char buffer[512];
+  for (;;) {
+    const ssize_t n = read(pipe_fds[0], buffer, sizeof(buffer));
+    if (n > 0) {
+      message.append(buffer, static_cast<size_t>(n));
+      continue;
+    }
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    break;
+  }
+  close(pipe_fds[0]);
+  int wstatus = 0;
+  while (waitpid(pid, &wstatus, 0) < 0 && errno == EINTR) {
+  }
+  if (!WIFEXITED(wstatus) || WEXITSTATUS(wstatus) != 0 || message.empty()) {
+    lock.detail = "the unprivileged reader failed (uid " +
+                  std::to_string(uid) + ")";
+    return lock;
+  }
+  switch (message[0]) {
+    case 'A':
+      lock.state = CvdLock::State::kAbsent;
+      break;
+    case 'F':
+      lock.state = CvdLock::State::kFree;
+      break;
+    case 'I':
+      lock.state = CvdLock::State::kInUse;
+      break;
+    default:
+      lock.state = CvdLock::State::kUnusable;
+      break;
+  }
+  lock.detail = message.substr(1);
+  return lock;
+}
+
+}  // namespace
+
+CvdLock ReadCvdInstanceLock(const CliHost& host, int instance) {
+  CvdLock found;
   for (const std::string& dir : host.farm.cvd_dirs) {
     const std::string path =
         dir + "/lock/local-instance-" + std::to_string(instance) + ".lock";
-    auto text = dispatch::ReadSmallFile(path, 4096);
-    if (text && !text->empty() && (*text)[0] == 'I') {
-      if (lock_file != nullptr) {
-        *lock_file = path;
-      }
-      return true;
+    const CvdLock lock =
+        geteuid() == 0 || getuid() == 0
+            ? ReadOneLockAs(path, host.unprivileged_uid, host.unprivileged_gid)
+            : ReadOneLock(path);
+    // In use wins, then unusable, then free.
+    auto rank = [](CvdLock::State s) {
+      return s == CvdLock::State::kInUse      ? 3
+             : s == CvdLock::State::kUnusable ? 2
+             : s == CvdLock::State::kFree     ? 1
+                                              : 0;
+    };
+    if (rank(lock.state) > rank(found.state)) {
+      found = lock;
     }
   }
-  return false;
+  return found;
 }
 
 }  // namespace cuttlefish::cli
