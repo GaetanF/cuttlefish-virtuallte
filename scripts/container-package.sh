@@ -84,8 +84,10 @@ echo "=== embedded libraries"
 # Every library lintian finds embedded (overridden or not) must be in the
 # webRTC licence inventory, build/webrtc/licenses.txt (docs/licenses.md).
 known=$(awk '!/^#/ && NF && $4 != "-" {print $4}' src/build/webrtc/licenses.txt | tr ',' '\n' | sort -u)
-found=$(as_user lintian --tags embedded-library --show-overrides "$deb" \
-  | sed -nE 's/^[EWIO]: [^ ]+: embedded-library ([^ ]+) .*/\1/p' | sort -u)
+# bookworm's lintian exits 2 when it shows overridden errors: its status
+# is not the check's; an output it cannot have read is caught below.
+as_user lintian --tags embedded-library --show-overrides "$deb" > /build/embedded.txt 2>&1 || true
+found=$(sed -nE 's/^[EWIO]: [^ ]+: embedded-library ([^ ]+) .*/\1/p' /build/embedded.txt | sort -u)
 echo "lintian finds embedded:" $found
 # The overrides expect some: none found means the tags were not read.
 if [[ -z "$found" ]] && grep -q '^embedded-library' src/debian/cuttlefish-virtuallte.lintian-overrides; then
