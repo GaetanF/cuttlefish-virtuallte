@@ -38,7 +38,7 @@ Modes:
 | `cuttlefish-virtuallte/`, `farms/` | `0700`, the user's, not a link (checked) |
 | the farm, every directory in it, `.cfvl/` | `0500` |
 | `bin/` | `0700`: cvd must replace `bin/cvdalloc` |
-| `.cfvl/farm.json`, `.cfvl/inuse` | `0400` |
+| `.cfvl/farm.json`, `.cfvl/inuse`, `.cfvl/inputs` | `0400` |
 | everything else | links |
 
 A farm only needs `bin/` to be writable, so every other directory is
@@ -52,23 +52,31 @@ private to the user who runs cvd.
 
 ```
 cuttlefish-virtuallte-farm create --host-package <dir>   # prints the farm's path
+cuttlefish-virtuallte-farm verify <farm>                 # checks a farm as a group would run from it now
 cuttlefish-virtuallte-farm gc                            # removes unused farms
 cuttlefish-virtuallte-farm farms-dir                     # prints the farms directory
+cuttlefish-virtuallte-farm detect-native <instance>      # an activated instance running native?
 ```
 
 - `create` prints exactly one line, the farm's absolute path, which is the
   `--host_path` to give `cvd create`. Errors go to stderr as
   `cuttlefish-virtuallte-farm: ERROR: <what>. Fix: <how>`.
+- `verify` prints `<farm>: verified`, or the first difference as an error
+  (see "Relinked dispatchers").
 - `gc` prints one line per farm it saw: `removed <name>` or
   `kept <name>: <why>`.
+- `detect-native` prints what it found; when the instance is activated but
+  runs native, it prints that as an error and exits 4 (see "Relinked
+  dispatchers").
 - Exit status:
 
 | Status | Meaning |
 |---|---|
-| 0 | done |
-| 1 | error |
+| 0 | done; the farm verified; nothing native detected |
+| 1 | error; the farm is not as it was made, or no longer matches its inputs |
 | 2 | usage |
 | 3 | `gc` did nothing, because a farm is being created (see "Garbage collection") |
+| 4 | `detect-native`: the activated instance runs native |
 
 `<dir>` is the directory `cvd fetch` put the host tools in. It may already
 contain the links `cvd fetch`'s own substitution made: the farm's result is
@@ -99,8 +107,11 @@ changes.
      (`:197-200`).
    - When the host package has `etc/debian_substitution_marker`, the "all"
      substitution applies (`:220-221` → `SubstituteWithFlag({"all"})`,
-     `:103-128`). Only the marker's presence counts; its content is never
-     read.
+     `:103-128`). Only the marker's presence counts, as cvd's `FileExists`
+     sees it (`stat`, links followed); its content is never read. A marker
+     that is a dangling link is no marker, for cvd and for the farm. A
+     marker reached through a linked `etc` is refused: the farm would have
+     to write through that link.
    - The "all" substitution walks `/usr/lib/cuttlefish-common` the way cvd's
      `WalkDirectory` does: links to directories are followed. Every entry
      that is not a directory becomes a link to `<cuttlefish-common>/<path>`.
@@ -135,11 +146,11 @@ with them:
 - `cvd start --host_substitutions=…`;
 - `LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE`.
 
-They would relink `bin/modem_simulator` and `bin/webRTC` to cuttlefish-common
-in the farm (only `bin/` is writable). An activated instance would then
-silently run the official modem. The management CLI must unset that
-variable and never pass that flag. `create` detects a farm damaged this
-way and remakes it when it is unused (see "Creation").
+They relink `bin/modem_simulator` and `bin/webRTC` to cuttlefish-common in
+the farm (only `bin/` is writable), and the relink stays: a later plain
+`cvd start` substitutes nothing but `bin/cvdalloc`. An activated instance
+would then run the official modem. "Relinked dispatchers" says how this is
+detected.
 
 ### official_root
 
@@ -161,22 +172,26 @@ check hashes the four ([compatibility.md](compatibility.md)).
 {
   "schema": 1,
   "official_root": "/usr/lib/cuttlefish-common",
+  "host_package": "<the host package the farm was made from, canonical>",
   "fingerprint": "<64 hex digits: the farm's name>",
   "virtuallte_version": "<cuttlefish-virtuallte version that made the farm>",
   "cuttlefish_base_version": "<dpkg version of cuttlefish-base>",
   "official_binaries": {
-    "modem_simulator": {"path": "<resolved>", "dev": "<n>", "ino": "<n>", "size": <n>, "mtime_ns": <n>},
-    "webRTC": {"path": "<resolved>", "dev": "<n>", "ino": "<n>", "size": <n>, "mtime_ns": <n>}
+    "modem_simulator": {"path": "<resolved>", "ino": "<n>", "size": <n>, "mtime_ns": <n>},
+    "webRTC": {"path": "<resolved>", "ino": "<n>", "size": <n>, "mtime_ns": <n>}
   }
 }
 ```
 
 Every key is required and an unknown key is refused (also inside
-`official_binaries` and in each stamp). `dev` and `ino` are decimal strings:
-`dev_t` and `ino_t` are unsigned 64-bit. The dispatcher checks are in
-[activation.md](activation.md), "The farm".
+`official_binaries` and in each stamp). `ino` is a decimal string: `ino_t`
+is unsigned 64-bit. The stamp has no device number (see "Stale farms").
+The dispatcher checks are in [activation.md](activation.md), "The farm".
 
 `.cfvl/inuse` is an empty file. It is what processes lock (see "In use").
+
+`.cfvl/inputs` is the text the fingerprint hashes, one input per line, so
+that `verify` can name the input that changed.
 
 ## Fingerprint
 
@@ -190,7 +205,7 @@ The farm's name is the SHA-256 of a text that lists:
   `official_root`, and whether the marker is present;
 - the SHA-256 of the two dispatchers and of our two programs;
 - the stamps of the official `modem_simulator` and `webRTC`: resolved path,
-  device, inode, size and mtime;
+  inode, size and mtime;
 - the SHA-256 of every official file the farm links into `cuttlefish-common`;
 - the host package's manifest:
   - every path with its type;
@@ -206,8 +221,12 @@ reuse a farm whose stamps no longer match, and the dispatchers would refuse
 it forever.
 
 Each file is hashed once per run, keyed by its canonical path. The cost is
-one read of `cuttlefish-common` and of the host package per `create`: about
-190 MB/s with our SHA-256 on the arm64 build host.
+one read of `cuttlefish-common` and of the whole host package per `create`
+and per `verify`: about 190 MB/s with our SHA-256 on the arm64 build host.
+A single-build `cvd fetch` puts the host tools and the images in the same
+directory (v1.57.15 `host_tools_target.cc:26-29`); given that directory, the
+farm hashes and links every image too, several GB. Give a directory with
+the host tools only (see the contract).
 
 ## Creation
 
@@ -220,8 +239,8 @@ one read of `cuttlefish-common` and of the host package per `create`: about
 
 | State | Action |
 |---|---|
-| **Missing** | Build the whole farm in `farms/.tmp-<fp>-<pid>-<random>`: entries, `farm.json` (fsync'd), `inuse`, then the modes, then `syncfs`. Then `rename()` it to `farms/<fp>`. A concurrent `create` that lost the race removes its copy and verifies the winner's. |
-| **Present** | Verify it entry by entry: type, link target, mode, owner, and `farm.json` byte for byte. Same: reuse it, untouched. |
+| **Missing** | Build the whole farm in `farms/.tmp-<fp>-<pid>-<random>`: entries, `farm.json`, `inuse`, `inputs`, then the modes, then `syncfs`. Then `rename()` it to `farms/<fp>`. A concurrent `create` that lost the race removes its copy and verifies the winner's. |
+| **Present** | Verify it entry by entry: type, link target, mode, owner, and `farm.json` and `inputs` byte for byte. Same: reuse it, untouched. |
 | **Present, but different** | Remake it only if no cvd group uses it and no program holds it (`LOCK_EX\|LOCK_NB` on its `inuse`). Build a new copy, rename the old one to `.trash-…`, rename the new one in, then remove the old one. Otherwise: an error naming the difference and who uses the farm. |
 
 Verification tolerates what `cvd start` does to a farm: `bin/cvdalloc`
@@ -251,7 +270,10 @@ Neither modem_simulator nor webRTC closes inherited descriptors.
 
 When gc holds the file exclusively, the dispatcher fails at once:
 `the farm <path> is being removed by cuttlefish-virtuallte-farm gc`. It never
-waits. A farm without `inuse` is an error.
+waits. A farm without `inuse` is an error. After the `flock`, the dispatcher
+checks that the descriptor is still the file at that path, with a link
+count above 0: gc may have removed the farm between the `open` and the
+`flock`, and a lock on a deleted file holds nothing.
 
 ## Garbage collection
 
@@ -315,6 +337,17 @@ management CLI therefore holds `farms/.lock` **shared** from before
 meantime gc exits 3 and removes nothing. See "Contract for the CLI and the
 package".
 
+**Where gc looks.** The farms directory follows `XDG_DATA_HOME`/`HOME` at
+each call: a gc run with another environment (a timer without the user's
+`XDG_DATA_HOME`) scans another directory. It removes nothing it should not,
+but the farms of the first stay until a gc runs with the same environment.
+On NFS, `flock(LOCK_EX)` on the read-only in-use file fails with `EBADF`
+(NFS emulates `flock` with POSIX locks); gc keeps every farm there and says
+why, and `create` never remakes one.
+
+Groups made by root (`/var/tmp/cvd/0`) on a user's farm are not supported:
+gc, running as the user, does not see them.
+
 **What gc depends on.** The layout `<cvd dir>/<uid>/<base>/artifacts/host_tools`
 is internal to cvd 1.57.15. If a later cvd moves it, gc sees no group, and
 only the lock protects running instances. Any work on a newer cvd must
@@ -327,31 +360,59 @@ running group goes on with the binaries it started with. But the farm would
 make a restarted or newly started program mix versions. Every dispatcher, in
 both modes, checks before it runs anything:
 
-1. **`virtuallte_version` equals its own version.**
-   - Otherwise: `the farm <path> was made by cuttlefish-virtuallte A, but B is installed: farm built for another cuttlefish-virtuallte; regenerate with cuttlefish-virtuallte-farm or recreate the group`.
+1. **`virtuallte_version` equals its own version, and the farm is named
+   after its fingerprint** (a moved or copied farm is refused).
+   - Otherwise: `the farm <path> was made by cuttlefish-virtuallte A, but B is installed: farm built for another cuttlefish-virtuallte. Fix: …` (the remedy below).
    - The farm's links lead to the installed dispatcher, so after an upgrade
      an old farm runs the new dispatcher, and this check catches it.
    - This is a string comparison; it costs nothing.
 2. **The official program's stamp equals `farm.json`'s.** The dispatcher
    already calls `realpath` and `stat` on `<official_root>/bin/<program>`
    to check that it is an executable regular file. It now also compares
-   the resolved path, device, inode, size and mtime with the recorded
-   stamp.
+   the resolved path, inode, size and mtime with the recorded stamp.
    - Otherwise: `farm built for another cuttlefish-base; regenerate with
      cuttlefish-virtuallte-farm or recreate the group: the official <program>
-     (<path>) is now <stamp>, but the farm <farm> was made for <stamp>`.
+     (<path>) is now <stamp>, but the farm <farm> was made for <stamp>.
+     Fix: …` (the remedy below).
    - Each dispatcher compares the program it stands for: the modem
      dispatcher `modem_simulator`, the webRTC one `webRTC`.
-3. **The farm can be held** (see "In use").
+3. **The farm still runs the dispatchers** (see "Relinked dispatchers").
+4. **The farm can be held** (see "In use").
+
+The remedy every one of these errors gives is the one that works for an
+existing group: `Fix: stop the group, remove it (cvd rm deletes its disks
+and data) and create it again, which gives it a new farm;
+cuttlefish-virtuallte-farm create alone cannot change the farm of an
+existing group`. A group is bound to its farm when `cvd create` links it
+(`artifacts/host_tools`), and `create` never remakes a farm a group uses.
+Rebinding a stopped group to a new farm would mean rewriting cvd's
+internal group records; it is not offered.
+
+**No device number in the stamp.** `st_dev` is not stable on every host:
+btrfs subvolumes get anonymous device numbers at mount, device-mapper
+minors follow activation order, and an overlay in a new container has a new
+one. With it, a reboot could make every farm stale with no package change,
+and recreating a group loses its data. The inode, size, mtime and resolved
+path are enough to see dpkg's rename: the new file's inode is allocated
+while the old file still exists, so it differs, and the path names the
+file system.
+
+**Waiting before exit.** Every dispatcher error waits 2 s before the exit
+status 1. run_cvd with `--restart_subprocesses` restarts a failed program
+at once and forever; the wait bounds that loop to one failed start every
+two seconds, with the explicit error each time. A successful dispatch never
+waits.
 
 ### Cost in native mode
 
 This adds no extra `stat` and no hashing:
 
 - the stamp comes from the `stat` the executable check already made;
-- the version is a string comparison;
-- the in-use lock adds one `open` and one `flock`;
-- `farm.json` is a little larger (about 700 bytes, read once as before).
+- the version and the farm's name are string comparisons;
+- the dispatcher links take two `realpath` of the farm's entries, two of the
+  dispatchers, and one `lstat` (the marker);
+- the in-use lock adds one `open`, one `flock`, one `fstat` and one `lstat`;
+- `farm.json` is a little larger (about 750 bytes, read once as before).
 
 ### Why the stat check suffices and the dpkg version is not read at dispatch
 
@@ -382,21 +443,103 @@ qualified-host SHA-256 check still applies to activated instances.
 
 ## Upgrades and running instances
 
-| Event | Running group | Restart of a subprocess | New group |
+| Event | Running group | Any relaunch of the modem or webRTC | New group |
 |---|---|---|---|
-| **cuttlefish-virtuallte upgraded** (dpkg replaces `/usr/lib/cuttlefish-virtuallte/{dispatch,bin}/*`) | Keeps running. dpkg renames new files over the old ones; running processes keep the old inodes, which stay alive until they exit. The farm is not touched: it is in the user's home, not a dpkg file. The modem and webRTC keep holding the farm. | run_cvd starts the same `<farm>/bin/<program>` again (`process_monitor.cc:135-138`, only with `--restart_subprocesses`, default false in v1.57.15). The link now leads to the **new** dispatcher, which reads the old `farm.json`: version mismatch, explicit error, exit 1. Nothing mixes the new modem with the old group's checks. | `create` computes a new fingerprint (version and binaries changed) and makes a new farm. |
+| **cuttlefish-virtuallte upgraded** (dpkg replaces `/usr/lib/cuttlefish-virtuallte/{dispatch,bin}/*`) | Keeps running. dpkg renames new files over the old ones; running processes keep the old inodes, which stay alive until they exit. The farm is not touched: it is in the user's home, not a dpkg file. The modem and webRTC keep holding the farm. | run_cvd starts `<farm>/bin/<program>` again. The link now leads to the **new** dispatcher, which reads the old `farm.json`: version mismatch, explicit error, exit 1. | `create` computes a new fingerprint (version and binaries changed) and makes a new farm. |
 | **cuttlefish-base upgraded or reinstalled** | Keeps running. Its run_cvd, assemble_cvd and modem are the old inodes. | The dispatcher finds a new inode for the official program: stale-farm error, exit 1. | New stamps give a new fingerprint and a new farm. |
 | **cvd fetch into the same host directory** | Unaffected, for the same reasons. | Native: stamp error when `official_root` is that directory (no marker). With the marker, the official programs are cuttlefish-common's and are unaffected; the farm's other links follow the new files. | The manifest changes, so a new farm. |
 
-With `--restart_subprocesses`, run_cvd restarts at once and without backoff.
-After an upgrade, a crashing modem or webRTC of an old group is therefore
-refused each time, with the explicit error in the launcher log, until the
-group is stopped.
+run_cvd relaunches the modem and webRTC:
 
-The remedy in every case is to stop the group, then recreate it. The CLI
-regenerates the farm for it.
+- on **`cvd restart`** and **`cvd powerwash`** of a running group: run_cvd
+  stops every subprocess and re-executes itself (v1.57.15
+  `server_loop_impl.cpp:301,323` → `RestartRunCvd`, `execv("/proc/self/exe")`),
+  then launches all of them again through the farm;
+- with `--restart_subprocesses` (default false, `flags_defaults.h:55`), when
+  one exits (`process_monitor.cc:135-138`).
 
-Old farms stay until gc finds them unused.
+After either upgrade, that relaunch fails on the dispatcher's refusal. The
+modem and webRTC are critical (`command_source.h`, `is_critical` true by
+default), so run_cvd then stops the whole device: **a `cvd restart` or
+`cvd powerwash` after an upgrade takes the running device down.** This holds
+for **native instances of a farm group too**: their dispatchers make the
+same version and stamp checks. A native group created on its own host path,
+without a farm, is not affected.
+
+The refusal is deliberate: a relaunched program would otherwise mix the new
+binaries with the old group. What prevents the surprise is the management
+CLI: it runs `cuttlefish-virtuallte-farm verify <farm>` before every
+`start`, `restart` and `powerwash` it issues, and refuses when it fails,
+telling the user to recreate the group on a new farm (see the contract).
+`verify` makes the same version and stamp checks as the dispatchers. A
+`cvd restart` run outside the CLI is not covered.
+
+The remedy in every case is to stop the group, remove it and create it
+again; its data is lost (`cvd rm` deletes its disks). The CLI makes the new
+farm. Old farms stay until gc finds them unused.
+
+## Relinked dispatchers
+
+cvd's development-only substitutions (`cvd start --host_substitutions=…`,
+`LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE`) relink entries of the farm's
+`bin/` to cuttlefish-common: one `symlink` and one `rename` each, which
+`bin/`'s mode allows. The integration test reproduces both with the real
+cvd. A relinked `bin/modem_simulator` or `bin/webRTC` makes run_cvd start
+the official program directly: no dispatcher runs, so nothing refuses, and
+an activated instance runs native. The relink persists across later
+starts, and every group on that farm shares it. Three checks find it.
+
+1. **The dispatcher left** (`CheckFarmLinks`, `src/dispatch/farm.h`).
+   Every dispatcher, native or activated, after the stale-farm checks:
+   - it was started as `<farm>/bin/<its program>` (its `argv[0]`'s name);
+   - `<farm>/bin/modem_simulator` and `<farm>/bin/webRTC` both resolve to
+     `<prefix>/dispatch/<name>`, itself included;
+   - `<farm>/etc/debian_substitution_marker` does not exist.
+
+   Otherwise: `<farm>/bin/<name> leads to <target>, not to <dispatcher>: the
+   farm no longer runs the cuttlefish-virtuallte dispatchers, … cvd relinks
+   the files of its host path to cuttlefish-common when it is started with
+   --host_substitutions or with LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE set,
+   which a VirtualLTE group must never use. Fix: …` (the remedy of "Stale
+   farms"). The instance fails to start instead of running half native. This
+   catches a relink of one entry, which is what `--host_substitutions=bin/x`
+   and a local marker naming one file do. `--host_substitutions=all` fails
+   on the first `0500` directory it meets (`EACCES`), after relinking what
+   `readdir` gave it before, so it may relink one, both or neither.
+2. **`cuttlefish-virtuallte-farm verify <farm>`** (`VerifyExistingFarm`,
+   `src/farm/generator.h`). It reads only, and checks in order:
+   - the version and the name (as the dispatcher);
+   - both official stamps (as the dispatcher);
+   - both dispatcher entries and the marker (as above);
+   - the host package and cuttlefish-common, planned again from
+     `farm.json`'s `host_package`: the fingerprint must be the same, or the
+     error names the first input that changed (from `.cfvl/inputs`);
+   - every entry, type, target, mode and owner as made (the
+     `bin/cvdalloc` replacement tolerated).
+
+   It catches every relink, both entries included, before anything starts.
+   The management CLI runs it before and after every `cvd start`, `restart`
+   and `powerwash` it issues. It costs one `create`'s hashing.
+3. **The run-time detector** (`DetectNativeUnderActivation`,
+   `src/dispatch/native_detect.h`; `cuttlefish-virtuallte-farm
+   detect-native <N>`). For instance N, without side effects:
+   - whether `/etc/cuttlefish-virtuallte/instance-<N>.conf` exists;
+   - every process whose `/proc/<pid>/exe` is named `run_cvd`,
+     `modem_simulator` or `webRTC` and whose environment has
+     `CUTTLEFISH_INSTANCE=<N>` (1 when unset, as upstream): unreadable
+     processes, another user's, are skipped;
+   - whether `/run/cuttlefish-virtuallte/locks/instance-<N>.modem` and
+     `.webrtc` have a holder in `/proc/locks`. It never probes them with
+     `flock`: a dispatcher starting at that moment takes them with
+     `LOCK_NB` and would fail.
+
+   Activated, and a `modem_simulator` or `webRTC` of the instance runs that
+   is not `<prefix>/bin/<program>`, or runs while its instance lock has no
+   holder: "activated but running native", exit 4. `run_cvd` alone (a group
+   starting) is not reported. This is the only check that catches a relink
+   of both entries whatever caused it (a knob, a manual `cvd`, `cvd load`),
+   once the programs run. The management CLI runs it in `status` and after
+   `start`, and stops the group when it reports.
 
 ## Writes through the farm
 
@@ -414,7 +557,7 @@ Every path on which `cvd`, `cvd_internal_start`, `assemble_cvd`, `run_cvd`,
 |---|---|---|---|
 | `cvd start` → `HostPackageSubstitution` (`start.cpp:418`) | `bin/cvdalloc`: `symlink(<common>/bin/cvdalloc, bin/cvdalloc.tmp_<pid>_<rand>)` then `rename()` over `bin/cvdalloc` (`substitute.cc:61-93`) | yes, `bin/` | **Replaces the link itself.** `rename` acts on the directory entry; the target is never opened. Same target, which verification tolerates. Exercised. |
 | same, the "all" branch | every cuttlefish-common file | no | Not reached: the farm has no marker. Exercised: cvd left every farm entry but `bin/cvdalloc` unchanged. |
-| same, `--host_substitutions`, `LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE` | the listed files, symlink and rename | `bin/` only (other directories are `0500`) | Development-only. A replaced link is still only the link, and no official file is written. It would undo a dispatcher: forbidden to the CLI; `create` detects and remakes the farm. |
+| same, `--host_substitutions`, `LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE` | the listed files, symlink and rename | `bin/` only (other directories are `0500`) | Development-only. A replaced link is still only the link, and no official file is written. It undoes a dispatcher: see "Relinked dispatchers". Exercised with the real cvd. |
 | `EnsureDirectoryExists` in `Substitute` | `mkdir` of missing parents | no | `bin/` exists. With `0500` directories, any `mkdir` elsewhere is refused (`EACCES`). |
 | `cvd create` (`instance_manager.cpp:67-90`) | `symlink(--host_path, <group>/artifacts/host_tools)` | no | The link is made in the group directory under `/var/tmp/cvd`, not in the farm. |
 | `cvd rm` / `cvd reset` (`RecursivelyRemoveDirectory`, `nftw(FTW_DEPTH\|FTW_PHYS)`) | removes the group directory | no | `FTW_PHYS`: the `host_tools` link is unlinked, not followed. Exercised (`cvd reset -y`): the farm is intact. |
@@ -423,16 +566,28 @@ Every path on which `cvd`, `cvd_internal_start`, `assemble_cvd`, `run_cvd`,
 | `assemble_cvd` (`boot_image_utils.cc`, `vendor_dlkm_utils.cc`, `super_image_mixer.cc`, `data_image.cpp`, …) | images, ramdisks, `combined_target_zip`, … | no | Outputs go to the instance and assembly directories. Host-path files (`etc/*`, `usr/share/*`, `bin/*`) are read or executed only. Exercised up to its image check. |
 | `run_cvd` and its launchers | logs, sockets, instance files | no | Instance directories. Host path read only (`etc/automotive`, `usr/share/webrtc/assets`, binaries). Not exercised (needs images and KVM). |
 | official `modem_simulator` | nvram, ICC profile copy | no | `nvram_config.cpp`/`sim_service.cpp` write to the instance directory. `etc/modem_simulator/files/*.xml` are read. |
-| `cvdalloc` | none | no | Network interfaces only (`cvdalloc.cpp`, `interface.cpp`). Executed through the link, so its file capabilities, which belong to the inode, still apply. |
+| `cvdalloc` | none | no | Network interfaces only (`cvdalloc.cpp`, `interface.cpp`). Executed through the link, so its file capabilities, which belong to the inode, still apply. They are `cap_net_admin,cap_net_bind_service,cap_net_raw`: no capability that overrides file permissions. |
+| `cvd_refresh_groups` | none under the host path | no | Found next to `cvd` (`cli/utils.cpp:90`), not in the farm; `initgroups` and `execv` only. |
+| `stop_cvd`/`cvd_internal_stop`, `restart_cvd`, `powerwash_cvd`, `host_bugreport`, `snapshot_util_cvd` | instance and output directories | no | Executed from the farm's `bin/`; they read the host path and write nowhere in it. |
+| `build_super_image --path=<host path>` (`super_image_mixer.cc:266-279`) | the mixed super image | no | Writes under the instance's assembly directory; the host path is read. |
 | any process, through a farm link, `open(O_WRONLY)`, `truncate`, `chmod` | the official file | via the link | **Refused by permissions:** `/usr/lib/cuttlefish-common/**` is `root:root`, files `0644`/`0755`. Exercised: append, truncate and `chmod` as the user all fail. |
 | any process, through a farm link into the host package | the user's fetched file | via the link | Allowed by permissions (the user owns the package), exactly as for a native group on that package. No v1.57.15 writer does it; the integration test checks the package's manifest before and after. |
 
-Two things guarantee the result:
+What guarantees the result:
 
-- the only directory a cvd user may write in a farm is `bin/`, and changes
-  there replace links (unlink and create), never their targets;
-- every write that would follow a link lands on a root-owned official file
-  and is refused.
+- **No v1.57.15 writer opens a host-path entry for writing.** The table
+  above comes from reading every writer that reaches the host path; every
+  `chmod`, `chown` and `MakeFileExecutable` site was classified too, and
+  none targets it.
+- **For an ordinary user, permissions are a second layer.** The only
+  directory the user may write in a farm is `bin/`, and changes there
+  replace links, never their targets. Every write that would follow a link
+  lands on a root-owned file of `/usr/lib/cuttlefish-common` (all
+  `root:root`, none group- or other-writable) and is refused.
+- **Root is not held by permissions.** Only the first point protects the
+  official files from cvd run as root on a user's farm. That is not
+  supported: the generator refuses root, the farm belongs to its user, and
+  gc does not see root's groups.
 
 ## Integration test
 
@@ -447,7 +602,10 @@ image. It needs the network for apt. Inside the container, the script:
    build tree, and creates a user `farmer` (`cvdnetwork`, `kvm`);
 3. builds a synthetic host package as that user: marker, Android stand-ins
    for the binaries, a relative link;
-4. runs the checks below.
+4. runs the checks below. A check passes on the expected outcome only: a
+   refused write must fail with `Permission denied` or `Operation not
+   permitted`, the native dispatch must print the official modem's
+   `--help`, and the group cvd made must exist and link the farm.
 
 As root: the generator refuses to run.
 
@@ -472,7 +630,9 @@ The write paths on the farm:
 - `cvd create --host_path=<farm>`: cvd replaced `bin/cvdalloc` (new inode,
   same target), then ran `cvd_internal_start` and `assemble_cvd` from the
   farm, up to `CF_EXPECT(!images.empty())`;
-- gc keeps the farm while the group exists;
+- `verify` passes on it;
+- the group's `host_tools` links the farm, and gc keeps the farm while the
+  group exists;
 - `cvd reset -y` leaves the farm intact;
 - the farm is otherwise unchanged.
 
@@ -487,10 +647,26 @@ Writes a user could attempt:
 Native dispatch: `CUTTLEFISH_INSTANCE=1 <farm>/bin/modem_simulator --help`
 executes cuttlefish-base's modem.
 
+Relinked dispatchers, with the real cvd:
+
+- `cvd create --host_path=<farm> --host_substitutions=bin/modem_simulator`
+  relinks the farm's modem; the webRTC dispatcher refuses, naming the
+  cause, and `verify` fails;
+- after `cvd reset`, `create` repairs the farm;
+- `LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE` naming `bin/webRTC` relinks the
+  farm's webRTC; the modem dispatcher refuses, and `verify` fails;
+- after the repair, `verify` passes.
+
+A host package without the marker: its farm's `official_root` is the
+package, `bin/run_cvd` is the package's, `bin/cvdalloc` cuttlefish-base's,
+the dispatchers are linked, and `verify` passes.
+
 The official files:
 
 - the listing of `/usr/lib/cuttlefish-common` (name, type, mode, owner,
-  size, inode, mtime, link target) is identical before and after;
+  size, inode, mtime, link target, and `getcap`'s file capabilities) is
+  identical before and after. `dpkg -V` compares checksums only, not modes,
+  owners or capabilities: those come from this listing;
 - the host package's manifest is identical;
 - `dpkg -V cuttlefish-base cuttlefish-user` prints nothing.
 
@@ -498,13 +674,15 @@ Reinstall:
 
 - `apt-get install --reinstall cuttlefish-base` gives `modem_simulator` a
   new inode;
-- the dispatcher refuses with the stale-farm error;
+- the dispatcher refuses with the stale-farm error and the remedy, and
+  `verify` reports it;
 - `create` makes a new farm;
 - gc removes both unused farms and nothing else;
 - the final `dpkg -V` prints nothing.
 
 Not exercised: `run_cvd` and the processes it starts, which need real
-images and KVM.
+images and KVM; a second start of a stopped group; a real fetched host
+package; trixie and amd64.
 
 ## Unit tests
 
@@ -533,7 +711,13 @@ images and KVM.
   - dispatchers run from a generated farm: the in-use file inherited, gc
     keeping the farm while they run and removing it after;
   - a reinstalled official binary making the farm stale, and a new farm made
-    for it.
+    for it;
+  - the marker as cvd sees it: a dangling marker link is none, one reached
+    through a linked `etc` is refused;
+  - `verify`: a started farm passes; a relinked dispatcher, a marker, a
+    stale official binary, a changed input (named) and a changed entry
+    fail; the command's output and exit statuses;
+  - `detect-native` on a fake `/proc`.
 - `farm_root_test` (label `root`, second pass) checks that the release and
   test builds refuse root for every command and create nothing.
 - `dispatch_unit_test` and `dispatch_exec_test` cover:
@@ -542,7 +726,16 @@ images and KVM.
   - `HoldFarm`: shared, not close-on-exec, refused under gc's exclusive
     lock, not following a link;
   - the farm held across exec, native and activated;
-  - the stale-farm error for a new inode and for rewritten contents.
+  - the stale-farm error for a new inode and for rewritten contents, with
+    the remedy for an existing group;
+  - a farm not named after its fingerprint;
+  - `CheckFarmLinks`: the sibling or its own entry relinked, a marker, a
+    wrong `argv[0]`, a missing dispatcher; and, executed, a relinked
+    sibling refused in both modes;
+  - the 2 s wait before an error exit (shortened by a test seam);
+  - `DetectNativeUnderActivation` on a fake `/proc` and `/proc/locks`:
+    official programs, our programs with and without their locks, other
+    instances, the default instance, deleted binaries, a starting group.
 
 ## Contract for the CLI and the package
 
@@ -551,19 +744,30 @@ What the management CLI and the package must do.
 - **The CLI, creating a VirtualLTE group**, as the instance's user, never root:
   1. open `$(cuttlefish-virtuallte-farm farms-dir)/.lock`, creating it
      `0600` if needed, and take `flock(LOCK_SH)`;
-  2. `farm=$(cuttlefish-virtuallte-farm create --host-package <fetched host dir>)`;
-     exit status 1 is an error to report;
+  2. `farm=$(cuttlefish-virtuallte-farm create --host-package <host tools dir>)`;
+     exit status 1 is an error to report. The directory holds the host
+     tools only: `cvd fetch` with a separate host tools target, not the
+     directory that also holds the images, which `create` would hash and
+     link too;
   3. `cvd create --host_path="$farm" --product_path=… --instance_nums=<N>
-     --enable_audio=true --modem_simulator_count=1 …`, with
-     `LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE` unset and no
-     `--host_substitutions`;
+     --enable_audio=true --modem_simulator_count=1 …`;
   4. release the lock.
 
   `cvd create` accepts `--host_path` and `--start`/`--nostart`
   (`create.cpp:498-514`).
-- **The CLI, starting an existing group** needs no farm call: the group keeps its
-  farm. If its dispatchers report a stale farm, the CLI tells the user to
-  stop the group, remove it and create it again, which makes a new farm.
+- **The CLI, every `cvd` call** (create, start, restart, powerwash, …):
+  `LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE` removed from the environment, and
+  `--host_substitutions` refused.
+- **The CLI, `start`, `restart`, `powerwash` of a VirtualLTE group**: run
+  `cuttlefish-virtuallte-farm verify <the group's farm>` first (the farm is
+  where the group's `artifacts/host_tools` leads). On failure, refuse,
+  print its message, and tell the user to stop the group, remove it (its
+  data is lost) and create it again on a new farm. After the cvd command
+  returns, run `verify` again and `detect-native <N>` for every activated
+  instance of the group; on a failure or exit 4, stop the group (`cvd stop`)
+  and report.
+- **The CLI, `status`**: `detect-native <N>` for every activated instance
+  of a running group, reported as an error with its message.
 - **The CLI, gc**: run `cuttlefish-virtuallte-farm gc` as the user:
   - after `cvd rm` of a VirtualLTE group;
   - after recreating groups following an upgrade;

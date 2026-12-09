@@ -76,10 +76,11 @@ The schema, the farm's layout and the generator are in
 |---|---|---|
 | `schema` | integer | 1. Any other value is refused. |
 | `official_root` | string, absolute | The host directory the farm mirrors: `/usr/lib/cuttlefish-common` when the host package has the substitution marker, the host package otherwise. The official binary is `<official_root>/bin/<name>`; links in it are followed and the target must be an executable regular file, not the dispatcher itself. `official_root` must not be the farm, nor another farm (a directory with `.cfvl/farm.json`): its binaries would be dispatchers executing each other. |
-| `fingerprint` | string, non-empty | The farm's name. Quoted in the unqualified-host warning and error. |
+| `host_package` | string, absolute | The host package the farm was made from. Read by `cuttlefish-virtuallte-farm verify`, not by the dispatchers. |
+| `fingerprint` | string, non-empty | The farm's name: the farm directory must be named after it (a moved or copied farm is refused). Quoted in the unqualified-host warning and error. |
 | `virtuallte_version` | string, non-empty | Must equal the dispatcher's own version (`CFVL_VERSION`): a farm made by another cuttlefish-virtuallte is refused. |
 | `cuttlefish_base_version` | string, non-empty | Informative. |
-| `official_binaries` | object | `modem_simulator` and `webRTC`, each `{path, dev, ino, size, mtime_ns}`: the official file as the farm was made. The dispatcher's `stat` of its official program must match it, or it fails with "farm built for another cuttlefish-base; regenerate with cuttlefish-virtuallte-farm or recreate the group". |
+| `official_binaries` | object | `modem_simulator` and `webRTC`, each `{path, ino, size, mtime_ns}`: the official file as the farm was made. The dispatcher's `stat` of its official program must match it, or it fails with "farm built for another cuttlefish-base; regenerate with cuttlefish-virtuallte-farm or recreate the group". |
 
 Every key is required; any other key is refused. A fixture:
 `src/dispatch/unittest/farm.json`, which `dispatch_unit_test` parses.
@@ -91,7 +92,19 @@ Before it executes anything, in both modes, a dispatcher opens
 `flock` on it without waiting. The program it starts inherits the
 descriptor and keeps the farm in use for its lifetime; the farm's gc removes
 only farms it can lock exclusively ([farm.md](farm.md), "In use"). A missing
-in-use file, or one gc holds, is an error.
+in-use file, one gc holds, or one gc removed between the open and the lock
+is an error.
+
+### The dispatcher entries
+
+In both modes, after the official binary, a dispatcher checks that the farm
+still runs the dispatchers: it was started as `<farm>/bin/<its program>`,
+`<farm>/bin/modem_simulator` and `<farm>/bin/webRTC` both resolve to
+`<prefix>/dispatch/<name>`, and the farm has no
+`etc/debian_substitution_marker`. cvd's development-only substitutions
+relink those entries to the official programs ([farm.md](farm.md),
+"Relinked dispatchers"); a relinked entry never reaches a dispatcher, so
+the other one refuses for it.
 
 ## Activation file
 
@@ -147,8 +160,9 @@ an error naming the file, the line and the key.
 
 In this order; the first failure is reported and nothing is executed.
 
-1. The instance number, the farm (its version) and the official binary
-   (its stamp), as in native mode, then the activation file.
+1. The instance number, the farm (its version and name), the official
+   binary (its stamp) and the dispatcher entries, as in native mode, then
+   the activation file.
 2. The effective user's name equals `user=`. The group
    `cuttlefish-virtuallte` exists and the process has it.
 3. The compatibility manifest loads; every argument is a flag run_cvd
@@ -431,7 +445,17 @@ cuttlefish-virtuallte <program> dispatcher: WARNING: the official host tools und
 | official binary missing, not a regular file, not executable, or the dispatcher itself; `official_root` a farm | its path, the reason |
 | official `modem_simulator`/`webRTC` not the file `farm.json` recorded (cuttlefish-base reinstalled or upgraded, host package changed) | "farm built for another cuttlefish-base; regenerate with cuttlefish-virtuallte-farm or recreate the group", both stamps, the farm |
 | farm made by another cuttlefish-virtuallte version | both versions, "farm built for another cuttlefish-virtuallte" |
-| farm's in-use file missing, or held by the farm's gc | the file, "being removed by cuttlefish-virtuallte-farm gc" |
+| farm not named after its fingerprint | the farm, the fingerprint, "moved or copied" |
+| farm entry `bin/modem_simulator` or `bin/webRTC` not leading to the dispatcher, the farm with a substitution marker, or the dispatcher started under another name | the entry and its target, `--host_substitutions` and `LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE` |
+| farm's in-use file missing, held by the farm's gc, or removed by it while the dispatcher started | the file, "being removed by cuttlefish-virtuallte-farm gc" / "was removed" |
+
+Every farm error (the rows from `farm.json` to here) ends with the remedy
+that works for an existing group: stop it, remove it (`cvd rm` deletes its
+disks and data) and create it again, which gives it a new farm.
+
+Every error, of any row, waits 2 s before the exit status 1: run_cvd with
+`--restart_subprocesses` restarts a failed program at once, and the wait
+bounds that loop.
 | activation file: link, not a regular file, unreadable, wrong owner, writable by group or others, larger than 64 KiB | the file, the owner and mode |
 | activation directory missing, a link, not root's, or writable by group or others (native mode too) | the directory, its owner and mode |
 | activation file: syntax (leading whitespace, no `=`, CR, control character or byte outside printable ASCII, NUL, byte order mark), unknown key, duplicate key, empty value, whitespace around a value | the file, the line, the key |
@@ -492,16 +516,20 @@ device ("What the locks do not see").
   cmake/check-release-dispatchers.cmake` (`TEST_BINARY`, the self-check,
   is optional).
 - Native mode reads the environment and `farm.json`, compares the farm's
-  version with its own, resolves `argv[0]`'s directory, `official_root`,
-  the official binary and `/proc/self/exe`, compares the official binary's
-  `stat` (the one the executable check makes) with the farm's record,
-  checks that `<official_root>/.cfvl/farm.json` does not exist and
+  version and name with its own and with its directory, resolves
+  `argv[0]`'s directory, `official_root`, the official binary and
+  `/proc/self/exe`, compares the official binary's `stat` (the one the
+  executable check makes) with the farm's record, resolves the two farm
+  entries and the two dispatchers and `lstat`s the marker, checks that
+  `<official_root>/.cfvl/farm.json` does not exist and
   `/etc/cuttlefish-virtuallte` (both `lstat`), tries to open the activation
   file, opens and share-locks the farm's in-use file (one `open`, one
-  `flock`), and executes; it writes nothing and prints nothing.
+  `flock`, one `fstat`, one `lstat`), and executes; it writes nothing and
+  prints nothing.
   Activated mode also hashes the four official binaries (about 190 MB/s on
   the arm64 build host: some 0.3 s for 60 MB of official binaries) and
-  reads the instance configuration. No network, no waiting.
+  reads the instance configuration. No network, and no waiting but the 2 s
+  before an error exit.
 - CMake targets: `cfvl_dispatch` (library), `dispatch-modem`,
   `dispatch-webrtc` and `dispatch-sync` (files `dispatch/modem_simulator`,
   `dispatch/webRTC` and `dispatch/cuttlefish-virtuallte-sync` in the build
