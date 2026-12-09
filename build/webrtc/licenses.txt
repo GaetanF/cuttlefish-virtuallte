@@ -1,0 +1,59 @@
+# What the prebuilt webRTC (bin/webRTC) contains, by Bazel repository
+# (docs/licenses.md). Generated list checked by scripts/webrtc-licenses.sh;
+# the columns are written by hand:
+#
+#   <canonical repository> <name> <kind> <lintian names> <licence>
+#
+# - name: the directory of its licence texts, build/webrtc/licenses/<name>/,
+#   installed in /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/<name>/,
+#   and the Files: pattern of its debian/copyright stanza;
+# - kind: auto (texts copied from the repository by --update), manual (texts
+#   written here: the repository has none), excluded (not in the binary);
+# - lintian names: the embedded-library tags lintian may raise for it
+#   (comma-separated, - for none);
+# - licence: the DEP-5 licence of what the binary takes from it, or, when
+#   excluded, why.
++_repo_rules+crosvm crosvm auto - BSD-3-Clause
++_repo_rules+fruit fruit auto - Apache-2.0
++_repo_rules+libcbor libcbor auto - Expat
++_repo_rules+libdrm libdrm auto - Expat
++_repo_rules+libffi libffi auto libffi Expat
++_repo_rules+libpffft pffft auto - pffft
++_repo_rules+libsrtp2 libsrtp2 auto srtp,libsrtp BSD-3-Clause
++_repo_rules+libvpx libvpx auto libvpx BSD-3-Clause and ISC
++_repo_rules+libwebm libwebm auto - BSD-3-Clause
++_repo_rules+libwebrtc libwebrtc auto webrtc BSD-3-Clause and public-domain and permissive
++_repo_rules+libwebsockets libwebsockets auto libwebsockets Expat and BSD-3-Clause and BSD-2-Clause
++_repo_rules+libyuv libyuv auto libyuv BSD-3-Clause
++_repo_rules+vulkan_headers vulkan-headers auto - Apache-2.0
++_repo_rules+wayland wayland auto wayland Expat
++_repo_rules2+dav1d dav1d auto dav1d BSD-2-Clause
++_repo_rules2+nv_codec_headers nv-codec-headers manual - Expat
++alsa_system+system_alsa - excluded - the system's libasound, linked dynamically (Depends: libasound2 or libasound2t64)
+abseil-cpp+ abseil auto abseil Apache-2.0
+bazel_tools - excluded - Bazel's build-info templates and genrule setup script: build tools, not in the binary
+boringssl+ boringssl auto openssl,boringssl Apache-2.0
+c-ares+ c-ares auto c-ares MIT
+cel-spec+ cel-spec auto - Apache-2.0
+crc32c+ crc32c auto - BSD-3-Clause
+envoy_api+ envoy-api auto - Apache-2.0
+fmt+ fmt auto fmt Expat
+freetype+ freetype auto freetype FTL
+gflags+ gflags auto gflags BSD-3-Clause
+googleapis+ googleapis auto - Apache-2.0
+grpc+ grpc auto grpc Apache-2.0 and BSD-3-Clause and BSD-2-Clause
+jsoncpp+ jsoncpp auto libjsoncpp,jsoncpp public-domain or Expat
+libevent+ libevent auto libevent BSD-3-Clause and ISC and Expat
+libjpeg_turbo+ libjpeg-turbo auto libjpeg,libjpeg-turbo IJG and BSD-3-Clause and Zlib
+libpng+ libpng auto libpng Libpng-2.0
+libxml2+ libxml2 auto libxml2 Expat
+protobuf+ protobuf auto protobuf BSD-3-Clause and Expat
+protoc-gen-validate+ protoc-gen-validate auto - Apache-2.0
+re2+ re2 auto re2 BSD-3-Clause
+rules_cuda++toolchain+cuda_cudart_v12.6.77 cuda-headers auto - LicenseRef-NVIDIA-CUDA-EULA
+tl-expected+ tl-expected auto - CC0-1.0
+toolchains_llvm+ - excluded - the Bazel rules of the LLVM toolchain: build tools, not in the binary
+toolchains_llvm++llvm+llvm_toolchain - excluded - wrappers of the LLVM toolchain's programs (clang, lld, llvm-*): build tools, not in the binary
+toolchains_llvm++llvm+llvm_toolchain_llvm llvm-runtime manual - Apache-2.0 WITH LLVM-exception
+xds+ xds auto - Apache-2.0
+zlib+ zlib auto zlib Zlib

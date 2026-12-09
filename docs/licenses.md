@@ -1,0 +1,105 @@
+# webRTC's licences
+
+`/usr/lib/cuttlefish-virtuallte/bin/webRTC` is upstream's webRTC with our
+patches ([webrtc-patch.md](webrtc-patch.md)), built by upstream's Bazel,
+which links most of its dependencies statically: the binary carries code of
+about forty projects. The package must name each of them with its licence
+and ship the texts those licences require. This page says where that
+inventory lives and how to regenerate it when webRTC is rebuilt.
+
+## What the repository records
+
+| File | What |
+|---|---|
+| `build/webrtc/licenses.txt` | the inventory: one line per Bazel repository of webRTC's dependency graph, with the name of its texts, its kind, the names lintian gives it, and its DEP-5 licence (or why it is not in the binary) |
+| `build/webrtc/licenses/<name>/` | the licence files of each component, as found in its sources (kind `auto`), or written here when its sources have none (kind `manual`: `llvm-runtime`, `nv-codec-headers`) |
+| `debian/copyright` | one `Files: build/webrtc/licenses/<name>/*` stanza per component, with its copyright holders and licence, and one `License:` paragraph per licence |
+
+The package installs the texts in
+`/usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/<name>/`, uncompressed
+(`debian/copyright` names them by path), with the inventory as
+`inventory.txt`. Licences that Debian ships in `/usr/share/common-licenses`
+(Apache-2.0, CC0-1.0) are referred to there; the others (BSD, Expat, ISC,
+Zlib, FTL, IJG, libpng, pffft, the LLVM exception, NVIDIA's CUDA EULA)
+are in the component's directory, and the short ones are also written out
+in `debian/copyright`.
+
+Excluded repositories are in the graph but not in the binary: Bazel's own
+tools, the LLVM toolchain's rules and program wrappers, and the system's
+ALSA, which webRTC links dynamically (it is a package dependency).
+
+## How the inventory is made
+
+```
+scripts/webrtc-licenses.sh <arm64|amd64> [--update]
+```
+
+It needs what `scripts/build-webrtc.sh <arch>` leaves: the patched tree
+`out/webrtc/work-<arch>/src` and the Bazel cache volume
+`cfvl-webrtc-bazel-cache`. In a throw-away container
+(`cfvl-webrtc-licenses-<arch>`, no network) it runs:
+
+1. `bazel cquery 'deps(//cuttlefish/host/frontend/webrtc:webRTC)'` with the
+   build's options (`-c opt`, `--lockfile_mode=error`, so the pinned
+   `MODULE.bazel.lock`), without the tools that only run during the build
+   (`--notool_deps`); the graph is in `out/webrtc/<arch>/licenses/graph.txt`;
+2. from it, every external repository with a source file in the graph
+   (`repos.txt`, with the number of files), and for each, the licence files
+   (`LICENSE*`, `COPYING*`, `NOTICE*`, `PATENTS*`, `README.ijg`, ...) in the
+   directories of those files and every directory above them, and in a
+   top-level `doc/`, `docs/` or `LICENSES/`.
+
+Then it compares: a repository of the graph that `licenses.txt` does not
+list, or one listed that left the graph, is an error; so are texts that
+differ from `build/webrtc/licenses/`. `--update` copies the texts found
+(`auto` components only; `manual` texts are never touched).
+
+## When webRTC is rebuilt
+
+After `scripts/build-webrtc.sh <arch>` with a new upstream commit, new
+patches or a new lockfile:
+
+1. `scripts/webrtc-licenses.sh <arch>`. No error: nothing to do.
+2. A new repository: add its line to `build/webrtc/licenses.txt` (read its
+   texts in `out/webrtc/<arch>/licenses/texts/<repo>/`; a header-only or
+   build-only repository is still listed, as `excluded` with the reason, if
+   nothing of it is in the binary), then `--update`, and add its stanza to
+   `debian/copyright` (with a new `License:` paragraph if its licence is
+   new).
+3. Changed texts: `--update`, review `git diff build/webrtc/licenses`, and
+   update the copyright holders or licence in `debian/copyright` if they
+   changed.
+4. A repository gone: remove its line, its texts and its stanza.
+5. Commit the three together.
+
+Both architectures build from the same lockfile, but the graph may differ
+by architecture (assembly sources, for example): `licenses.txt` covers both,
+and the check runs for each architecture rebuilt. The current inventory was
+made from the arm64 graph.
+
+## The checks at packaging
+
+- `scripts/check-package.sh` (run by `scripts/package.sh`): the shipped
+  texts and inventory are the committed ones, and every non-excluded
+  component has its `debian/copyright` stanza, with the inventory's licence,
+  and its texts.
+- `scripts/container-package.sh`: lintian's `embedded-library` tags,
+  overridden or not (`--show-overrides`), must all be names of the
+  inventory's lintian column. A library lintian finds that the inventory
+  does not name fails the build: find which repository it comes from and
+  add the name to its line (or add the repository, as above). The
+  overrides in `debian/cuttlefish-virtuallte.lintian-overrides` only say
+  that these copies are expected; the inventory is what accounts for them.
+
+## Notes
+
+- `cuda-headers`: webRTC includes the CUDA runtime's headers to load
+  NVIDIA's libraries at run time when the host has them; no CUDA code is
+  linked (no `cudart` symbol in the binary). The texts ship NVIDIA's EULA
+  as the headers' licence.
+- `llvm-runtime`: upstream's toolchain links libc++, libc++abi, libunwind
+  and the compiler-rt builtins of LLVM 19.1.7 statically. The LLVM release
+  archive the toolchain downloads has no licence file; the text is written
+  in `build/webrtc/licenses/llvm-runtime/`.
+- The official `cuttlefish-base` package ships the same webRTC
+  dependencies; this inventory does not rely on its copyright file.
