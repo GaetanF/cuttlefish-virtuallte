@@ -1,0 +1,56 @@
+# Makes the lock files under /run/cuttlefish-virtuallte/locks match the
+# activation files /etc/cuttlefish-virtuallte/instance-<N>.conf
+# (docs/activation.md, "Locks"; docs/operations.md).
+#
+# At boot: /run starts empty, and until this has run every activated
+# instance refuses to start ("run cuttlefish-virtuallte-sync"). It runs
+# after tmpfiles.d has made /run/cuttlefish-virtuallte and its locks/, and
+# before the Cuttlefish units that can start instances.
+#
+# Also started by the udev rule when a VirtualLTE modem appears, so that the
+# sync compares the device numbers behind /dev/cuttlefish-virtuallte/<serial>
+# again. Not RemainAfterExit: every start runs it again.
+#
+# Exit status (cuttlefish-virtuallte-sync): 0 done; 1 an activation file is
+# invalid; 2 a running instance blocks a change; 3 system error; 4 another
+# sync kept running; 5 not root. 1 to 5 leave the lock files as they were
+# (3: unless a change itself failed) and mark the unit failed:
+# journalctl -u cuttlefish-virtuallte-sync shows why.
+
+[Unit]
+Description=cuttlefish-virtuallte: lock files from the activation files
+Documentation=file:///usr/share/doc/cuttlefish-virtuallte/operations.md
+After=systemd-tmpfiles-setup.service local-fs.target
+Wants=systemd-tmpfiles-setup.service
+Before=cuttlefish-host-resources.service cuttlefish-operator.service
+Before=cuttlefish-host_orchestrator.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/cuttlefish-virtuallte/dispatch/cuttlefish-virtuallte-sync
+UMask=0022
+
+# The sync reads /etc/cuttlefish-virtuallte, /dev (the device numbers of the
+# MBIM devices), /proc/locks, /proc/asound, the user and group database, and
+# writes only under /run/cuttlefish-virtuallte, as root, giving its files to
+# root:cuttlefish-virtuallte (CAP_CHOWN).
+ProtectSystem=strict
+ReadWritePaths=/run/cuttlefish-virtuallte
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,47 @@
+# VirtualLTE's emulated MBIM modem, for cuttlefish-virtuallte
+# (docs/operations.md, "The modem's device").
+#
+# Matched by what VirtualLTE (virtuallte-mbim-sim, src/usb/usb_profile.c)
+# puts in its USB device descriptor and strings, all on the USB device:
+#   idVendor 2c7c, idProduct 0800: VirtualLTE's default ([usb] vid=, pid=;
+#     src/runtime/ue_instance_config.c). 2c7c is Quectel's vendor id, so
+#     these alone would also match a real modem;
+#   product "Virtual MBIM Modem": fixed by VirtualLTE, never a real modem's;
+#   bcdDevice 0100: fixed by VirtualLTE;
+#   serial: the UE's [device] serial= (default deadbeef0001). Every UE on
+#     the host needs its own serial.
+# A UE configured with another vid/pid needs a local rule with its ids
+# (docs/operations.md).
+#
+# What it does:
+# - /dev/cuttlefish-virtuallte/<serial> -> the cdc-wdm node: the name an
+#   activation's mbim_device= gives, stable across re-plugs. Characters that
+#   cannot be in a file name ("/", spaces, ...) become "_";
+# - the node belongs to the group cuttlefish-virtuallte, mode 0660: the
+#   instance's user runs the modem;
+# - ModemManager leaves the device alone: the Cuttlefish modem is its only
+#   MBIM client;
+# - when one appears, cuttlefish-virtuallte-sync.service runs again, so the
+#   sync sees which device each link now leads to.
+# It does not blacklist cdc_wdm: the modem needs the host's cdc_mbim driver.
+#
+# VirtualLTE's own packages ship no udev rule.
+
+ACTION=="remove", GOTO="cuttlefish_virtuallte_end"
+
+# The whole USB device: ignored by ModemManager (its ttyACM AT port too).
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2c7c", ATTR{idProduct}=="0800", ATTR{product}=="Virtual MBIM Modem", ATTR{bcdDevice}=="0100", ENV{ID_MM_DEVICE_IGNORE}="1"
+
+SUBSYSTEM!="usbmisc", GOTO="cuttlefish_virtuallte_end"
+KERNEL!="cdc-wdm[0-9]*", GOTO="cuttlefish_virtuallte_end"
+ATTRS{idVendor}=="2c7c", ATTRS{idProduct}=="0800", ATTRS{product}=="Virtual MBIM Modem", ATTRS{bcdDevice}=="0100", ATTRS{serial}=="?*", ENV{CUTTLEFISH_VIRTUALLTE_SERIAL}="$attr{serial}"
+ENV{CUTTLEFISH_VIRTUALLTE_SERIAL}!="?*", GOTO="cuttlefish_virtuallte_end"
+ENV{CUTTLEFISH_VIRTUALLTE_SERIAL}==".", GOTO="cuttlefish_virtuallte_end"
+ENV{CUTTLEFISH_VIRTUALLTE_SERIAL}=="..", GOTO="cuttlefish_virtuallte_end"
+
+ENV{ID_MM_DEVICE_IGNORE}="1"
+GROUP="cuttlefish-virtuallte", MODE="0660"
+OPTIONS+="string_escape=replace", SYMLINK+="cuttlefish-virtuallte/$env{CUTTLEFISH_VIRTUALLTE_SERIAL}"
+ACTION=="add", RUN+="/usr/bin/systemctl --no-block start cuttlefish-virtuallte-sync.service"
+
+LABEL="cuttlefish_virtuallte_end"

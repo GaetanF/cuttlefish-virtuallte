@@ -1,0 +1,23 @@
+# Removes this user's cuttlefish-virtuallte farms that no cvd group uses and
+# no running program holds (docs/farm.md, "Garbage collection"). A user
+# unit: farms are in the user's home. Started by
+# cuttlefish-virtuallte-gc.timer, which the user enables:
+#   systemctl --user enable --now cuttlefish-virtuallte-gc.timer
+#
+# The farms directory follows XDG_DATA_HOME, else HOME: the user manager's
+# environment must give the same one as the user's shell.
+#
+# Exit status 3: a farm was being created, gc did nothing (not a failure;
+# the next run retries).
+
+[Unit]
+Description=cuttlefish-virtuallte: remove unused farms
+Documentation=file:///usr/share/doc/cuttlefish-virtuallte/operations.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/cvd-virtuallte gc
+SuccessExitStatus=3
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes

@@ -1,0 +1,14 @@
+# Runs cuttlefish-virtuallte-gc.service daily. Not enabled by the package:
+#   systemctl --user enable --now cuttlefish-virtuallte-gc.timer
+
+[Unit]
+Description=cuttlefish-virtuallte: remove unused farms daily
+Documentation=file:///usr/share/doc/cuttlefish-virtuallte/operations.md
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target
