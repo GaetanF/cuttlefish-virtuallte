@@ -41,280 +41,287 @@ Comment: /usr/lib/cuttlefish-virtuallte/bin/webRTC is Cuttlefish v1.57.15's
 Files: build/webrtc/licenses/crosvm/*
 Copyright: 2017 The ChromiumOS Authors
 License: BSD-3-Clause
-Comment: Bazel repository +_repo_rules+crosvm, linked statically into
+Comment: Bazel repository +_repo_rules+crosvm, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/crosvm/.
 
 Files: build/webrtc/licenses/fruit/*
-Copyright: 2014 Google Inc. and the Fruit authors
+Copyright: the Fruit authors (see the texts)
 License: Apache-2.0
-Comment: Bazel repository +_repo_rules+fruit, linked statically into
+Comment: Bazel repository +_repo_rules+fruit, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/fruit/.
 
 Files: build/webrtc/licenses/libcbor/*
 Copyright: 2014-2017 Pavel Kalvoda
 License: Expat
-Comment: Bazel repository +_repo_rules+libcbor, linked statically into
+Comment: Bazel repository +_repo_rules+libcbor, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libcbor/.
 
 Files: build/webrtc/licenses/libdrm/*
 Copyright: the libdrm authors (see the source files)
 License: Expat
-Comment: Bazel repository +_repo_rules+libdrm, linked statically into
+Comment: Bazel repository +_repo_rules+libdrm, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libdrm/.
 
 Files: build/webrtc/licenses/libffi/*
 Copyright: 1996-2019 Anthony Green, Red Hat, Inc and others
 License: Expat
-Comment: Bazel repository +_repo_rules+libffi, linked statically into
+Comment: Bazel repository +_repo_rules+libffi, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libffi/.
 
 Files: build/webrtc/licenses/pffft/*
 Copyright: 2004 University Corporation for Atmospheric Research; 2013 Julien Pommier; 2019 Hayati Ayguen; 2020 Dario Mambro
 License: pffft
-Comment: Bazel repository +_repo_rules+libpffft, linked statically into
+Comment: Bazel repository +_repo_rules+libpffft, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/pffft/.
 
 Files: build/webrtc/licenses/libsrtp2/*
 Copyright: 2001-2017 Cisco Systems, Inc.
 License: BSD-3-Clause
-Comment: Bazel repository +_repo_rules+libsrtp2, linked statically into
+Comment: Bazel repository +_repo_rules+libsrtp2, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libsrtp2/.
 
 Files: build/webrtc/licenses/libvpx/*
-Copyright: 2010 The WebM Project authors; 2005-2012 x264 project
+Copyright: 2010 The WebM Project authors; 2008, 2010 Google Inc.; 2011 The LibYuv
+           Project Authors; 2005-2012 x264 project
 License: BSD-3-Clause and ISC
-Comment: Bazel repository +_repo_rules+libvpx, linked statically into
+Comment: Bazel repository +_repo_rules+libvpx, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libvpx/.
 
 Files: build/webrtc/licenses/libwebm/*
 Copyright: 2010 Google Inc.
 License: BSD-3-Clause
-Comment: Bazel repository +_repo_rules+libwebm, linked statically into
+Comment: Bazel repository +_repo_rules+libwebm, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libwebm/.
 
 Files: build/webrtc/licenses/libwebrtc/*
-Copyright: 2011 The WebRTC project authors; others (see the LICENSE files of its third_party directories)
+Copyright: 2011 The WebRTC project authors; 1999-2000 Ross Bencina and Phil Burk;
+           1999 Bob Withers; 2001, 2005 Steve Underwood; others (see the
+           texts of its third_party directories)
 License: BSD-3-Clause and public-domain and permissive
-Comment: Bazel repository +_repo_rules+libwebrtc, linked statically into
+Comment: Bazel repository +_repo_rules+libwebrtc, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libwebrtc/.
 
 Files: build/webrtc/licenses/libwebsockets/*
-Copyright: 2010-2020 Andy Green and the libwebsockets authors
+Copyright: the libwebsockets authors; 1995-1998 WIDE Project;
+           2015-2016 Espressif Systems (Shanghai) PTE LTD
 License: Expat and BSD-3-Clause and BSD-2-Clause
-Comment: Bazel repository +_repo_rules+libwebsockets, linked statically into
+Comment: Bazel repository +_repo_rules+libwebsockets, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libwebsockets/.
 
 Files: build/webrtc/licenses/libyuv/*
 Copyright: 2011 The LibYuv Project Authors
 License: BSD-3-Clause
-Comment: Bazel repository +_repo_rules+libyuv, linked statically into
+Comment: Bazel repository +_repo_rules+libyuv, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libyuv/.
 
 Files: build/webrtc/licenses/vulkan-headers/*
 Copyright: 2015-2023 The Khronos Group Inc.
 License: Apache-2.0
-Comment: Bazel repository +_repo_rules+vulkan_headers, linked statically into
- /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+Comment: Bazel repository +_repo_rules+vulkan_headers, in the dependency graph of
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC: only its headers are used. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/vulkan-headers/.
 
 Files: build/webrtc/licenses/wayland/*
 Copyright: 2008-2012 Kristian Høgsberg; 2010-2012 Intel Corporation; 2011 Benjamin Franzke; 2012 Collabora, Ltd.; 2022 Google LLC
 License: Expat
-Comment: Bazel repository +_repo_rules+wayland, linked statically into
+Comment: Bazel repository +_repo_rules+wayland, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/wayland/.
 
 Files: build/webrtc/licenses/dav1d/*
 Copyright: 2018-2025 VideoLAN and dav1d authors
 License: BSD-2-Clause
-Comment: Bazel repository +_repo_rules2+dav1d, linked statically into
+Comment: Bazel repository +_repo_rules2+dav1d, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/dav1d/.
 
 Files: build/webrtc/licenses/nv-codec-headers/*
 Copyright: 2016 the FFmpeg nv-codec-headers authors; 2010-2023 NVIDIA Corporation
 License: Expat
-Comment: Bazel repository +_repo_rules2+nv_codec_headers, linked statically into
- /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+Comment: Bazel repository +_repo_rules2+nv_codec_headers, in the dependency graph of
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC: only its headers are used. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/nv-codec-headers/.
 
 Files: build/webrtc/licenses/abseil/*
-Copyright: 2017-2026 The Abseil Authors
+Copyright: The Abseil Authors
 License: Apache-2.0
-Comment: Bazel repository abseil-cpp+, linked statically into
+Comment: Bazel repository abseil-cpp+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/abseil/.
 
 Files: build/webrtc/licenses/boringssl/*
-Copyright: the BoringSSL and OpenSSL authors; 2015-2020 the fiat-crypto authors
+Copyright: the BoringSSL authors; 2015-2020 the fiat-crypto authors
 License: Apache-2.0
-Comment: Bazel repository boringssl+, linked statically into
+Comment: Bazel repository boringssl+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/boringssl/.
 
 Files: build/webrtc/licenses/c-ares/*
 Copyright: 2007-2018 Daniel Stenberg and contributors; 1998 Massachusetts Institute of Technology
 License: MIT
-Comment: Bazel repository c-ares+, linked statically into
+Comment: Bazel repository c-ares+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/c-ares/.
 
 Files: build/webrtc/licenses/cel-spec/*
-Copyright: the CEL authors (Google LLC)
+Copyright: the CEL specification authors (see the texts)
 License: Apache-2.0
-Comment: Bazel repository cel-spec+, linked statically into
+Comment: Bazel repository cel-spec+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/cel-spec/.
 
 Files: build/webrtc/licenses/crc32c/*
 Copyright: 2017 The CRC32C Authors
 License: BSD-3-Clause
-Comment: Bazel repository crc32c+, linked statically into
+Comment: Bazel repository crc32c+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/crc32c/.
 
 Files: build/webrtc/licenses/envoy-api/*
-Copyright: the Envoy Project Authors
+Copyright: the Envoy Project authors (see the texts)
 License: Apache-2.0
-Comment: Bazel repository envoy_api+, linked statically into
+Comment: Bazel repository envoy_api+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/envoy-api/.
 
 Files: build/webrtc/licenses/fmt/*
 Copyright: 2012-present Victor Zverovich and {fmt} contributors
 License: Expat
-Comment: Bazel repository fmt+, linked statically into
+Comment: Bazel repository fmt+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/fmt/.
 
 Files: build/webrtc/licenses/freetype/*
-Copyright: 1996-2025 David Turner, Robert Wilhelm, Werner Lemberg and the FreeType authors
+Copyright: 1996-2006 David Turner, Robert Wilhelm and Werner Lemberg; the
+           FreeType authors
 License: FTL
-Comment: Bazel repository freetype+, linked statically into
+Comment: Bazel repository freetype+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/freetype/.
 
 Files: build/webrtc/licenses/gflags/*
 Copyright: 2006 Google Inc.
 License: BSD-3-Clause
-Comment: Bazel repository gflags+, linked statically into
+Comment: Bazel repository gflags+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/gflags/.
 
 Files: build/webrtc/licenses/googleapis/*
-Copyright: Google LLC
+Copyright: the googleapis authors (see the texts)
 License: Apache-2.0
-Comment: Bazel repository googleapis+, linked statically into
+Comment: Bazel repository googleapis+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/googleapis/.
 
 Files: build/webrtc/licenses/grpc/*
-Copyright: 2014 gRPC authors; 1995-1998 WIDE Project; 2012-2020 Yann Collet
+Copyright: 2014 gRPC authors; 2016 Google Inc.; 1995-1998 WIDE Project;
+           2012-2020 Yann Collet
 License: Apache-2.0 and BSD-3-Clause and BSD-2-Clause
-Comment: Bazel repository grpc+, linked statically into
+Comment: Bazel repository grpc+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/grpc/.
 
 Files: build/webrtc/licenses/jsoncpp/*
 Copyright: 2007-2010 Baptiste Lepilleur and The JsonCpp Authors
 License: public-domain or Expat
-Comment: Bazel repository jsoncpp+, linked statically into
+Comment: Bazel repository jsoncpp+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/jsoncpp/.
 
 Files: build/webrtc/licenses/libevent/*
 Copyright: 2000-2007 Niels Provos; 2007-2012 Niels Provos and Nick Mathewson; others (see LICENSE)
 License: BSD-3-Clause and ISC and Expat
-Comment: Bazel repository libevent+, linked statically into
+Comment: Bazel repository libevent+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libevent/.
 
 Files: build/webrtc/licenses/libjpeg-turbo/*
-Copyright: 1991-2020 Thomas G. Lane, Guido Vollbeding; 2009-2023 D. R. Commander and the libjpeg-turbo authors
+Copyright: 1991-2020 Thomas G. Lane, Guido Vollbeding; 2009-2023 D. R. Commander;
+           2015 Viktor Szathmáry
 License: IJG and BSD-3-Clause and Zlib
-Comment: Bazel repository libjpeg_turbo+, linked statically into
+Comment: Bazel repository libjpeg_turbo+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libjpeg-turbo/.
 
 Files: build/webrtc/licenses/libpng/*
 Copyright: 1995-2025 The PNG Reference Library Authors and others (see LICENSE)
 License: Libpng-2.0
-Comment: Bazel repository libpng+, linked statically into
+Comment: Bazel repository libpng+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libpng/.
 
 Files: build/webrtc/licenses/libxml2/*
 Copyright: 1998-2012 Daniel Veillard and the libxml2 authors
 License: Expat
-Comment: Bazel repository libxml2+, linked statically into
+Comment: Bazel repository libxml2+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libxml2/.
 
 Files: build/webrtc/licenses/protobuf/*
 Copyright: 2008 Google Inc.; 2019 Yibo Cai
 License: BSD-3-Clause and Expat
-Comment: Bazel repository protobuf+, linked statically into
+Comment: Bazel repository protobuf+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/protobuf/.
 
 Files: build/webrtc/licenses/protoc-gen-validate/*
-Copyright: the protoc-gen-validate authors (Envoy Project)
+Copyright: the protoc-gen-validate authors (see the texts)
 License: Apache-2.0
-Comment: Bazel repository protoc-gen-validate+, linked statically into
+Comment: Bazel repository protoc-gen-validate+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/protoc-gen-validate/.
 
 Files: build/webrtc/licenses/re2/*
 Copyright: 2009 The RE2 Authors
 License: BSD-3-Clause
-Comment: Bazel repository re2+, linked statically into
+Comment: Bazel repository re2+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/re2/.
 
 Files: build/webrtc/licenses/cuda-headers/*
 Copyright: NVIDIA Corporation
 License: LicenseRef-NVIDIA-CUDA-EULA
-Comment: Bazel repository rules_cuda++toolchain+cuda_cudart_v12.6.77, linked statically into
- /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
+Comment: Bazel repository rules_cuda++toolchain+cuda_cudart_v12.6.77, in the dependency graph of
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC: only its headers are used. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/cuda-headers/.
 
 Files: build/webrtc/licenses/tl-expected/*
-Copyright: 2017 Sy Brand (dedicated to the public domain, CC0)
+Copyright: the tl::expected authors, who dedicated it to the public domain (CC0)
 License: CC0-1.0
-Comment: Bazel repository tl-expected+, linked statically into
+Comment: Bazel repository tl-expected+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/tl-expected/.
 
 Files: build/webrtc/licenses/llvm-runtime/*
-Copyright: 2003-2024 the LLVM Project contributors
-License: Apache-2.0 WITH LLVM-exception
-Comment: Bazel repository toolchains_llvm++llvm+llvm_toolchain_llvm, linked statically into
+Copyright: the LLVM Project contributors
+License: Apache-2.0 with LLVM exception
+Comment: Bazel repository toolchains_llvm++llvm+llvm_toolchain_llvm, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/llvm-runtime/.
 
 Files: build/webrtc/licenses/xds/*
-Copyright: the xDS API authors (CNCF)
+Copyright: the xDS API authors (see the texts)
 License: Apache-2.0
-Comment: Bazel repository xds+, linked statically into
+Comment: Bazel repository xds+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/xds/.
 
 Files: build/webrtc/licenses/zlib/*
 Copyright: 1995-2022 Jean-loup Gailly and Mark Adler
 License: Zlib
-Comment: Bazel repository zlib+, linked statically into
+Comment: Bazel repository zlib+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/zlib/.
 
@@ -334,7 +341,7 @@ License: Apache-2.0
  On Debian systems, the complete text of the Apache License, Version 2.0
  can be found in "/usr/share/common-licenses/Apache-2.0".
 
-License: Apache-2.0 WITH LLVM-exception
+License: Apache-2.0 with LLVM exception
  The Apache License, Version 2.0 ("/usr/share/common-licenses/Apache-2.0"
  on Debian systems), with the LLVM Exceptions: as an exception, if, as a
  result of your compiling your source code, portions of this Software are

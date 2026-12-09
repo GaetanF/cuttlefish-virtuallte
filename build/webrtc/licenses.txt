@@ -54,6 +54,6 @@ rules_cuda++toolchain+cuda_cudart_v12.6.77 cuda-headers auto - LicenseRef-NVIDIA
 tl-expected+ tl-expected auto - CC0-1.0
 toolchains_llvm+ - excluded - the Bazel rules of the LLVM toolchain: build tools, not in the binary
 toolchains_llvm++llvm+llvm_toolchain - excluded - wrappers of the LLVM toolchain's programs (clang, lld, llvm-*): build tools, not in the binary
-toolchains_llvm++llvm+llvm_toolchain_llvm llvm-runtime manual - Apache-2.0 WITH LLVM-exception
+toolchains_llvm++llvm+llvm_toolchain_llvm llvm-runtime manual - Apache-2.0 with LLVM exception
 xds+ xds auto - Apache-2.0
 zlib+ zlib auto zlib Zlib
