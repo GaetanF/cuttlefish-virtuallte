@@ -238,6 +238,8 @@ def check(path, inventory):
         for end in (rel.get("spdxElementId"), rel.get("relatedSpdxElement")):
             if end not in known:
                 problems.append("relationship to undefined %s" % end)
+    if problems:
+        return problems
     problems += check_describes(doc)
     problems += check_inventory(doc, inventory)
     problems += check_licences(doc)
@@ -299,7 +301,7 @@ def check_packages(doc):
 # the cuttlefish-virtuallte package.
 def check_describes(doc):
     names = {p["SPDXID"]: p.get("name") for p in doc["packages"]}
-    described = [r["relatedSpdxElement"] for r in doc["relationships"]
+    described = [r.get("relatedSpdxElement") for r in doc["relationships"]
                  if r.get("spdxElementId") == "SPDXRef-DOCUMENT"
                  and r.get("relationshipType") == "DESCRIBES"]
     if [names.get(d) for d in described] != ["cuttlefish-virtuallte"]:

@@ -198,13 +198,16 @@ for mutation in \
   'del d["packages"][1]["downloadLocation"]' \
   'del d["packages"][1]["filesAnalyzed"]' \
   'd["packages"][1]["filesAnalyzed"] = True' \
-  'd["packages"][1]["hasFiles"] = ["SPDXRef-File-x"]'; do
+  'd["packages"][1]["hasFiles"] = ["SPDXRef-File-x"]' \
+  'd["relationships"].append({"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES"})'; do
   python3 -I -c 'import json, sys
 d = json.load(open(sys.argv[1]))
 exec(sys.argv[2])
 json.dump(d, open(sys.argv[3], "w"))' "$sbom" "$mutation" "$sbom_bad/sbom.json"
+  # Refused with a message: a nonzero exit, and no Python traceback.
   check "the SBOM check refuses: $mutation" \
-    bash -c '! python3 -I "$1" check "$2" "$3" 2>/dev/null' _ \
+    bash -c 'out=$(python3 -I "$1" check "$2" "$3" 2>&1) && exit 1
+             ! grep -q Traceback <<<"$out"' _ \
     "$src/scripts/sbom.py" "$sbom_bad/sbom.json" "$src/build/webrtc/licenses.txt"
 done
 rm -rf "$sbom_bad"
