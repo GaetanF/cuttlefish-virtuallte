@@ -35,6 +35,10 @@
 namespace cuttlefish::dispatch {
 
 inline constexpr char kSyncToolName[] = "cuttlefish-virtuallte-sync";
+// The sync's one-at-a-time mutex in the lock directory: root's, mode 0600,
+// held by whatever process runs SyncLocks (the tool or the management CLI)
+// for the whole sync.
+inline constexpr char kSyncMutexName[] = ".sync-exclusive";
 
 // Mode of the lock directory and of the lock files.
 inline constexpr mode_t kLocksDirMode = 0755;

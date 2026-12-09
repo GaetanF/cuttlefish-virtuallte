@@ -41,8 +41,9 @@ namespace {
 
 constexpr std::string_view kTempPrefix = ".sync.";
 // The one-sync-at-a-time lock, in the root-only lock directory: mode 0600,
-// so no user can open it, let alone hold it.
-constexpr char kExclusiveName[] = ".sync-exclusive";
+// so no user can open it, let alone hold it. A dispatcher finding a lock
+// file held by its holder knows a sync holds it, and waits.
+constexpr const char* kExclusiveName = kSyncMutexName;
 
 std::string Errno(int error) { return std::strerror(error); }
 

@@ -955,44 +955,79 @@ TEST_F(DispatchExecTest, SameInstanceTwice) {
   EXPECT_EQ(again.status, 0) << again.stderr_text;
 }
 
-// flock(1), started under the sync tool's name, holding the lock file at
-// `path` for `seconds`, in a process group of its own.
-pid_t HoldAsTheSync(const std::string& path, const char* seconds) {
+// A child holding the lock file at `path` for `ms` milliseconds, and, when
+// `mutex` is not empty, the sync's mutex too (as a running sync does).
+// Returns once both are held.
+pid_t HoldLocks(const std::string& path, const std::string& mutex, int ms) {
+  int ready[2];
+  if (pipe(ready) != 0) {
+    return -1;
+  }
   const pid_t pid = fork();
   if (pid == 0) {
-    setpgid(0, 0);  // flock and its sleep, killed together
-    execl("/usr/bin/flock", "cuttlefish-virtuallte-sync", "-x", path.c_str(),
-          "sleep", seconds, static_cast<char*>(nullptr));
-    _exit(127);
+    close(ready[0]);
+    if (!mutex.empty()) {
+      const int m = open(mutex.c_str(), O_RDWR | O_CREAT, 0600);
+      if (m < 0 || flock(m, LOCK_EX) != 0) _exit(1);
+    }
+    const int fd = open(path.c_str(), O_RDONLY);
+    if (fd < 0 || flock(fd, LOCK_EX) != 0) _exit(2);
+    (void)!write(ready[1], "x", 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    _exit(0);
   }
+  close(ready[1]);
+  char c;
+  (void)!read(ready[0], &c, 1);
+  close(ready[0]);
   return pid;
 }
 
-TEST_F(DispatchExecTest, LockBrieflyHeldByTheSyncIsWaitedFor) {
+TEST_F(DispatchExecTest, LockBrieflyHeldByASyncIsWaitedFor) {
   Activate(1, SocketActivation());
-  const pid_t sync = HoldAsTheSync(Run() + "/locks/instance-1.modem", "0.5");
-  for (int i = 0; i < 200 && LockIsFree("instance-1.modem"); ++i) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
+  const std::string locks = Run() + "/locks/";
+  const pid_t sync = HoldLocks(locks + "instance-1.modem",
+                               locks + kSyncMutexName, 500);
+  ASSERT_GT(sync, 0);
   ASSERT_FALSE(LockIsFree("instance-1.modem"));
   Result r = Run(ModemArgv(), Env(1, "m"));
   EXPECT_EQ(r.status, 0) << r.stderr_text;
   waitpid(sync, nullptr, 0);
 }
 
-TEST_F(DispatchExecTest, LockHeldByTheSyncTooLongNamesTheSync) {
+TEST_F(DispatchExecTest, LockHeldByASyncTooLongNamesTheSync) {
   Activate(1, SocketActivation());
-  const pid_t sync = HoldAsTheSync(Run() + "/locks/instance-1.modem", "10");
-  for (int i = 0; i < 200 && LockIsFree("instance-1.modem"); ++i) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
+  const std::string locks = Run() + "/locks/";
+  const pid_t sync = HoldLocks(locks + "instance-1.modem",
+                               locks + kSyncMutexName, 10000);
+  ASSERT_GT(sync, 0);
   ExpectError(Run(ModemArgv(), Env(1, "t")),
-              {"has been held by cuttlefish-virtuallte-sync (process " +
+              {"has been held by a cuttlefish-virtuallte-sync run (process " +
                    std::to_string(sync) + ")",
                "wait for it to finish"},
               "t");
-  kill(-sync, SIGKILL);
+  kill(sync, SIGKILL);
   waitpid(sync, nullptr, 0);
+}
+
+TEST_F(DispatchExecTest, LockHeldBesideARunningSyncIsInUse) {
+  // A sync runs (another process holds the mutex), but the lock file's
+  // holder is not that sync: the ordinary error, at once.
+  Activate(1, SocketActivation());
+  const std::string locks = Run() + "/locks/";
+  const pid_t sync = HoldLocks(locks + kSyncMutexName, "", 10000);
+  const pid_t user = HoldLocks(locks + "instance-1.modem", "", 10000);
+  ASSERT_GT(sync, 0);
+  ASSERT_GT(user, 0);
+  const auto start = std::chrono::steady_clock::now();
+  ExpectError(Run(ModemArgv(), Env(1, "u")),
+              {"is already in use by process " + std::to_string(user)}, "u");
+  EXPECT_LT(std::chrono::steady_clock::now() - start,
+            std::chrono::milliseconds(1500));
+  for (pid_t pid : {sync, user}) {
+    kill(pid, SIGKILL);
+    waitpid(pid, nullptr, 0);
+  }
 }
 
 TEST_F(DispatchExecTest, SameWebRtcInstanceTwiceCoversTheStateSocket) {

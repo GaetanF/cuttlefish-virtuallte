@@ -53,19 +53,16 @@ std::string SyncFix() {
   return std::string("run ") + kSyncToolName + " as root";
 }
 
-// Whether process `pid` is cuttlefish-virtuallte-sync: the base name of its
-// argv[0], from the /proc beside host.proc_locks.
-bool IsSyncTool(const Host& host, long pid) {
-  const size_t slash = host.proc_locks.rfind('/');
-  const std::string proc =
-      slash == std::string::npos ? "/proc" : host.proc_locks.substr(0, slash);
-  auto cmdline =
-      ReadSmallFile(proc + "/" + std::to_string(pid) + "/cmdline", 64 * 1024);
-  if (!cmdline) {
+// Whether process `pid` is running a sync: it also holds the sync's mutex,
+// which only root can open.
+bool IsSync(const Host& host, const std::string& locks_dir, long pid) {
+  struct stat st {};
+  if (lstat((locks_dir + "/" + kSyncMutexName).c_str(), &st) != 0 ||
+      !S_ISREG(st.st_mode) || st.st_uid != host.run_owner) {
     return false;
   }
-  const std::string argv0 = cmdline->substr(0, cmdline->find('\0'));
-  return argv0.substr(argv0.rfind('/') + 1) == kSyncToolName;
+  const auto holder = LockHolder(host, st.st_dev, st.st_ino);
+  return holder && *holder == pid;
 }
 
 }  // namespace
@@ -253,7 +250,7 @@ tl::expected<HeldLock, std::string> AcquireLock(const Host& host,
       close(fd);
       if (lock_error == EWOULDBLOCK) {
         const auto pid = LockHolder(host, st.st_dev, st.st_ino);
-        if (pid && *pid > 0 && IsSyncTool(host, *pid)) {
+        if (pid && *pid > 0 && IsSync(host, locks_dir, *pid)) {
           // The sync holds each lock file briefly, while it checks it.
           if (waited_ms < kSyncWaitMs) {
             const struct timespec pause = {0, kSyncPollMs * 1000 * 1000};
@@ -263,8 +260,8 @@ tl::expected<HeldLock, std::string> AcquireLock(const Host& host,
             continue;
           }
           return tl::unexpected(
-              "the lock " + path + " for " + what + " has been held by " +
-              kSyncToolName + " (process " + std::to_string(*pid) +
+              "the lock " + path + " for " + what + " has been held by a " +
+              kSyncToolName + " run (process " + std::to_string(*pid) +
               ") for " + std::to_string(kSyncWaitMs / 1000) + " s. Fix: wait "
               "for it to finish, then start the instance again");
         }

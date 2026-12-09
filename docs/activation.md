@@ -317,10 +317,11 @@ an unknown file in `locks/` one `WARNING` line. Exit status:
   error.
 - A held lock is an error naming the resource, the lock file, the activation
   file and the holder's pid, read from `/proc/locks` (nothing is written
-  into lock files). When the holder is `cuttlefish-virtuallte-sync` (the
-  base name of its `argv[0]`), which holds each lock file briefly while it
-  checks it, the dispatcher tries again every 50 ms for up to 2 s; past
-  that, the error names the sync and asks to wait for it.
+  into lock files). When the holder is running a sync (it also holds
+  `locks/.sync-exclusive`, which only root can open: the tool or the
+  management CLI), which holds each lock file briefly while it checks it,
+  the dispatcher tries again every 50 ms for up to 2 s; past that, the error
+  names the sync and asks to wait for it.
 - The instance lock is taken first, then the resource lock.
 
 ### Trust model
