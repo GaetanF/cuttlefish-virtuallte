@@ -759,15 +759,19 @@ TEST_F(DispatchExecTest, AnUnknownBaseVersionIsRefused) {
 }
 
 // Env() where the version comes from `program`, a stand-in for
-// dpkg-query, bounded to 300 ms.
+// dpkg-query, bounded to `timeout_ms` (0: the default bound, 5 s).
 std::vector<std::string> WithDpkgQuery(std::vector<std::string> env,
-                                       const std::string& program) {
+                                       const std::string& program,
+                                       int timeout_ms = 0) {
   for (std::string& e : env) {
     if (e.rfind("CFVL_TEST_BASE_VERSION=", 0) == 0) {
       e = "CFVL_TEST_DPKG_QUERY=" + program;
     }
   }
-  env.push_back("CFVL_TEST_DPKG_QUERY_TIMEOUT_MS=300");
+  if (timeout_ms > 0) {
+    env.push_back("CFVL_TEST_DPKG_QUERY_TIMEOUT_MS=" +
+                  std::to_string(timeout_ms));
+  }
   return env;
 }
 
@@ -783,17 +787,18 @@ TEST_F(DispatchExecTest, ADpkgQueryPastItsBoundsIsRefused) {
             0755);
   const std::string fine = dir.path() + "/fine";
   WriteFile(fine, "#!/bin/sh\nprintf 'installed 1.57.15'\n", 0755);
-  ExpectError(Run(ModemArgv(), WithDpkgQuery(Env(1, "m"), slow)),
+  ExpectError(Run(ModemArgv(), WithDpkgQuery(Env(1, "m"), slow, 300)),
               {"version cannot be determined",
                slow + " did not answer within 300 ms (killed)",
                "allow_unqualified_host does not apply"},
               "m");
-  ExpectError(Run(WebRtcArgv(), WithDpkgQuery(Env(1, "w"), flood)),
+  ExpectError(Run(WebRtcArgv(), WithDpkgQuery(Env(1, "w"), flood, 300)),
               {"version cannot be determined",
                flood + " wrote more than 4096 bytes (killed)",
                "allow_unqualified_host does not apply"},
               "w");
-  // The same seam with an answer: the instance runs.
+  // The same seam with an answer, under the default bound (a loaded or
+  // emulated build host may start /bin/sh slowly): the instance runs.
   Result r = Run(ModemArgv(), WithDpkgQuery(Env(1, "m"), fine));
   EXPECT_EQ(r.status, 0) << r.stderr_text;
   EXPECT_TRUE(ReadDump(DumpPath("m")));
