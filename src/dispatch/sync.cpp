@@ -337,6 +337,83 @@ int TakeExclusive(const Host& host, const std::string& locks,
   return fd;
 }
 
+// An instance's runtime directory left by its previous user (user=
+// changed): theirs, mode 0700 in a sticky directory, so the new user could
+// never start the instance. Removed, without following any link, when no
+// instance lock is held; reported and kept while the instance runs. A user
+// whose uid cannot be looked up is left alone.
+bool RemoveStaleInstanceDirs(const Host& host,
+                             const std::map<int, Activation>& activations,
+                             Sync& sync, SyncResult* result) {
+  if (!host.user_id) {
+    return true;
+  }
+  const int run_fd = open(host.run_dir.c_str(),
+                          O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (run_fd < 0) {
+    const int errnum = errno;
+    sync.Fail(SyncStatus::kSystemError,
+              "cannot open " + host.run_dir + ": " + Errno(errnum) +
+                  ". Fix: correct the cause" + Again());
+    return false;
+  }
+  struct Closer {
+    int fd;
+    ~Closer() { close(fd); }
+  } closer{run_fd};
+  for (const auto& [instance, a] : activations) {
+    const auto uid = host.user_id(a.user);
+    if (!uid) {
+      continue;
+    }
+    const std::string name = "instance-" + std::to_string(instance);
+    const std::string path = host.run_dir + "/" + name;
+    struct stat st {};
+    if (fstatat(run_fd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
+      const int errnum = errno;
+      if (errnum == ENOENT) {
+        continue;
+      }
+      sync.Fail(SyncStatus::kSystemError,
+                "cannot stat " + path + ": " + Errno(errnum) +
+                    ". Fix: correct the cause" + Again());
+      return false;
+    }
+    if (S_ISDIR(st.st_mode) && st.st_uid == *uid) {
+      continue;
+    }
+    const std::string owner =
+        "uid " + std::to_string(st.st_uid) +
+        (host.user_name && host.user_name(st.st_uid)
+             ? " (" + *host.user_name(st.st_uid) + ")"
+             : std::string());
+    const Opened* held = nullptr;
+    for (bool modem : {true, false}) {
+      const Found& f = sync.Get(InstanceLockName(instance, modem));
+      if (f && !f->locked) {
+        held = &*f;
+      }
+    }
+    if (held != nullptr) {
+      result->warnings.push_back(
+          path + " belongs to " + owner + ", not to " + a.user +
+          ", but instance " + std::to_string(instance) + " runs (" +
+          Who(*held) + " holds its lock): it was left in place. Fix: stop "
+          "instance " + std::to_string(instance) + Again());
+      continue;
+    }
+    if (auto removed = RemoveTreeAt(run_fd, name, path); !removed) {
+      sync.Fail(SyncStatus::kSystemError,
+                removed.error() + ". Fix: correct the cause" + Again());
+      return false;
+    }
+    result->changes.push_back("removed " + path + ": it belonged to " +
+                              owner + ", not to the activation's user " +
+                              a.user);
+  }
+  return true;
+}
+
 }  // namespace
 
 SyncResult SyncLocks(const Host& host, const SyncOptions& options) {
@@ -583,6 +660,9 @@ SyncResult SyncLocks(const Host& host, const SyncOptions& options) {
         (p.want ? ": recorded " + path + " (SHA-256 " +
                       p.want->substr(0, p.want->size() - 1) + ")"
                 : std::string(": removed its lock files (no activation)")));
+  }
+  if (!RemoveStaleInstanceDirs(host, activations, sync, &result)) {
+    return result;
   }
   for (const std::string& name : resources) {
     const Found& f = sync.Get(name);

@@ -794,5 +794,78 @@ TEST_F(RecordTest, StaleCounterpartRecordIsIgnored) {
   close(held);
 }
 
+// user= changed: the previous user's instance directory (theirs, mode
+// 0700) would keep the new user from starting the instance. The sync
+// removes it without following links, unless the instance runs.
+class StaleInstanceDirTest : public LocksTest {
+ protected:
+  StaleInstanceDirTest() {
+    // tester's uid is not this process's: the directory this test makes
+    // is another user's.
+    host_.user_id = [](const std::string& name) -> std::optional<uid_t> {
+      if (name != "tester") return std::nullopt;
+      return geteuid() + 1;
+    };
+    WriteFile(dir_.path() + "/outside", "keep\n");
+    MakeDir(InstanceDir(), 0700);
+    WriteFile(InstanceDir() + "/activation.modem", "x 1\n");
+    MakeDir(InstanceDir() + "/sub", 0700);
+    Symlink(dir_.path() + "/outside", InstanceDir() + "/sub/link");
+    Symlink(dir_.path(), InstanceDir() + "/dirlink");
+  }
+  std::string InstanceDir() { return host_.run_dir + "/instance-1"; }
+};
+
+TEST_F(StaleInstanceDirTest, RemovedWhenTheInstanceIsStopped) {
+  Activate(1, "A", Socket("a"));
+  SyncResult r = Sync();
+  ASSERT_TRUE(r.problems.empty());
+  EXPECT_FALSE(std::filesystem::exists(InstanceDir()));
+  EXPECT_TRUE(Contains(r.changes, {"removed " + InstanceDir(),
+                                   "not to the activation's user tester"}));
+  // Nothing behind the links was touched.
+  EXPECT_EQ(ReadFile(dir_.path() + "/outside"), "keep\n");
+  EXPECT_TRUE(std::filesystem::exists(Locks()));
+}
+
+TEST_F(StaleInstanceDirTest, ALinkInItsPlaceIsRemovedNotFollowed) {
+  std::filesystem::remove_all(InstanceDir());
+  Symlink(dir_.path() + "/sockets", InstanceDir());
+  WriteFile(dir_.path() + "/sockets/kept", "x");
+  Activate(1, "A", Socket("a"));
+  SyncResult r = Sync();
+  ASSERT_TRUE(r.problems.empty());
+  EXPECT_FALSE(std::filesystem::is_symlink(InstanceDir()));
+  EXPECT_TRUE(std::filesystem::exists(dir_.path() + "/sockets/kept"));
+}
+
+TEST_F(StaleInstanceDirTest, TheUsersOwnIsKept) {
+  host_.user_id = [](const std::string&) -> std::optional<uid_t> {
+    return geteuid();
+  };
+  Activate(1, "A", Socket("a"));
+  SyncResult r = Sync();
+  ASSERT_TRUE(r.problems.empty());
+  EXPECT_TRUE(std::filesystem::exists(InstanceDir() + "/activation.modem"));
+}
+
+TEST_F(StaleInstanceDirTest, KeptWhileTheInstanceRuns) {
+  host_.user_id = [](const std::string&) -> std::optional<uid_t> {
+    return geteuid();
+  };
+  Activate(1, "A", Socket("a"));
+  ASSERT_TRUE(Sync().problems.empty());
+  const int fd = Hold("instance-1.modem");
+  host_.user_id = [](const std::string&) -> std::optional<uid_t> {
+    return geteuid() + 1;
+  };
+  SyncResult r = Sync();
+  EXPECT_TRUE(r.problems.empty());
+  EXPECT_TRUE(std::filesystem::exists(InstanceDir() + "/activation.modem"));
+  EXPECT_TRUE(Contains(r.warnings, {InstanceDir(), "left in place",
+                                    "stop instance 1"}));
+  close(fd);
+}
+
 }  // namespace
 }  // namespace cuttlefish::dispatch

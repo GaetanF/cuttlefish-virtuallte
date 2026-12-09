@@ -73,6 +73,8 @@ struct Host {
   std::function<std::optional<std::string>(uid_t)> user_name;
   // A user by name, for the validator.
   std::function<UserInfo(const std::string&)> user_info;
+  // The uid of a user name, or nullopt (unknown user, or not looked up).
+  std::function<std::optional<uid_t>(const std::string&)> user_id;
   // How long a dispatcher waits before it exits on an error. run_cvd with
   // --restart_subprocesses restarts a failed program at once and forever;
   // the wait bounds that loop to one failed start every couple of seconds.

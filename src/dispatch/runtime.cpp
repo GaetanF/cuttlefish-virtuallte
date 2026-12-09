@@ -16,6 +16,7 @@
 
 #include "dispatch/runtime.h"
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
@@ -28,6 +29,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "dispatch/files.h"
 #include "dispatch/locks.h"
@@ -153,6 +155,75 @@ tl::expected<std::string, std::string> EnsureInstanceDir(const Host& host,
                           " (this user), mode 0700" + fix);
   }
   return path;
+}
+
+namespace {
+
+tl::expected<void, std::string> RemoveTreeAtDepth(int dir_fd,
+                                                  const std::string& name,
+                                                  const std::string& path,
+                                                  int depth) {
+  struct stat st {};
+  if (fstatat(dir_fd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
+    const int errnum = errno;
+    if (errnum == ENOENT) {
+      return {};
+    }
+    return tl::unexpected("cannot stat " + path + ": " + Errno(errnum));
+  }
+  if (S_ISDIR(st.st_mode)) {
+    if (depth > 8) {
+      return tl::unexpected(path + " is nested too deeply to be removed");
+    }
+    const int fd = openat(dir_fd, name.c_str(),
+                          O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+      const int errnum = errno;
+      return tl::unexpected("cannot open " + path + ": " + Errno(errnum));
+    }
+    DIR* dir = fdopendir(fd);
+    if (dir == nullptr) {
+      const int errnum = errno;
+      close(fd);
+      return tl::unexpected("cannot list " + path + ": " + Errno(errnum));
+    }
+    std::vector<std::string> entries;
+    errno = 0;
+    while (const struct dirent* entry = readdir(dir)) {
+      const std::string entry_name = entry->d_name;
+      if (entry_name != "." && entry_name != "..") {
+        entries.push_back(entry_name);
+      }
+    }
+    const int list_error = errno;
+    if (list_error != 0) {
+      closedir(dir);
+      return tl::unexpected("cannot list " + path + ": " + Errno(list_error));
+    }
+    for (const std::string& entry : entries) {
+      if (auto removed = RemoveTreeAtDepth(dirfd(dir), entry,
+                                           path + "/" + entry, depth + 1);
+          !removed) {
+        closedir(dir);
+        return removed;
+      }
+    }
+    closedir(dir);
+  }
+  if (unlinkat(dir_fd, name.c_str(), S_ISDIR(st.st_mode) ? AT_REMOVEDIR : 0) !=
+          0 &&
+      errno != ENOENT) {
+    const int errnum = errno;
+    return tl::unexpected("cannot remove " + path + ": " + Errno(errnum));
+  }
+  return {};
+}
+
+}  // namespace
+
+tl::expected<void, std::string> RemoveTreeAt(int dir_fd, const std::string& name,
+                                             const std::string& path) {
+  return RemoveTreeAtDepth(dir_fd, name, path, 0);
 }
 
 tl::expected<void, std::string> CheckStateSocketDir(const std::string& dir) {

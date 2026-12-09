@@ -45,6 +45,13 @@ Host ReleaseHost() {
     }
     return std::string(pw->pw_name);
   };
+  host.user_id = [](const std::string& name) -> std::optional<uid_t> {
+    const struct passwd* pw = getpwnam(name.c_str());
+    if (pw == nullptr) {
+      return std::nullopt;
+    }
+    return pw->pw_uid;
+  };
   host.user_info = [](const std::string& name) {
     UserInfo info;
     const struct passwd* pw = getpwnam(name.c_str());
