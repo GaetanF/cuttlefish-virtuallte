@@ -86,9 +86,27 @@ struct Version {
   std::string_view revision;
 };
 
+// `text` for an error message: a control character (an embedded NUL in
+// particular) as \xNN, so the message stays one C string, one line.
+std::string Printable(std::string_view text) {
+  std::string out;
+  for (char c : text) {
+    const auto byte = static_cast<unsigned char>(c);
+    if (byte < 0x20 || byte == 0x7f) {
+      static constexpr char kHex[] = "0123456789abcdef";
+      out += "\\x";
+      out += kHex[byte >> 4];
+      out += kHex[byte & 0xf];
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
 // As dpkg's parseversion(), strictly: an error where dpkg would warn too.
 tl::expected<Version, std::string> Parse(std::string_view text) {
-  const std::string quoted = "\"" + std::string(text) + "\"";
+  const std::string quoted = "\"" + Printable(text) + "\"";
   if (text.empty()) {
     return tl::unexpected(
         std::string("an empty version is not a Debian version"));
@@ -134,14 +152,14 @@ tl::expected<Version, std::string> Parse(std::string_view text) {
     if (!IsDigit(c) && !IsAlpha(c) &&
         (c == '\0' || std::strchr(".+~-:", c) == nullptr)) {
       return tl::unexpected(quoted + " is not a Debian version (character '" +
-                            std::string(1, c) + "')");
+                            Printable(std::string_view(&c, 1)) + "')");
     }
   }
   for (char c : v.revision) {
     if (!IsDigit(c) && !IsAlpha(c) &&
         (c == '\0' || std::strchr(".+~", c) == nullptr)) {
       return tl::unexpected(quoted + " is not a Debian version (character '" +
-                            std::string(1, c) + "')");
+                            Printable(std::string_view(&c, 1)) + "')");
     }
   }
   return v;

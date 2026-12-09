@@ -1363,6 +1363,9 @@ TEST(DebianVersion, AnEmbeddedNulIsAnError) {
     EXPECT_FALSE(r) << '"' << bad << '"';
     if (!r) {
       EXPECT_NE(r.error().find("character"), std::string::npos) << r.error();
+      // The NUL is spelled out, not embedded: the message is one C string.
+      EXPECT_EQ(r.error().find('\0'), std::string::npos) << r.error();
+      EXPECT_NE(r.error().find("'\\x00'"), std::string::npos) << r.error();
     }
     EXPECT_FALSE(CompareDebianVersions("1.0", bad)) << '"' << bad << '"';
   }
