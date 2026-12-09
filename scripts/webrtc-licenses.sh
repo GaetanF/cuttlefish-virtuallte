@@ -136,7 +136,8 @@ elif [[ ! -d "$reference" ]]; then
   echo "Review it (and the errors above, if any), then run $0 $arch --update" \
        "and commit build/webrtc/: a new architecture's inventory is never" \
        "accepted without review." >&2
-  exit 3
+  # Licence errors found above make it a failure (1), not only a review (3).
+  exit $(( status ? 1 : 3 ))
 else
   for f in repos.txt components.tsv; do
     if ! diff -u "$reference/$f" "$proposed/$f" >&2; then

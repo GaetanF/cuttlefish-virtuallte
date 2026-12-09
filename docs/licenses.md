@@ -80,7 +80,8 @@ and the check runs for each architecture rebuilt. Each architecture's graph
 must also be exactly its own reference, `build/webrtc/reference/<arch>/`.
 An architecture without one (the first run on it) is never a pass: the
 script writes the graph found to `out/webrtc/<arch>/licenses/reference/`,
-shows its difference with arm64's, and exits 3 ("NEW-ARCH INVENTORY");
+shows its difference with arm64's, and exits 3 ("NEW-ARCH INVENTORY"),
+or 1 when it also found licence errors;
 after review, `--update` commits it as that architecture's reference. The
 current inventory was made from the arm64 graph.
 
