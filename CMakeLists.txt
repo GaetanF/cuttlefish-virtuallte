@@ -234,6 +234,7 @@ add_library(cfvl_dispatch STATIC
   src/dispatch/activation.cpp
   src/dispatch/alsa.cpp
   src/dispatch/compat.cpp
+  src/dispatch/debversion.cpp
   src/dispatch/dispatcher.cpp
   src/dispatch/farm.cpp
   src/dispatch/files.cpp
@@ -548,8 +549,9 @@ if(BUILD_TESTING)
 
   cfvl_farm_test(farm_test)
   add_dependencies(farm_test test-farm-tool test-dispatch-modem
-    test-dispatch-webrtc dispatch_fake_program)
+    test-dispatch-webrtc dispatch_fake_program compat-manifest)
   target_compile_definitions(farm_test PRIVATE
+    CFVL_COMPAT_MANIFEST="${CMAKE_CURRENT_BINARY_DIR}/compat/manifest.json"
     CFVL_TEST_FARM_TOOL="$<TARGET_FILE:test-farm-tool>"
     CFVL_TEST_DISPATCH_MODEM="$<TARGET_FILE:test-dispatch-modem>"
     CFVL_TEST_DISPATCH_WEBRTC="$<TARGET_FILE:test-dispatch-webrtc>"
@@ -573,8 +575,9 @@ if(BUILD_TESTING)
   endfunction()
   cfvl_cli_test(cli_test)
   add_dependencies(cli_test test-cli-tool cli-tool test-dispatch-modem
-    test-dispatch-webrtc dispatch_fake_program)
+    test-dispatch-webrtc dispatch_fake_program compat-manifest)
   target_compile_definitions(cli_test PRIVATE
+    CFVL_COMPAT_MANIFEST="${CMAKE_CURRENT_BINARY_DIR}/compat/manifest.json"
     CFVL_TEST_CLI_TOOL="$<TARGET_FILE:test-cli-tool>"
     CFVL_CLI_TOOL="$<TARGET_FILE:cli-tool>"
     CFVL_FLEET_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/src/cli/unittest/fleet-1.57.15.json"
@@ -584,8 +587,9 @@ if(BUILD_TESTING)
   # The release CLI refuses the user's commands as root, and the test build
   # runs the administrator's with root's real owners: second pass.
   cfvl_cli_test(cli_root_test)
-  add_dependencies(cli_root_test test-cli-tool cli-tool)
+  add_dependencies(cli_root_test test-cli-tool cli-tool compat-manifest)
   target_compile_definitions(cli_root_test PRIVATE
+    CFVL_COMPAT_MANIFEST="${CMAKE_CURRENT_BINARY_DIR}/compat/manifest.json"
     CFVL_TEST_CLI_TOOL="$<TARGET_FILE:test-cli-tool>"
     CFVL_CLI_TOOL="$<TARGET_FILE:cli-tool>")
   set_tests_properties(cli_root_test PROPERTIES LABELS root)

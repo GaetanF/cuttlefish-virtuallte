@@ -150,7 +150,7 @@ line, a NUL byte, and a UTF-8 byte order mark. At most 64 KiB.
 | `audio_socket` | one of the two | Absolute path, at most 107 bytes, no space, no `.`, `..` or empty component: VirtualLTE's call audio socket (voice contract §4). |
 | `audio_device` | one of the two | ALSA PCM name of one card: `hw:` or `plughw:`, then the card (index, id, or `CARD=<index or id>`), then optionally `,<device>` or `,DEV=<device>`. `default`, `pulse`, `dmix` and other plugins are refused: they do not name one card, so no lock could keep two instances off it. These are the forms the validated build's sandbox accepted. `cvd-virtuallte activate` accepts only `hw:CARD=<id>` and `plughw:CARD=<id>` (optionally `,DEV=<n>`), and `check` reports the others: an index changes with the order cards appear in ([operations.md](operations.md), "Call audio"). |
 | `sandbox` | no | `on` (default) or `off`. `off` makes the dispatcher set `CFVL_MODEM_SANDBOX=off` for the modem ([sandbox.md](sandbox.md)). |
-| `allow_unqualified_host` | no | `false` (default) or `true`: run on official host tools that are not a qualified build, with one warning ([compatibility.md](compatibility.md)). |
+| `allow_unqualified_host` | no | `false` (default) or `true`: run on official host tools that are not a qualified build, with one warning ([compatibility.md](compatibility.md)). Within the package's Cuttlefish line only: another cuttlefish-base line is refused either way. |
 
 An unknown key, a key given twice, a missing required key, both or neither
 of `audio_socket` and `audio_device`, an empty value or a malformed value is
@@ -165,8 +165,10 @@ In this order; the first failure is reported and nothing is executed.
    the activation file.
 2. The effective user's name equals `user=`. The group
    `cuttlefish-virtuallte` exists and the process has it.
-3. The compatibility manifest loads; every argument is a flag run_cvd
-   v1.57.15 passes to this program ([compatibility.md](compatibility.md)).
+3. The compatibility manifest loads; the installed cuttlefish-base is
+   within its Cuttlefish line, whatever `allow_unqualified_host` says
+   ([compatibility.md](compatibility.md), "The Cuttlefish line"); every
+   argument is a flag run_cvd v1.57.15 passes to this program.
 4. The instance configuration (`$CUTTLEFISH_CONFIG_FILE`, else
    `$HOME/.cuttlefish_config.json`, as upstream) parses, has every key the
    manifest lists for this program and for the dispatcher with its type,

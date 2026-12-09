@@ -91,7 +91,9 @@ official host programs is qualified yet ([compatibility.md](compatibility.md),
 - `--allow-unqualified-host`: the instance may start although the official
   Cuttlefish host programs (`assemble_cvd`, `modem_simulator`, `run_cvd`,
   `webRTC`, by SHA-256, for the architecture and cuttlefish-base version)
-  are not a qualified build ([compatibility.md](compatibility.md)).
+  are not a qualified build ([compatibility.md](compatibility.md)). It
+  never admits a cuttlefish-base outside the package's line
+  (`>= 1.57.15~, << 1.58~`): that is refused with or without it.
 
 `activate` checks the activation as the dispatchers will
 ([activation.md](activation.md), "Activation files"), refuses while any
@@ -107,9 +109,13 @@ the activation, under the same conditions.
 instance N runs the official programs again.
 
 `sync` runs `cuttlefish-virtuallte-sync` and explains its status. `check`
-changes nothing: it reports invalid activation files, activations changed
+changes nothing: it prints the installed cuttlefish-base version and
+whether it is within the package's Cuttlefish line (a problem otherwise, or
+when the version cannot be read: [compatibility.md](compatibility.md), "The
+Cuttlefish line"), and reports invalid activation files, activations changed
 since the last sync, sound cards named by index, missing groups or
-directories, and modems that are not plugged in (a warning).
+directories, and modems that are not plugged in (a warning). `status`
+prints the same line first; outside the line it exits 1.
 
 ### Call audio
 
@@ -318,8 +324,9 @@ those `cvd-virtuallte` sets itself (`--enable_audio`,
 
 ## Upgrades
 
-- **cuttlefish-base** (or cuttlefish-user) upgraded or reinstalled: every
-  farm is stale, and `start`, `restart`, `powerwash` refuse ("farm built for
+- **cuttlefish-base** (or cuttlefish-user) upgraded or reinstalled, within
+  the package's line (another line is refused: `create` makes no farm and
+  the dispatchers refuse every activated instance): every farm is stale, and `start`, `restart`, `powerwash` refuse ("farm built for
   another cuttlefish-base"). Recreate each group: `cvd-virtuallte stop <N>`,
   `cvd-virtuallte remove <N>` (its disks and data are deleted), then
   `cvd-virtuallte create <N> ...`. Running groups keep running until

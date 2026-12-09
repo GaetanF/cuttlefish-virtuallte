@@ -24,6 +24,8 @@
 #include <optional>
 #include <string>
 
+#include "tl/expected.hpp"
+
 // What the dispatchers and the activation validator take from the host: the
 // fixed paths, the owners they require, and the user and group database.
 //
@@ -78,6 +80,9 @@ struct Host {
   // readdir(3), replaceable by the tests to make a listing fail midway;
   // empty: readdir.
   std::function<struct dirent*(DIR*)> read_dir;
+  // The installed cuttlefish-base version (DpkgBaseVersion,
+  // src/dispatch/debversion.h), or why it is not known. Empty: not known.
+  std::function<tl::expected<std::string, std::string>()> base_version;
 };
 
 // The next entry of `dir` (host.read_dir, else readdir), with errno cleared

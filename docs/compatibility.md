@@ -69,6 +69,10 @@ The keys our code reads, with the type it needs:
 
 For an activated instance, in the order of `docs/activation.md`:
 
+0. **the Cuttlefish line**: the installed `cuttlefish-base` must be within
+   the manifest's `cuttlefish_base` range (below, "The Cuttlefish line").
+   Outside it, or when its version cannot be read, the dispatcher refuses,
+   whatever the activation file says.
 1. **argv**: every argument after `argv[0]` must be `-<flag>[=…]` or
    `--<flag>[=…]` with a flag of the program's set. Anything else, a
    positional argument included, is an error: the host's run_cvd is not the
@@ -86,11 +90,31 @@ For an activated instance, in the order of `docs/activation.md`:
    - with `allow_unqualified_host=true` in the instance's activation file:
      one WARNING line with the same, and the instance runs.
 
-The `cuttlefish_base` range is not checked at dispatch: a fetched host
-package is not the deb, and the SHA-256 identify the binaries exactly. The
-range is for the package's `Depends`. A cuttlefish-base changed under an
-existing farm is caught earlier, in both modes, by the farm's stamps of the
-official binaries ([farm.md](farm.md), "Stale farms").
+A cuttlefish-base changed under an existing farm is caught earlier, in
+both modes, by the farm's stamps of the official binaries
+([farm.md](farm.md), "Stale farms").
+
+### The Cuttlefish line
+
+The manifest's `cuttlefish_base` range (`>= 1.57.15~, << 1.58~`) is the
+Cuttlefish line this package is built for. The package's `Depends` holds
+it at installation; since a `dpkg --force-depends`, a broken upgrade or an
+`apt-mark unhold` can still put another line under the package, three
+programs check it again at run time, with dpkg's version order:
+
+- the dispatchers, for an activated instance, before any other check;
+- `cuttlefish-virtuallte-farm create` (and so `cvd-virtuallte create`): no
+  farm is made for another line;
+- `cvd-virtuallte check` and `status`, which print the installed version
+  and whether it is within the line.
+
+The version is the one `dpkg-query -W cuttlefish-base` reports as
+installed. Outside the range, or when it cannot be read (not installed,
+half-installed, dpkg-query missing or failing), they refuse; the message
+names the installed version and the range. `allow_unqualified_host` does
+not apply: it accepts a host build that is not in `qualified_hosts` within
+this line, never another line. A native instance is not checked: it runs
+the official binaries only, as it would without this package.
 
 The fingerprint covers those four binaries only. Our webRTC also serves the
 official web client (`-client_dir=<farm>/usr/share/webrtc/assets`, links to
@@ -175,7 +199,8 @@ combination is qualified.
 
 ## 1.59.3: not supported
 
-Checked on 2026-12-09, arm64, bookworm, with the official
+Checked on 2026-12-09, arm64, on bookworm and on trixie (the same results
+on both), with the official
 `cuttlefish-base`/`cuttlefish-user` `1.59~git202612032038.b9bcd432` of the
 `android-cuttlefish-unstable` channel (upstream `v1.59.3`, `b9bcd43`; the
 stable channel has no 1.58 or 1.59 build). **Not supported.** Differences:
@@ -198,13 +223,16 @@ stable channel has no 1.58 or 1.59 build). **Not supported.** Differences:
   No longer passed: `confui_in_fd`, `confui_out_fd`, `gamepad_fd`,
   `keyboard_fd`, `mouse_fd`, `rotary_fd`, `switches_fd`, `touch_fds`. Our
   webRTC is v1.57.15's and does not know the new ones; forced onto that host,
-  the webRTC dispatcher refuses each of them ("is not a flag that run_cvd
-  v1.57.15 passes to webRTC"), so an activated instance cannot start there.
-- **argv, modem: the same** two flags (`server_fds`, `sim_type`). Forced
-  onto that host with `allow_unqualified_host=true`, the modem dispatcher
-  runs our modem, with the unqualified-host WARNING: neither the farm
-  generator nor the dispatchers check the `cuttlefish-base` version (the
-  Depends does).
+  each of them would be refused by the argv check ("is not a flag that
+  run_cvd v1.57.15 passes to webRTC").
+- **argv, modem: the same** two flags (`server_fds`, `sim_type`).
+- **Refused at run time, whatever the activation file says.** Forced onto
+  that host, `cuttlefish-virtuallte-farm create` makes no farm, and both
+  dispatchers refuse an activated instance before the argv check, with
+  `allow_unqualified_host=true` as without it ("cuttlefish-base
+  1.59~git202612032038.b9bcd432 is installed, outside the Cuttlefish line
+  …; allow_unqualified_host does not apply"; "The Cuttlefish line" above).
+  `cvd-virtuallte check` reports the same.
 - **Configuration keys:** every key our programs read is still named in
   v1.59.3's config sources (`root_dir`, `modem_simulator_host_id`,
   `ril_ipaddr`, `ril_prefixlen`, `ril_gateway`, `ril_dns`, `enable_audio`,

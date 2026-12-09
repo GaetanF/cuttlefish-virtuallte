@@ -16,6 +16,8 @@
 
 #include "dispatch/host.h"
 
+#include "dispatch/debversion.h"
+
 #include <grp.h>
 #include <pwd.h>
 #include <unistd.h>
@@ -28,6 +30,7 @@ namespace cuttlefish::dispatch {
 
 Host ReleaseHost() {
   Host host;
+  host.base_version = DpkgBaseVersion;
   host.group_id = []() -> std::optional<gid_t> {
     const struct group* group = getgrnam(kGroupName);
     if (group == nullptr) {

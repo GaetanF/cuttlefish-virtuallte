@@ -262,6 +262,7 @@ class DispatchExecTest : public ::testing::Test {
         "CFVL_TEST_GROUP_GID=" + std::to_string(getegid()),
         "CFVL_TEST_USER_NAME=tester",
         "CFVL_TEST_ERROR_DELAY_MS=0",
+        "CFVL_TEST_BASE_VERSION=1.57.15",
         "CFVL_DUMP_FILE=" + DumpPath(tag),
     };
   }
@@ -698,6 +699,86 @@ TEST_F(DispatchExecTest, ChangedOfficialBinaryIsNoLongerQualified) {
   Activate(1, "user=tester\n" + Mbim() + "audio_device=hw:2\n");
   ExpectError(Run(WebRtcArgv(), Env(1, "w")), {"not a qualified host build"},
               "w");
+}
+
+// ------------------------------------------------- The Cuttlefish line
+
+// Env() with the installed cuttlefish-base version `version`, or with no
+// readable version when `version` is empty.
+std::vector<std::string> WithBase(std::vector<std::string> env,
+                                  const std::string& version) {
+  for (std::string& e : env) {
+    if (e.rfind("CFVL_TEST_BASE_VERSION=", 0) == 0) {
+      e = version.empty()
+              ? "CFVL_TEST_BASE_VERSION_ERROR=dpkg-query: no such package"
+              : "CFVL_TEST_BASE_VERSION=" + version;
+    }
+  }
+  return env;
+}
+
+TEST_F(DispatchExecTest, AnotherLineIsRefusedEvenWithTheOverride) {
+  // SocketActivation() sets allow_unqualified_host=true.
+  Activate(1, SocketActivation());
+  for (const std::string& version :
+       {std::string("1.59~git202612032038.b9bcd432"), std::string("1.58~"),
+        std::string("1.57.14"), std::string("1.57~git202611170015.de4c8b97"),
+        std::string("1:1.57.15")}) {
+    for (bool modem : {true, false}) {
+      const std::string tag = modem ? "m" : "w";
+      ExpectError(Run(modem ? ModemArgv() : WebRtcArgv(),
+                      WithBase(Env(1, tag), version)),
+                  {"cuttlefish-base " + version + " is installed",
+                   ">= 1.57.15~, << 1.58~",
+                   "allow_unqualified_host does not apply"},
+                  tag);
+    }
+  }
+  // Refused before the runtime directory and the locks.
+  EXPECT_FALSE(std::filesystem::exists(Run() + "/instance-1"));
+}
+
+TEST_F(DispatchExecTest, AnotherLineIsRefusedWithoutTheOverride) {
+  Activate(1, "user=tester\n" + Mbim() + "audio_device=hw:2\n");
+  ExpectError(Run(ModemArgv(), WithBase(Env(1, "m"), "1.59~git1")),
+              {"cuttlefish-base 1.59~git1 is installed",
+               "allow_unqualified_host does not apply"},
+              "m");
+}
+
+TEST_F(DispatchExecTest, AnUnknownBaseVersionIsRefused) {
+  Activate(1, SocketActivation());
+  ExpectError(Run(ModemArgv(), WithBase(Env(1, "m"), "")),
+              {"version cannot be determined", "dpkg-query: no such package",
+               ">= 1.57.15~, << 1.58~", "allow_unqualified_host does not "
+               "apply"},
+              "m");
+  ExpectError(Run(WebRtcArgv(), WithBase(Env(1, "w"), "not a version")),
+              {"cannot be compared", "allow_unqualified_host does not apply"},
+              "w");
+}
+
+TEST_F(DispatchExecTest, VersionsWithinTheLineRun) {
+  Activate(1, SocketActivation());
+  for (const std::string& version :
+       {std::string("1.57.15"), std::string("1.57.15~rc1"),
+        std::string("1.57.15+deb12u1"), std::string("1.57.99-3")}) {
+    Result r = Run(ModemArgv(), WithBase(Env(1, "m"), version));
+    EXPECT_EQ(r.status, 0) << version << ": " << r.stderr_text;
+    EXPECT_EQ(r.stderr_text.find("does not apply"), std::string::npos);
+    ASSERT_TRUE(ReadDump(DumpPath("m"))) << version;
+    std::filesystem::remove(DumpPath("m"));
+  }
+}
+
+// A native instance runs the official binaries only: what it gets is what
+// it would get without cuttlefish-virtuallte, whatever the version.
+TEST_F(DispatchExecTest, NativeIgnoresTheLine) {
+  Result r = Run(ModemArgv(), WithBase(Env(1, "n"), "1.59~git1"));
+  EXPECT_EQ(r.status, 0) << r.stderr_text;
+  auto dump = ReadDump(DumpPath("n"));
+  ASSERT_TRUE(dump);
+  EXPECT_EQ(dump->exe, Official() + "/bin/modem_simulator");
 }
 
 // ------------------------------------------------------------ Errors

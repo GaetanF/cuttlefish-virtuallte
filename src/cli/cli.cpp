@@ -42,6 +42,8 @@
 #include "cli/processes.h"
 #include "dispatch/activation.h"
 #include "dispatch/alsa.h"
+#include "dispatch/compat.h"
+#include "dispatch/debversion.h"
 #include "dispatch/farm.h"
 #include "dispatch/files.h"
 #include "dispatch/locks.h"
@@ -555,6 +557,29 @@ int Deactivate(const CliHost& host, const Io& io,
   return kOk;
 }
 
+// The installed cuttlefish-base against the line of compat/manifest.json,
+// as the dispatchers and the farm generator check it: the line's text when
+// it is within, else why not.
+tl::expected<std::string, std::string> BaseLineState(const CliHost& host) {
+  auto manifest =
+      dispatch::LoadManifest(host.host.prefix + "/compat/manifest.json");
+  if (!manifest) {
+    return tl::unexpected(manifest.error());
+  }
+  auto version = dispatch::CheckBaseLine(
+      *manifest,
+      host.host.base_version
+          ? host.host.base_version()
+          : tl::expected<std::string, std::string>(tl::unexpected(
+                std::string("no way to read it on this host"))));
+  if (!version) {
+    return tl::unexpected(version.error());
+  }
+  return "cuttlefish-base " + *version + ": within the line " +
+         dispatch::BaseLine(*manifest) + " (Cuttlefish " +
+         manifest->upstream_tag + ")";
+}
+
 // Read only: whether the installation, the activation files and the lock
 // files are as the dispatchers need them.
 int Check(const CliHost& host, const Io& io) {
@@ -563,6 +588,11 @@ int Check(const CliHost& host, const Io& io) {
     io.Error(message);
     ++problems;
   };
+  if (auto line = BaseLineState(host); line) {
+    io.out << *line << "\n";
+  } else {
+    problem(line.error());
+  }
   if (auto etc = dispatch::CheckEtcDir(host.host); !etc) {
     problem(etc.error());
   }
@@ -1382,12 +1412,19 @@ int Status(const CliHost& host, const Io& io,
   if (RunAsRoot(host)) {
     return RefuseRoot(io, "status");
   }
+  // No activated instance starts outside the line: said first.
+  auto line = BaseLineState(host);
+  if (line) {
+    io.out << *line << "\n";
+  } else {
+    io.Error(line.error());
+  }
   auto groups = Fleet(host);
   if (!groups) {
     io.Error(groups.error());
     return StatusWithoutFleet(host, io, only);
   }
-  int status = kOk;
+  int status = line ? kOk : kFailed;
   bool any = false;
   for (const FleetGroup& g : *groups) {
     const auto instance = GroupInstance(g.name);

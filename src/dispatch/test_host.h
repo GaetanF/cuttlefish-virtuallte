@@ -62,6 +62,21 @@ inline Host TestHostFromEnvironment() {
       return info;
     };
   }
+  // The installed cuttlefish-base version; CFVL_TEST_BASE_VERSION_ERROR
+  // makes it unknown, with that text as the reason.
+  if (const char* v = get("CFVL_TEST_BASE_VERSION")) {
+    const std::string version = v;
+    host.base_version =
+        [version]() -> tl::expected<std::string, std::string> {
+      return version;
+    };
+  }
+  if (const char* v = get("CFVL_TEST_BASE_VERSION_ERROR")) {
+    const std::string why = v;
+    host.base_version = [why]() -> tl::expected<std::string, std::string> {
+      return tl::unexpected(why);
+    };
+  }
   return host;
 }
 

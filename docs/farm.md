@@ -200,7 +200,9 @@ The farm's name is the SHA-256 of a text that lists:
 - the cuttlefish-virtuallte version (`CFVL_VERSION`, which the package build
   sets to the Debian version);
 - the cuttlefish-base version (`dpkg-query -W -f='${db:Status-Status} ${Version}' cuttlefish-base`;
-  cuttlefish-base not installed is an error);
+  cuttlefish-base not installed, or a version outside the Cuttlefish line of
+  `compat/manifest.json`, is an error: [compatibility.md](compatibility.md),
+  "The Cuttlefish line");
 - the canonical paths of `cuttlefish-common`, of the host package and of
   `official_root`, and whether the marker is present;
 - the SHA-256 of the two dispatchers and of our two programs;
@@ -423,7 +425,7 @@ This adds no extra `stat` and no hashing:
 - the in-use lock adds one `open`, one `flock`, one `fstat` and one `lstat`;
 - `farm.json` is a little larger (about 750 bytes, read once as before).
 
-### Why the stat check suffices and the dpkg version is not read at dispatch
+### Why the stat check suffices for staleness
 
 One could compare the cuttlefish-base version instead. Reading
 the installed version means parsing `/var/lib/dpkg/status`, several
@@ -445,6 +447,11 @@ It is also not needed:
 
 The version is still recorded in `farm.json` (informative) and is part of the
 fingerprint.
+
+The dispatchers do run `dpkg-query` for an activated instance, once per
+program start, for another purpose: the installed cuttlefish-base must be
+of the Cuttlefish line the package is built for ([compatibility.md](compatibility.md),
+"The Cuttlefish line"). A native instance does not pay for it.
 
 What the stamp does not see: an in-place rewrite that keeps the size and
 restores the mtime. That needs deliberate tampering by root, and the

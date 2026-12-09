@@ -25,6 +25,7 @@
 #include <unistd.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <string>
@@ -35,6 +36,7 @@
 #include "dispatch/activation.h"
 #include "dispatch/alsa.h"
 #include "dispatch/compat.h"
+#include "dispatch/debversion.h"
 #include "dispatch/farm.h"
 #include "dispatch/host.h"
 #include "dispatch/json.h"
@@ -1267,6 +1269,120 @@ TEST(Compat, QualifiedHostsMatchEveryFile) {
   EXPECT_FALSE(IsQualified(*m, "amd64", fp));
   fp.sha256[2].second = b;
   EXPECT_FALSE(IsQualified(*m, "arm64", fp));
+}
+
+// ------------------------------------------------- Debian versions
+
+// Pairs in dpkg's order (a < b), from dpkg's own tests and the versions of
+// the Cuttlefish APT channels.
+const std::pair<const char*, const char*> kAscending[] = {
+    {"1.0~rc1", "1.0"},
+    {"1.0", "1.0-1"},
+    {"1.0-1", "1.0.1"},
+    {"1.0~", "1.0"},
+    {"1.0~~", "1.0~"},
+    {"1.0~~a", "1.0~"},
+    {"1.0", "1.0a"},
+    {"1.0a", "1.0+"},
+    {"1.0+", "1.0."},
+    {"1.9", "1.10"},
+    {"1.010", "1.11"},
+    {"9.99", "1:0.1"},
+    {"1:9", "2:0"},
+    {"1.57~git202611170015.de4c8b97", "1.57.15~"},
+    {"1.57.15~", "1.57.15"},
+    {"1.57.15", "1.57.15+deb12u1"},
+    {"1.57.15+deb12u1", "1.57.15+deb12u2"},
+    {"1.57.15+deb12u2", "1.57.16"},
+    {"1.57.99", "1.58~"},
+    {"1.58~", "1.58~git1"},
+    {"1.58~git1", "1.58"},
+    {"1.58~", "1.59~git202612032038.b9bcd432"},
+    {"1.59~git202612032038.b9bcd432", "1.59.0~git1"},
+    {"1.59.0~git1", "1.60.0~git202612090655.952871f4"},
+    {"1.0-1~bpo1", "1.0-1"},
+    {"1.0-1", "1.0-1.1"},
+};
+
+TEST(DebianVersion, OrdersAsDpkg) {
+  for (const auto& [a, b] : kAscending) {
+    EXPECT_EQ(CompareDebianVersions(a, b), -1) << a << " < " << b;
+    EXPECT_EQ(CompareDebianVersions(b, a), 1) << b << " > " << a;
+    EXPECT_EQ(CompareDebianVersions(a, a), 0) << a;
+  }
+  // Equal though written differently.
+  EXPECT_EQ(CompareDebianVersions("0:1.0", "1.0"), 0);
+  EXPECT_EQ(CompareDebianVersions("1.001", "1.1"), 0);
+  EXPECT_EQ(CompareDebianVersions("1.0-0", "1.0"), 0);
+  // The upstream version takes the hyphens but the last one.
+  EXPECT_EQ(CompareDebianVersions("1.0-2-1", "1.0-10-1"), -1);
+}
+
+TEST(DebianVersion, InvalidVersionsAreErrors) {
+  for (const char* bad : {"", "a1.0", ":1.0", "x:1.0", "1.0-", "1.0 1",
+                          "1.0\n", "1.0_1", "1:", "1.0-1:2"}) {
+    EXPECT_FALSE(CompareDebianVersions(bad, "1.0")) << '"' << bad << '"';
+    EXPECT_FALSE(CompareDebianVersions("1.0", bad)) << '"' << bad << '"';
+  }
+}
+
+// The same pairs through dpkg itself, where the build host has it.
+TEST(DebianVersion, AgreesWithDpkg) {
+  if (access("/usr/bin/dpkg", X_OK) != 0) {
+    GTEST_SKIP() << "no /usr/bin/dpkg";
+  }
+  for (const auto& [a, b] : kAscending) {
+    const std::string command =
+        std::string("/usr/bin/dpkg --compare-versions '") + a + "' lt '" + b +
+        "'";
+    EXPECT_EQ(std::system(command.c_str()), 0) << command;
+  }
+}
+
+TEST(DebianVersion, TheShippedLineIs1_57FromThe15th) {
+  auto m = LoadManifest(CFVL_COMPAT_MANIFEST);
+  ASSERT_TRUE(m) << m.error();
+  EXPECT_EQ(BaseLine(*m), ">= 1.57.15~, << 1.58~");
+  for (const char* in : {"1.57.15", "1.57.15~rc1", "1.57.15+deb12u1",
+                         "1.57.16", "1.57.99-1", "0:1.57.15"}) {
+    auto r = CheckBaseLine(*m, std::string(in));
+    ASSERT_TRUE(r) << in << ": " << r.error();
+    EXPECT_EQ(*r, in);
+  }
+  for (const char* out : {"1.57.14", "1.57.14+deb12u9", "1.57~git1",
+                          "1.58~", "1.58", "1.59~git202612032038.b9bcd432",
+                          "1.60.0~git1", "1:1.57.15", "1:1.0"}) {
+    auto r = CheckBaseLine(*m, std::string(out));
+    ASSERT_FALSE(r) << out;
+    EXPECT_NE(r.error().find("cuttlefish-base " + std::string(out) +
+                             " is installed, outside"),
+              std::string::npos)
+        << r.error();
+    EXPECT_NE(r.error().find(">= 1.57.15~, << 1.58~"), std::string::npos);
+    EXPECT_NE(r.error().find("allow_unqualified_host does not apply"),
+              std::string::npos);
+  }
+}
+
+TEST(DebianVersion, AnUnknownVersionIsOutsideTheLine) {
+  auto m = LoadManifest(CFVL_COMPAT_MANIFEST);
+  ASSERT_TRUE(m) << m.error();
+  auto r = CheckBaseLine(
+      *m, tl::unexpected(std::string(
+              "cuttlefish-base is not installed (dpkg-query: \"\"). Fix: "
+              "install cuttlefish-base")));
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("cannot be determined (cuttlefish-base is not "
+                           "installed (dpkg-query: \"\"))"),
+            std::string::npos)
+      << r.error();
+  // One Fix only: the line's.
+  EXPECT_EQ(r.error().find("Fix:"), r.error().rfind("Fix:")) << r.error();
+  EXPECT_NE(r.error().find("allow_unqualified_host does not apply"),
+            std::string::npos);
+  r = CheckBaseLine(*m, std::string("not a version"));
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("cannot be compared"), std::string::npos);
 }
 
 TEST(Compat, FingerprintsTheFourOfficialBinaries) {

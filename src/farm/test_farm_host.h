@@ -57,6 +57,12 @@ inline FarmHost TestFarmHostFromEnvironment() {
       return version;
     };
   }
+  if (const char* v = std::getenv("CFVL_TEST_BASE_VERSION_ERROR")) {
+    const std::string why = v;
+    host.base_version = [why]() -> tl::expected<std::string, std::string> {
+      return tl::unexpected(why);
+    };
+  }
   return host;
 }
 

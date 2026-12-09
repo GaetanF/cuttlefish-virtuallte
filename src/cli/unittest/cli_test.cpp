@@ -363,6 +363,8 @@ class CliTest : public ::testing::Test {
     Copy(CFVL_TEST_DISPATCH_WEBRTC, Prefix() + "/dispatch/webRTC");
     Copy(CFVL_FAKE_PROGRAM, Prefix() + "/bin/modem_simulator");
     Copy(CFVL_FAKE_PROGRAM, Prefix() + "/bin/webRTC");
+    WriteFile(Prefix() + "/compat/manifest.json",
+              ReadFile(CFVL_COMPAT_MANIFEST));
     for (const char* name : {"run_cvd", "modem_simulator", "webRTC",
                              "assemble_cvd", "launch_cvd"}) {
       Copy(CFVL_FAKE_PROGRAM, Tools() + "/bin/" + name);
@@ -426,6 +428,7 @@ class CliTest : public ::testing::Test {
     host_.farm.cvd_dirs = {CvdDir()};
     host_.farm.base_version =
         []() -> tl::expected<std::string, std::string> { return "1.57.15"; };
+    host_.host.base_version = host_.farm.base_version;
     host_.cvd = Fake() + "/cvd";
     host_.environment = {"PATH=/usr/bin:/bin", "CFVL_FAKE_CVD_DIR=" + Fake(),
                          "LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE=/tmp/marker"};
@@ -820,6 +823,41 @@ TEST_F(CliTest, CheckReportsTheState) {
   fs::remove(Serial());
   EXPECT_EQ(Run({"check"}), kOk) << Err();
   EXPECT_NE(Err().find("WARNING"), std::string::npos);
+}
+
+TEST_F(CliTest, CheckAndStatusReportTheCuttlefishLine) {
+  AsAdmin();
+  EXPECT_EQ(Run({"check"}), kOk) << Err();
+  EXPECT_NE(Out().find("cuttlefish-base 1.57.15: within the line >= "
+                       "1.57.15~, << 1.58~"),
+            std::string::npos)
+      << Out();
+  host_.host.base_version = []() -> tl::expected<std::string, std::string> {
+    return "1.59~git202612032038.b9bcd432";
+  };
+  EXPECT_EQ(Run({"check"}), kFailed);
+  EXPECT_NE(Err().find("cuttlefish-base 1.59~git202612032038.b9bcd432 is "
+                       "installed, outside"),
+            std::string::npos)
+      << Err();
+  EXPECT_NE(Err().find("allow_unqualified_host does not apply"),
+            std::string::npos);
+  host_.host.base_version = []() -> tl::expected<std::string, std::string> {
+    return tl::unexpected(std::string("dpkg-query failed"));
+  };
+  EXPECT_EQ(Run({"check"}), kFailed);
+  EXPECT_NE(Err().find("cannot be determined (dpkg-query failed)"),
+            std::string::npos)
+      << Err();
+
+  Group(3);
+  WriteFile(Fake() + "/fleet.json", FleetJson("virtuallte_3", 3, "Running"));
+  EXPECT_EQ(Run({"status"}), kFailed);
+  EXPECT_NE(Err().find("cannot be determined"), std::string::npos) << Err();
+  host_.host.base_version = host_.farm.base_version;
+  EXPECT_EQ(Run({"status"}), kOk) << Err();
+  EXPECT_EQ(Out().find("cuttlefish-base 1.57.15: within the line"), 0u)
+      << Out();
 }
 
 // ------------------------------------------------------------- create

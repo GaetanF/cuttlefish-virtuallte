@@ -30,6 +30,7 @@
 #include "dispatch/activation.h"
 #include "dispatch/alsa.h"
 #include "dispatch/compat.h"
+#include "dispatch/debversion.h"
 #include "dispatch/farm.h"
 #include "dispatch/files.h"
 #include "dispatch/json.h"
@@ -198,6 +199,18 @@ tl::expected<ExecPlan, std::string> PlanDispatch(Role role, const Host& host,
   auto manifest = LoadManifest(host.prefix + "/compat/manifest.json");
   if (!manifest) {
     return tl::unexpected(manifest.error());
+  }
+  // The installed cuttlefish-base must be of the line our binaries were built
+  // for, before anything else is compared: allow_unqualified_host accepts an
+  // unqualified build within that line, never another line.
+  if (auto ok = CheckBaseLine(
+          *manifest,
+          host.base_version
+              ? host.base_version()
+              : tl::expected<std::string, std::string>(tl::unexpected(
+                    std::string("no way to read it on this host"))));
+      !ok) {
+    return tl::unexpected(ok.error());
   }
   if (auto ok = CheckArgvFlags(*manifest, program, argc, argv); !ok) {
     return tl::unexpected(ok.error());

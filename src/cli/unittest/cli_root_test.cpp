@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -103,6 +104,9 @@ class CliRootTest : public ::testing::Test {
     MakeDir(root_ + "/proc", 0755);
     MakeDir(root_ + "/home", 0755);
     Symlink("/dev/null", root_ + "/dev/cuttlefish-virtuallte/deadbeef0001");
+    MakeDir(root_ + "/prefix/compat", 0755);
+    std::ofstream(root_ + "/prefix/compat/manifest.json")
+        << ReadFile(CFVL_COMPAT_MANIFEST);
   }
 
   std::string Etc() { return root_ + "/etc/cuttlefish-virtuallte"; }
@@ -119,7 +123,8 @@ class CliRootTest : public ::testing::Test {
             "CFVL_TEST_PROC_DIR=" + root_ + "/proc",
             "CFVL_TEST_GROUP_GID=" + std::to_string(kGroup),
             "CFVL_TEST_USER_NAME=alice",
-            "CFVL_TEST_CVD_DIRS=" + root_ + "/cvd"};
+            "CFVL_TEST_CVD_DIRS=" + root_ + "/cvd",
+            "CFVL_TEST_BASE_VERSION=1.57.15"};
   }
 
   TempDir dir_;

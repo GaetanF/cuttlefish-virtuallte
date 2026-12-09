@@ -33,6 +33,8 @@
 #include <string_view>
 #include <vector>
 
+#include "dispatch/compat.h"
+#include "dispatch/debversion.h"
 #include "dispatch/files.h"
 #include "dispatch/sha256.h"
 #include "farm/gc.h"
@@ -440,10 +442,20 @@ tl::expected<void, std::string> Planner::Run(const std::string& host_package) {
         Entry{Entry::Kind::kLink, dispatcher};
   }
 
-  if (!host_.base_version) {
-    return tl::unexpected(std::string("the cuttlefish-base version is unknown"));
+  // The installed cuttlefish-base must be of the line this package was built
+  // for (compat/manifest.json): no farm is made for another line, whatever
+  // the activations say.
+  auto manifest =
+      dispatch::LoadManifest(Join(host_.prefix, "compat/manifest.json"));
+  if (!manifest) {
+    return tl::unexpected(manifest.error());
   }
-  auto base_version = host_.base_version();
+  auto base_version = dispatch::CheckBaseLine(
+      *manifest,
+      host_.base_version
+          ? host_.base_version()
+          : tl::expected<std::string, std::string>(tl::unexpected(
+                std::string("no way to read it on this host"))));
   if (!base_version) {
     return tl::unexpected(base_version.error());
   }

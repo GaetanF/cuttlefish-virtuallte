@@ -194,6 +194,8 @@ class FarmTest : public ::testing::Test {
     Copy(CFVL_TEST_DISPATCH_WEBRTC, Prefix() + "/dispatch/webRTC");
     Copy(CFVL_FAKE_PROGRAM, Prefix() + "/bin/modem_simulator");
     Copy(CFVL_FAKE_PROGRAM, Prefix() + "/bin/webRTC");
+    WriteFile(Prefix() + "/compat/manifest.json",
+              ReadFile(CFVL_COMPAT_MANIFEST));
     MakeDir(CvdDir() + "/" + std::to_string(getuid()), 0750);
   }
 
@@ -696,6 +698,47 @@ TEST_F(FarmTest, MissingInstallationOrBaseIsAnError) {
       << r.error();
 }
 
+// No farm for another Cuttlefish line, nor when the line is not known.
+TEST_F(FarmTest, AnotherLineMakesNoFarm) {
+  for (const char* version :
+       {"1.59~git202612032038.b9bcd432", "1.58~", "1.57.14", "1:1.57.15"}) {
+    base_version_ = version;
+    auto r = CreateFarm(Host(), Farms(), Package());
+    ASSERT_FALSE(r) << version;
+    EXPECT_NE(r.error().find("cuttlefish-base " + std::string(version) +
+                             " is installed, outside"),
+              std::string::npos)
+        << r.error();
+    EXPECT_NE(r.error().find(">= 1.57.15~, << 1.58~"), std::string::npos);
+    EXPECT_NE(r.error().find("allow_unqualified_host does not apply"),
+              std::string::npos);
+  }
+  FarmHost host = Host();
+  host.base_version = []() -> tl::expected<std::string, std::string> {
+    return tl::unexpected(std::string("cannot run /usr/bin/dpkg-query"));
+  };
+  auto r = CreateFarm(host, Farms(), Package());
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("cannot be determined (cannot run "
+                           "/usr/bin/dpkg-query)"),
+            std::string::npos)
+      << r.error();
+  host.base_version = nullptr;
+  EXPECT_FALSE(CreateFarm(host, Farms(), Package()));
+  fs::remove(Prefix() + "/compat/manifest.json");
+  base_version_ = "1.57.15";
+  r = CreateFarm(Host(), Farms(), Package());
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("compat/manifest.json"), std::string::npos)
+      << r.error();
+  // No farm was made (the farms directory may hold its lock file).
+  if (fs::exists(Farms())) {
+    for (const auto& entry : fs::directory_iterator(Farms())) {
+      EXPECT_FALSE(entry.is_directory()) << entry.path();
+    }
+  }
+}
+
 TEST_F(FarmTest, FarmsDirMustBeTheUsers) {
   MakeDir(Farms(), 0777);
   auto r = CreateFarm(Host(), Farms(), Package());
@@ -1012,6 +1055,26 @@ TEST_F(FarmCommandTest, CreatePrintsTheFarmAndGcRemovesIt) {
   const Ran gc = Tool({"gc"});
   EXPECT_EQ(gc.status, 0) << gc.err;
   EXPECT_EQ(gc.out, "removed " + fs::path(farm).filename().string() + "\n");
+}
+
+TEST_F(FarmCommandTest, CreateRefusesAnotherLine) {
+  std::vector<std::string> env = ToolEnv();
+  env.back() = "CFVL_TEST_BASE_VERSION=1.59~git202612032038.b9bcd432";
+  const Ran ran = RunCommand(
+      {CFVL_TEST_FARM_TOOL, "create", "--host-package", Package()}, env);
+  EXPECT_EQ(ran.status, 1);
+  EXPECT_NE(ran.err.find("cuttlefish-base 1.59~git202612032038.b9bcd432 is "
+                         "installed, outside"),
+            std::string::npos)
+      << ran.err;
+  EXPECT_EQ(ran.out, "");
+  env.back() = "CFVL_TEST_BASE_VERSION_ERROR=dpkg-query failed";
+  const Ran unknown = RunCommand(
+      {CFVL_TEST_FARM_TOOL, "create", "--host-package", Package()}, env);
+  EXPECT_EQ(unknown.status, 1);
+  EXPECT_NE(unknown.err.find("cannot be determined (dpkg-query failed)"),
+            std::string::npos)
+      << unknown.err;
 }
 
 TEST_F(FarmCommandTest, UsageAndErrors) {
