@@ -355,12 +355,13 @@ Native instances therefore get one more inherited descriptor than run_cvd
 gave. This is the only difference from the official binary's start.
 Neither modem_simulator nor webRTC closes inherited descriptors.
 
-When gc holds the file exclusively, the dispatcher fails at once:
-`the farm <path> is being removed by cuttlefish-virtuallte-farm gc`. It never
-waits. A farm without `inuse` is an error. After the `flock`, the dispatcher
-checks that the descriptor is still the file at that path, with a link
-count above 0: gc may have removed the farm between the `open` and the
-`flock`, and a lock on a deleted file holds nothing.
+When gc or a refresh holds the file exclusively, the dispatcher fails at
+once: `the farm <path> is being removed by cuttlefish-virtuallte-farm gc, or
+refreshed`. It never waits. A farm without `inuse` is an error. After the
+`flock`, the dispatcher checks that the descriptor is still the file at that
+path, with a link count above 0: gc may have removed the farm between the
+`open` and the `flock`, or a refresh exchanged it, and a lock on a deleted
+or exchanged file holds nothing.
 
 ## Garbage collection
 

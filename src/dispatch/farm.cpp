@@ -471,12 +471,14 @@ tl::expected<int, std::string> HoldFarm(const Farm& farm) {
     if (error == EWOULDBLOCK) {
       return tl::unexpected(
           "the farm " + farm.root + " is being removed by "
-          "cuttlefish-virtuallte-farm gc (it holds " + path + ")" + kFix);
+          "cuttlefish-virtuallte-farm gc, or refreshed (one of them holds " +
+          path + ")" + kFix);
     }
     return tl::unexpected(path + ": flock: " + std::strerror(error) + kFix);
   }
   // gc may have taken the file exclusively, removed the farm and closed it
-  // between the open and the flock: then the lock is on a deleted file.
+  // between the open and the flock (then the lock is on a deleted file), or
+  // a refresh exchanged the farm (then the path has a new in-use file).
   struct stat held {};
   struct stat at_path {};
   if (fstat(fd, &held) != 0 || held.st_nlink == 0 ||
@@ -484,8 +486,8 @@ tl::expected<int, std::string> HoldFarm(const Farm& farm) {
       held.st_ino != at_path.st_ino) {
     close(fd);
     return tl::unexpected("the farm " + farm.root + " was removed by "
-                          "cuttlefish-virtuallte-farm gc while this program "
-                          "started" + kFix);
+                          "cuttlefish-virtuallte-farm gc, or refreshed, while "
+                          "this program started" + kFix);
   }
   return fd;
 }

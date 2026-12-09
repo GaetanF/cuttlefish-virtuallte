@@ -464,7 +464,7 @@ cuttlefish-virtuallte <program> dispatcher: WARNING: the official host tools und
 | farm made by another cuttlefish-virtuallte version | both versions, "farm built for another cuttlefish-virtuallte" |
 | farm not named after its fingerprint (or its recorded `name`) | the farm, the name, "moved or copied" |
 | farm entry `bin/modem_simulator` or `bin/webRTC` not leading to the dispatcher, the farm with a substitution marker, or the dispatcher started under another name | the entry and its target, `--host_substitutions` and `LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE` |
-| farm's in-use file missing, held by the farm's gc, or removed by it while the dispatcher started | the file, "being removed by cuttlefish-virtuallte-farm gc" / "was removed" |
+| farm's in-use file missing, held by the farm's gc or a refresh, or removed or exchanged while the dispatcher started | the file, "being removed by cuttlefish-virtuallte-farm gc, or refreshed" / "was removed by cuttlefish-virtuallte-farm gc, or refreshed" |
 
 Every farm error (the rows from `farm.json` to here) ends with the remedy
 that works for an existing group: stop it, remove it (`cvd rm` deletes its
