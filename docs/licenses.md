@@ -13,6 +13,7 @@ inventory lives and how to regenerate it when webRTC is rebuilt.
 |---|---|
 | `build/webrtc/licenses.txt` | the inventory: one line per Bazel repository of webRTC's dependency graph, with the name of its texts, its kind, the names lintian gives it, and its DEP-5 licence (or why it is not in the binary) |
 | `build/webrtc/licenses/<name>/` | the licence files of each component, as found in its sources (kind `auto`), or written here when its sources have none (kind `manual`: `llvm-runtime`, `nv-codec-headers`) |
+| `build/webrtc/components.tsv` | for the SBOM: each repository of the inventory with its version (or commit), download location, checksum and where that comes from (the lockfile's registry `source.json`, or the `http_archive`, `git_repository` or `git_override` in upstream's `*.MODULE.bazel`), written by `scripts/webrtc-components.py` |
 | `debian/copyright` | one `Files: build/webrtc/licenses/<name>/*` stanza per component, with its copyright holders and licence, and one `License:` paragraph per licence |
 
 The package installs the texts in
@@ -77,12 +78,48 @@ by architecture (assembly sources, for example): `licenses.txt` covers both,
 and the check runs for each architecture rebuilt. The current inventory was
 made from the arm64 graph.
 
+## SBOM
+
+The package ships an SPDX 2.3 JSON document,
+`/usr/share/doc/cuttlefish-virtuallte/sbom.spdx.json` (uncompressed), and
+`scripts/container-package.sh` copies it next to the `.deb` as
+`cuttlefish-virtuallte_<version>_<arch>.spdx.json`, one per Debian release
+and architecture. `debian/rules` writes it with `scripts/sbom.py generate`
+from:
+
+- the package (version, architecture, release) and its seven programs;
+- our sources at the commit of `debian/source-revision`, upstream
+  Cuttlefish at the pinned tag and commit (official URL), and the two
+  webRTC patch series with each patch's SHA-256, from webRTC's
+  `build-info.txt`;
+- one package per line of `build/webrtc/licenses.txt`, with its licence
+  (as an SPDX expression; `permissive`, `pffft` and `public-domain` as
+  `LicenseRef-`, whose texts are `debian/copyright`'s paragraphs) and its
+  version, origin and checksum from `build/webrtc/components.tsv`;
+- the Abseil release in `third_party/abseil-cpp/` (version, SHA-256 of the
+  tarball).
+
+Relationships: the package `CONTAINS` its programs; webRTC
+`GENERATED_FROM` upstream and the patch series, and `STATIC_LINK`s each
+non-excluded repository; it `DYNAMIC_LINK`s the system ALSA; the other
+excluded repositories are `BUILD_TOOL_OF` it; each of our programs is
+`GENERATED_FROM` our sources, and `STATIC_LINK`s Abseil when its symbols
+show it (the modem). The document is deterministic: its date is the
+changelog's (`SOURCE_DATE_EPOCH`).
+
+`scripts/webrtc-licenses.sh` writes `components.tsv` with the inventory
+and checks it like the texts (`--update` copies it).
+
 ## The checks at packaging
 
 - `scripts/check-package.sh` (run by `scripts/package.sh`): the shipped
   texts and inventory are the committed ones, and every non-excluded
   component has its `debian/copyright` stanza, with the inventory's licence,
-  and its texts.
+  and its texts; the SBOM parses as SPDX 2.3, its references resolve, it
+  lists every repository of the inventory (each contained one linked into
+  webRTC, with a version), describes the package's version and
+  architecture, links the modem's Abseil and names the source commit
+  (`scripts/sbom.py check`, also run by `debian/rules`).
 - `scripts/container-package.sh`: lintian's `embedded-library` tags,
   overridden or not (`--show-overrides`), must all be names of the
   inventory's lintian column. A library lintian finds that the inventory

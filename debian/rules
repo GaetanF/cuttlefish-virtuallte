@@ -97,6 +97,15 @@ override_dh_auto_install:
 	  echo; \
 	  echo "build-info.txt:"; \
 	  cat "$(CFVL_WEBRTC_DIR)/build-info.txt"; } > $(DOC)/webrtc-build-info.txt
+	# The SBOM (SPDX 2.3, docs/licenses.md), from the installed, not yet
+	# stripped programs: it reads their symbols to see which link Abseil.
+	python3 -I scripts/sbom.py generate --root $(PKG) --src . \
+	  --version $(DEB_VERSION) --arch $(DEB_HOST_ARCH) --distro $(DEB_DISTRIBUTION) \
+	  --commit "$$(cat debian/source-revision 2>/dev/null || echo unknown)" \
+	  --webrtc-info "$(CFVL_WEBRTC_DIR)/build-info.txt" \
+	  --webrtc-verified $(B)/webrtc-verified.txt \
+	  --created $(SOURCE_DATE_EPOCH) > $(DOC)/sbom.spdx.json
+	python3 -I scripts/sbom.py check $(DOC)/sbom.spdx.json build/webrtc/licenses.txt
 
 # The units, the tmpfiles.d entry and the udev rule are handled by the
 # maintainer scripts (debian/cuttlefish-virtuallte.postinst), in one order
@@ -110,9 +119,9 @@ override_dh_installtmpfiles:
 
 # The systemd units name /usr/share/doc/cuttlefish-virtuallte/operations.md
 # and the CLI points to that directory: the documents stay uncompressed, and
-# so do the licence texts debian/copyright names by path.
+# so do the licence texts debian/copyright names by path, and the SBOM.
 override_dh_compress:
-	dh_compress -X.md -Xwebrtc-licenses/
+	dh_compress -X.md -Xwebrtc-licenses/ -X.spdx.json
 
 # Every file gets the changelog's date, whenever the build ran: the same
 # source and webRTC give the same .deb (dpkg-deb only lowers newer mtimes).

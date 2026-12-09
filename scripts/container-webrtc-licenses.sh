@@ -16,6 +16,8 @@
 #    doc/, docs/ or LICENSES/) found in the directories that hold those
 #    source files and in every directory above them up to the repository's
 #    root.
+# 3. The version and origin of each of those repositories, for the SBOM
+#    (scripts/webrtc-components.py): components.tsv.
 set -euo pipefail
 
 work=/work/android-cuttlefish
@@ -75,5 +77,10 @@ while read -r repo _; do
     done
   done
 done < /out/repos.txt
+
+python3 -I /cfvl/scripts/webrtc-components.py /out/repos.txt \
+  "$work/base/cvd/MODULE.bazel.lock" "$work/base/cvd" \
+  "$(bazel info repository_cache 2>/dev/null)" \
+  "$(dpkg-query -W -f='${Version}' libasound2-dev)" > /out/components.tsv
 
 chown -R "${CFVL_HOST_UID:-0}:${CFVL_HOST_GID:-0}" /out

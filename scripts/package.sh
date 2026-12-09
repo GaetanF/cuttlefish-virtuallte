@@ -18,7 +18,8 @@
 # instead.
 #
 # Output, only when every step passed: out/deb/<release>-<arch>/ with the
-# .deb, the -dbgsym .deb, the .buildinfo and .changes, contents.txt,
+# .deb, the -dbgsym .deb, the .buildinfo and .changes, the SBOM
+# (.spdx.json), contents.txt,
 # check.log, lintian.txt, build.log and SHA256SUMS.
 set -euo pipefail
 
@@ -101,6 +102,6 @@ rm -rf "$out"
 mkdir -p "$out"
 mv "$stage"/result/* "$out"/
 rm -rf "$stage"
-(cd "$out" && sha256 ./*.deb ./*.buildinfo ./*.changes > SHA256SUMS)
+(cd "$out" && sha256 ./*.deb ./*.buildinfo ./*.changes ./*.spdx.json > SHA256SUMS)
 echo "packages in $out:"
 cat "$out/SHA256SUMS"

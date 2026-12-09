@@ -107,4 +107,8 @@ cp "$deb" "$dbgsym" "cuttlefish-virtuallte_${version}_${arch}.buildinfo" \
   "cuttlefish-virtuallte_${version}_${arch}.changes" \
   build.log check.log lintian.txt /out/result/
 dpkg-deb -c "$deb" > /out/result/contents.txt
+# The SBOM the package ships, for the release (docs/licenses.md).
+dpkg-deb --fsys-tarfile "$deb" \
+  | tar -xO ./usr/share/doc/cuttlefish-virtuallte/sbom.spdx.json \
+  > "/out/result/cuttlefish-virtuallte_${version}_${arch}.spdx.json"
 dpkg-deb -I "$deb" > /out/result/control.txt

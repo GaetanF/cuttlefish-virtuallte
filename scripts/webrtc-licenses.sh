@@ -9,8 +9,9 @@
 # cfvl-webrtc-bazel-cache. Runs with no network, in a throw-away container
 # (--rm, named cfvl-webrtc-licenses-<arch>), and writes
 # out/webrtc/<arch>/licenses/: graph.txt (the dependency graph), repos.txt
-# (each repository with a source file in it, and how many) and texts/ (the
-# licence files found next to those source files).
+# (each repository with a source file in it, and how many), texts/ (the
+# licence files found next to those source files) and components.tsv (each
+# repository's version and origin, for the SBOM: scripts/webrtc-components.py).
 #
 # Then it compares with what the repository records, build/webrtc/licenses.txt
 # (one line per repository: its licence, or why it is not in the binary) and
@@ -18,7 +19,8 @@
 # - a repository of the graph missing from licenses.txt, or listed there but
 #   no longer in the graph, is an error;
 # - texts that differ are an error, unless --update, which copies the found
-#   texts into build/webrtc/licenses/ (review the diff, then commit).
+#   texts into build/webrtc/licenses/ (review the diff, then commit);
+# - the same for components.tsv and build/webrtc/components.tsv.
 set -euo pipefail
 
 usage() {
@@ -97,6 +99,14 @@ while read -r r name kind _; do
     status=1
   fi
 done < "$inventory"
+
+# The versions and origins the SBOM records (scripts/sbom.py).
+if [[ $update == 1 ]]; then
+  cp "$out/components.tsv" "$repo/build/webrtc/components.tsv"
+elif ! diff -u "$repo/build/webrtc/components.tsv" "$out/components.tsv" >&2; then
+  echo "error: the versions or origins of webRTC's repositories differ from build/webrtc/components.tsv (--update)" >&2
+  status=1
+fi
 
 [[ $status -eq 0 ]] && echo "webRTC licence inventory: $(echo "$found" | wc -l) repositories, all listed"
 exit $status

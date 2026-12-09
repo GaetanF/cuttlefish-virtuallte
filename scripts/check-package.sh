@@ -62,6 +62,7 @@ for doc in README.md NOTICE UPSTREAM.md activation.md call-audio-state.md \
            compatibility.md farm.md instance-config-keys.md \
            known-upstream-issues.md operations.md packaging.md redeploy.md \
            sandbox.md webrtc-patch.md licenses.md build-info.txt webrtc-build-info.txt \
+           sbom.spdx.json \
            copyright changelog.gz; do
   expected+=("usr/share/doc/cuttlefish-virtuallte/$doc f")
 done
@@ -174,6 +175,28 @@ check "webrtc-build-info.txt records the upstream commit and the build id" \
   bash -c "grep -q '^upstream commit: [0-9a-f]\{40\}' '$doc/webrtc-build-info.txt' && grep -q '^artefact build_id: [0-9a-f]\{40\}' '$doc/webrtc-build-info.txt'"
 check "webrtc-build-info.txt records the official upstream URL" \
   grep -qx 'upstream: https://github.com/google/android-cuttlefish' "$doc/webrtc-build-info.txt"
+
+# --- The SBOM (SPDX 2.3, docs/licenses.md): it parses, its references
+# resolve, it lists every repository of the inventory (the contained ones
+# linked into webRTC, with a version), and it describes this package.
+sbom=$doc/sbom.spdx.json
+check "the SBOM is SPDX 2.3 and lists every webRTC inventory entry" \
+  python3 -I "$src/scripts/sbom.py" check "$sbom" "$src/build/webrtc/licenses.txt"
+check "the SBOM describes this package's version and architecture" \
+  python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+p = [p for p in d["packages"] if p["SPDXID"] == "SPDXRef-Package-cuttlefish-virtuallte"][0]
+assert p["versionInfo"] == sys.argv[2], p["versionInfo"]
+assert ("arch=%s&" % sys.argv[3]) in p["externalRefs"][0]["referenceLocator"]' \
+  "$sbom" "$version" "$(dpkg-deb -f "$deb" Architecture)"
+check "the SBOM links the modem's Abseil and names our source commit" \
+  python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+r = {(x["spdxElementId"], x["relatedSpdxElement"]) for x in d["relationships"]}
+assert ("SPDXRef-Program-usr-lib-cuttlefish-virtuallte-bin-modem-simulator", "SPDXRef-CMake-abseil-cpp") in r
+s = [p for p in d["packages"] if p["SPDXID"] == "SPDXRef-Source-cuttlefish-virtuallte"][0]
+import re
+assert re.match("[0-9a-f]{40}", s["versionInfo"]), s["versionInfo"]' "$sbom"
 
 # --- The compatibility manifest: filled from the pinned upstream, no host
 # qualified.

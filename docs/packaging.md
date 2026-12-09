@@ -115,7 +115,7 @@ amd64 is built on the native amd64 build host, after its webRTC
 | `/usr/lib/tmpfiles.d/cuttlefish-virtuallte.conf` | `/run/cuttlefish-virtuallte` (`root:cuttlefish-virtuallte 1770`) and its `locks/` (`root:root 0755`) |
 | `/usr/lib/udev/rules.d/72-cuttlefish-virtuallte.rules` | the VirtualLTE modem's device ([operations.md](operations.md), "The modem's device") |
 | `/etc/cuttlefish-virtuallte/` | the activation files' directory (`root:root 0755`), with a README; the activation files are not the package's |
-| `/usr/share/doc/cuttlefish-virtuallte/` | these documents, uncompressed (the units name `operations.md`), `build-info.txt` (version, source commit), `webrtc-build-info.txt` (webRTC's upstream commit, build id, SHA-256 before stripping and its full `build-info.txt`), and `webrtc-licenses/` (the licence texts of what webRTC links statically, with the inventory: [licenses.md](licenses.md)) |
+| `/usr/share/doc/cuttlefish-virtuallte/` | these documents, uncompressed (the units name `operations.md`), `build-info.txt` (version, source commit), `webrtc-build-info.txt` (webRTC's upstream commit, build id, SHA-256 before stripping and its full `build-info.txt`), `webrtc-licenses/` (the licence texts of what webRTC links statically, with the inventory: [licenses.md](licenses.md)), and `sbom.spdx.json` (the SPDX 2.3 SBOM: [licenses.md](licenses.md), "SBOM") |
 | `/usr/share/man/man1`, `man8` | `cvd-virtuallte(1)`, `cuttlefish-virtuallte-farm(1)`, `cuttlefish-virtuallte-sync(8)` |
 
 ## Dependencies
