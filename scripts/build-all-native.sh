@@ -29,7 +29,8 @@
 #      its unit tests, scripts/check-package.sh (files, licences, SBOM),
 #      the embedded-library gate and lintian;
 #   5. for each release, the test upgrade package (scripts/make-upgrade-deb.sh,
-#      in a scratch clone under out/native-<arch>/upgrade/, never committed),
+#      in a scratch clone outside the repository, under CFVL_SCRATCH or a
+#      new mktemp -d directory, never committed),
 #      then the package tests: install, lifecycle, coexistence, piuparts,
 #      and the 1.59.3 compatibility check. A failed test is recorded and the
 #      others still run.
@@ -164,12 +165,22 @@ run() {
   fi
 }
 
+# The upgrade packages' clones: outside the repository (make-upgrade-deb.sh
+# refuses a directory inside it).
 if [[ $dry_run == 1 ]]; then
+  scratch=${CFVL_SCRATCH:-<a new mktemp -d directory>}
   echo "build-all-native.sh --dry-run: $arch, ${distros[*]}; the host checks, then:"
 else
   host_checks
   rm -rf "$native"
   mkdir -p "$logs" "$native/evidence"
+  if [[ -n "${CFVL_SCRATCH:-}" ]]; then
+    scratch=$CFVL_SCRATCH
+    mkdir -p "$scratch"
+  else
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/cfvl-native-$arch.XXXXXX")
+  fi
+  echo "upgrade packages' scratch clones: $scratch"
 fi
 
 run 1 webrtc - "$repo/scripts/build-webrtc.sh" "$arch" ${webrtc_options[@]+"${webrtc_options[@]}"}
@@ -185,7 +196,7 @@ for distro in "${distros[@]}"; do
   export CFVL_EVIDENCE_DIR=$native/evidence/$distro
   [[ $dry_run == 1 ]] || mkdir -p "$CFVL_EVIDENCE_DIR"
   run 0 upgrade-deb "$distro" "$repo/scripts/make-upgrade-deb.sh" "$distro" "$arch" \
-    "$native/upgrade/$distro"
+    "$scratch/upgrade/$distro"
   if [[ $dry_run == 1 ]]; then
     upgrade="<the upgrade .deb, last line of upgrade-deb>"
   else

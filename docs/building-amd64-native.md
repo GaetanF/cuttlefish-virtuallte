@@ -82,8 +82,9 @@ committed. Then, in this order:
    `check-package.sh` (the file list, the licences, the SBOM), the
    embedded-library gate and lintian;
 5. for each release: the test upgrade package, made by
-   `scripts/make-upgrade-deb.sh` in a scratch clone under
-   `out/native-amd64/upgrade/<release>/` (a `+deb12u<n+1>` changelog entry
+   `scripts/make-upgrade-deb.sh` in a scratch clone outside the
+   repository, in `$CFVL_SCRATCH/upgrade/<release>/` or a new `mktemp -d`
+   directory the run names (a `+deb12u<n+1>` changelog entry
    committed in that clone only; never in this repository, never
    released), then `package-install-test.sh`, `lifecycle-test.sh` (with
    that upgrade package), `coexistence-test.sh`, `piuparts-test.sh` and
