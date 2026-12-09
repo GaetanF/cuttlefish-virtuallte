@@ -60,8 +60,8 @@ expected=(
 )
 for doc in README.md NOTICE UPSTREAM.md activation.md call-audio-state.md \
            compatibility.md farm.md instance-config-keys.md \
-           known-upstream-issues.md operations.md packaging.md sandbox.md \
-           webrtc-patch.md licenses.md build-info.txt webrtc-build-info.txt \
+           known-upstream-issues.md operations.md packaging.md redeploy.md \
+           sandbox.md webrtc-patch.md licenses.md build-info.txt webrtc-build-info.txt \
            copyright changelog.gz; do
   expected+=("usr/share/doc/cuttlefish-virtuallte/$doc f")
 done

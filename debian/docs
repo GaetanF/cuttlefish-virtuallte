@@ -10,5 +10,6 @@ docs/known-upstream-issues.md
 docs/licenses.md
 docs/operations.md
 docs/packaging.md
+docs/redeploy.md
 docs/sandbox.md
 docs/webrtc-patch.md

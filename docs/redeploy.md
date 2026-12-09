@@ -1,0 +1,290 @@
+# Redeploying a Cuttlefish host with VirtualLTE
+
+How to set up a Cuttlefish host that runs VirtualLTE instances, from a fresh
+Debian 12 (bookworm) or 13 (trixie) installation, with nothing built on the
+host: the official Cuttlefish packages and the Android images Cuttlefish
+fetches, VirtualLTE's `virtuallte` package, and this add-on's
+`cuttlefish-virtuallte` package.
+
+## What is supported
+
+**Nothing is qualified yet.** The packages are built and tested in
+containers (below), never on a real Cuttlefish host with KVM, a booted
+Android guest and a VirtualLTE modem. Until a combination is qualified in
+the lab:
+
+- every activation needs `--allow-unqualified-host`, and every start of a
+  VirtualLTE instance logs a WARNING with the host's binaries' SHA-256
+  ([compatibility.md](compatibility.md), "Until qualification");
+- use it in the lab only.
+
+| Debian | Arch | cuttlefish-base | Built | Tested | Qualified |
+|---|---|---|---|---|---|
+| 12 (bookworm) | arm64 | 1.57.15 | yes | in containers: install, reinstall, upgrade, rollback, remove, purge, under systemd; piuparts; a native and a VirtualLTE group side by side; no KVM, no guest, no modem | no |
+| 13 (trixie) | arm64 | 1.57.15 | yes | the same | no |
+| 12, 13 | amd64 | 1.57.15 | no: needs the native amd64 build host ([building-amd64-native.md](building-amd64-native.md)) | no | no |
+| any | any | 1.58, 1.59 or later | no | refused by the package's Depends; 1.59.3 differs ([compatibility.md](compatibility.md), "1.59.3") | no |
+
+**amd64.** No amd64 package exists yet. It is built on a dedicated native
+amd64 Debian host, never on the Cuttlefish host
+([building-amd64-native.md](building-amd64-native.md)); then this procedure
+applies unchanged with `amd64` in the file names.
+
+**Distribution.** The patched webRTC is compiled with NVIDIA's CUDA
+headers (it loads NVIDIA's libraries at run time when the host has them),
+as the official `cuttlefish-base` is ([licenses.md](licenses.md)). Whether
+the CUDA EULA allows redistributing a binary built that way is an open
+question: until it is answered, the packages stay in the lab and are not
+distributed beyond it.
+
+## 1. The host
+
+- Debian 12 or 13, amd64 or arm64, installed and up to date
+  (`apt update && apt full-upgrade`, then a reboot).
+- **KVM.** `ls -l /dev/kvm` must show a character device. On a VM, enable
+  nested virtualisation on its hypervisor. On arm64, the host CPU and
+  hypervisor must offer nested virtualisation to the VM.
+- **Landlock.** The modem's sandbox needs it: `landlock` must appear in
+  `/sys/kernel/security/lsm` (it does with Debian's own kernels). Otherwise
+  add `lsm=landlock,` before the listed modules on the kernel command line
+  ([sandbox.md](sandbox.md)).
+- Disk: the Android images of each instance take tens of gigabytes in the
+  user's home.
+
+## 2. The official Cuttlefish packages
+
+As root, the Cuttlefish APT repository and its signing key:
+
+```
+apt-get install -y ca-certificates curl gnupg
+install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://us-apt.pkg.dev/doc/repo-signing-key.gpg \
+  | gpg --dearmor -o /etc/apt/keyrings/cuttlefish.gpg
+echo "deb [signed-by=/etc/apt/keyrings/cuttlefish.gpg] https://us-apt.pkg.dev/projects/android-cuttlefish-artifacts android-cuttlefish main" \
+  > /etc/apt/sources.list.d/cuttlefish.list
+apt-get update
+apt-cache madison cuttlefish-base     # 1.57.15 must be listed
+```
+
+`android-cuttlefish` is the stable channel. Do not add the `-unstable` or
+`-nightly` channels: their builds are versioned `1.57~git…`, `1.59~git…`,
+which the add-on refuses (its Depends is `>= 1.57.15~, << 1.58~`).
+
+Install 1.57.15 exactly, and hold it there:
+
+```
+apt-get install -y cuttlefish-base=1.57.15 cuttlefish-user=1.57.15
+apt-mark hold cuttlefish-base cuttlefish-user
+```
+
+Without the hold, `apt full-upgrade` may remove `cuttlefish-virtuallte`
+to reach a newer Cuttlefish ([packaging.md](packaging.md), "Dependencies").
+Reboot once after this installation, as Cuttlefish's own instructions say
+(its udev rules and groups).
+
+## 3. VirtualLTE and the add-on
+
+Copy the packages to the host with their `SHA256SUMS` files, and check them
+before installing anything, in each directory that has a `SHA256SUMS`: the
+add-on's release directory (`out/release/<date>/`, or the lab's copy of it),
+and the top of VirtualLTE's lab release:
+
+```
+sha256sum -c SHA256SUMS                    # the add-on's release directory
+sha256sum -c --ignore-missing SHA256SUMS   # VirtualLTE's, if only part was copied
+```
+
+Every line must say `OK`. Then, with the packages for the host's Debian
+release and architecture (`deb12` for bookworm, `deb13` for trixie):
+
+```
+apt-get install -y \
+  ./virtuallte_<version>_<arch>.deb \
+  ./cuttlefish-virtuallte_<version>+deb12u<n>_<arch>.deb
+```
+
+Use `./` (or an absolute path): apt then installs the files and fetches
+their dependencies. `virtuallte-tools` is recommended; the `-dbgsym`
+packages are only for debugging. VirtualLTE's own configuration (its UE,
+`ue.conf`, the USB gadget) is VirtualLTE's documentation.
+
+The installation creates the system group `cuttlefish-virtuallte`, the
+runtime directory `/run/cuttlefish-virtuallte`, enables and runs
+`cuttlefish-virtuallte-sync.service`, and loads the udev rule for
+VirtualLTE's modem. It changes no file of the official packages. It
+prints a WARNING or a NOTE only when something needs the administrator
+([packaging.md](packaging.md), "The sync at installation").
+
+## 4. Users
+
+Each user who runs instances needs Cuttlefish's groups and the add-on's,
+then a new login:
+
+```
+adduser alice kvm
+adduser alice cvdnetwork
+adduser alice render
+adduser alice cuttlefish-virtuallte
+adduser alice audio        # call audio on an ALSA card (--audio-device)
+adduser alice virtuallte   # call audio on VirtualLTE's socket (--audio-socket)
+```
+
+## 5. Activation (administrator)
+
+Plug in (or start) the VirtualLTE UE. Its modem appears as
+`/dev/cuttlefish-virtuallte/<serial>`, `<serial>` being the UE's
+`[device] serial=`; its sound card in `/proc/asound/cards`. Then, as root,
+for instance 3 of user alice:
+
+```
+cvd-virtuallte activate 3 --user=alice \
+    --mbim-device=/dev/cuttlefish-virtuallte/<serial> \
+    --audio-device=hw:CARD=<card id>,DEV=0 \
+    --allow-unqualified-host
+cvd-virtuallte check
+```
+
+`--allow-unqualified-host` is needed until a host build is qualified
+(above). [operations.md](operations.md), "Activating an instance", gives
+every option (`--audio-socket` instead of `--audio-device`,
+`--sandbox=off`).
+
+**Two or more UEs.** Each UE needs its own serial: two with the same serial
+share one `/dev/cuttlefish-virtuallte/<serial>` link. Their sound cards are
+named `Modem`, `Modem_1`, … in the order they appear, which changes from
+boot to boot: give each card a fixed id with a local udev rule before
+activating with `--audio-device`, as in [operations.md](operations.md),
+"Call audio". That rule has not been tried on a device yet; check
+`/proc/asound/cards` after a re-plug and a reboot.
+
+## 6. Android images and the instance (user)
+
+As the user, the images and host package, with `cvd fetch` (the official
+`cvd`). The host package must be in a directory of its own:
+
+```
+cvd fetch --default_build=<branch>/<target> \
+    --target_directory=$HOME/fetched --target_subdirectory=images
+```
+
+The host package is then in `$HOME/fetched/host_tools`, the images in
+`$HOME/fetched/images` ([operations.md](operations.md), "Fetching"). Write
+`$HOME`, not `~`: the shell does not expand `~` after `=`, and
+`cvd-virtuallte` refuses it.
+
+Create the instance's group and start it:
+
+```
+cvd-virtuallte create 3 --host-tools=$HOME/fetched/host_tools \
+    --product-path=$HOME/fetched/images --nostart
+cvd-virtuallte start 3
+```
+
+(`create` without `--nostart` starts it too.) The group is named
+`virtuallte_3` and runs from a farm in
+`~/.local/share/cuttlefish-virtuallte/farms`. Native instances are made with
+`cvd` as usual, on instance numbers that are not activated; they never go
+through the add-on.
+
+## 7. Checks
+
+```
+cvd-virtuallte status                          # as the user
+dpkg -V cuttlefish-base cuttlefish-user virtuallte cuttlefish-virtuallte
+systemctl status cuttlefish-virtuallte-sync    # "status=0/SUCCESS"
+journalctl -u cuttlefish-virtuallte-sync -b
+```
+
+- `status`: the group's state, `farm verified`, the activation `synced`,
+  and for a running instance "instance locks: modem held, webRTC held".
+  "activated but running native" means the official modem runs instead of
+  ours: [operations.md](operations.md), "Troubleshooting".
+- `dpkg -V` prints nothing: no file of the four packages was changed.
+- The launcher's log (`cvd` shows its path) has the dispatcher's
+  unqualified-host WARNING at every start, until qualification.
+
+## 8. Upgrade and rollback
+
+Upgrade with the new package, checked as in step 3:
+
+```
+apt-get install -y ./cuttlefish-virtuallte_<new version>_<arch>.deb
+```
+
+Running instances keep running on the old binaries until stopped. If the
+administrator changed an activation of a running instance meanwhile, the
+installation still succeeds, with a WARNING ("status 2"): stop that
+instance, then `cvd-virtuallte sync`. Then each user recreates each
+VirtualLTE group, since farms are tied to the add-on's version (its disks
+and data are deleted):
+
+```
+cvd-virtuallte stop 3
+cvd-virtuallte remove 3
+cvd-virtuallte create 3 --host-tools=$HOME/fetched/host_tools \
+    --product-path=$HOME/fetched/images
+cvd-virtuallte gc
+```
+
+**Rollback** to the previous package: install it the same way, with
+`--allow-downgrades`:
+
+```
+apt-get install -y --allow-downgrades ./cuttlefish-virtuallte_<old version>_<arch>.deb
+```
+
+Farms made by that version verify again; groups made on the newer one must
+be recreated. Keep the previous release directory for that.
+
+An upgrade of `cuttlefish-base` (after `apt-mark unhold`, only to a
+version the add-on's Depends accepts) makes every farm stale as well:
+recreate the groups the same way ([operations.md](operations.md),
+"Upgrades").
+
+## 9. Removal
+
+Each user first removes their VirtualLTE groups and farms:
+
+```
+cvd-virtuallte remove 3
+cuttlefish-virtuallte-farm gc
+```
+
+Then root:
+
+```
+apt-get purge cuttlefish-virtuallte
+```
+
+`purge` also deletes the activation files and `/run/cuttlefish-virtuallte`,
+unless a VirtualLTE instance still runs: then it leaves both, with a
+WARNING. The `cuttlefish-virtuallte` group stays. Native instances and the
+official packages are not concerned. [packaging.md](packaging.md), "Install,
+upgrade, removal and purge with instances running", has every case.
+
+## Troubleshooting
+
+- A WARNING or NOTE during `apt-get install`: its text says what to do;
+  the meanings are in [packaging.md](packaging.md), "The sync at
+  installation".
+- An instance refuses to start: the message ends with `Fix: …`;
+  [operations.md](operations.md), "Troubleshooting".
+- "not a flag that run_cvd v1.57.15 passes": the host's Cuttlefish is not
+  1.57.15 ([compatibility.md](compatibility.md)).
+- The modem exits with SIGSYS: [sandbox.md](sandbox.md), or
+  `--sandbox=off` meanwhile.
+- No `/dev/cuttlefish-virtuallte/<serial>`: the UE is not plugged in, its
+  serial has characters other than `A-Z a-z 0-9 . _ -`, or it uses another
+  USB vendor/product id ([operations.md](operations.md), "The modem's
+  device").
+- Known upstream problems kept as they are: [known-upstream-issues.md](known-upstream-issues.md).
+
+## What was tested, and what not
+
+In Debian containers on an arm64 host, with the official 1.57.15 packages
+and VirtualLTE's lab package ([packaging.md](packaging.md), "Tests of the
+package"): install, reinstall, upgrade, rollback, remove and purge under
+systemd as PID 1, with a reboot; the same with a VirtualLTE modem process
+running; piuparts; a native and a VirtualLTE group side by side with the
+real `cvd`. Not tested: a real KVM boot of an Android guest, a real
+VirtualLTE modem or sound card, the udev rule on a device, amd64.

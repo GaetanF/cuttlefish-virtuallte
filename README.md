@@ -52,7 +52,8 @@ the network. amd64 is built on a dedicated native host with
 package, with the prebuilt webRTC, into `out/deb/<release>-<arch>/`
 (`docs/packaging.md`).
 
-Using it: `docs/operations.md`.
+Using it: `docs/operations.md`. Setting up a host from scratch with the
+packages: `docs/redeploy.md`.
 
 ## Status
 
