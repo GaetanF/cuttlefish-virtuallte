@@ -14,13 +14,17 @@
  * limitations under the License.
  */
 
-// cuttlefish-virtuallte-sync: makes the lock files match the activation
-// files (src/dispatch/sync.h, docs/activation.md). Root only; no arguments.
-// Prints what it did on stdout, each problem on stderr; exit status 1 when
-// there is any problem, 2 on a usage error.
+// cuttlefish-virtuallte-sync [--wait=<seconds>]: makes the lock files match
+// the activation files (src/dispatch/sync.h, docs/activation.md). Root
+// only. Prints what it did on stdout, each problem and warning on stderr.
+// Exit status: SyncStatus (0 done, 1 invalid activation, 2 blocked by a
+// running instance, 3 system error, 4 another sync kept running, 5 not
+// root), or 64 on a usage error.
 
 #include <cstdio>
+#include <cstdlib>
 #include <string>
+#include <string_view>
 
 #include "dispatch/host.h"
 #include "dispatch/locks.h"
@@ -30,30 +34,58 @@
 #include "dispatch/test_host.h"
 #endif
 
+namespace {
+
+constexpr int kUsage = 64;
+
+int Usage() {
+  std::fprintf(
+      stderr,
+      "usage: %s [--wait=<seconds>]\n"
+      "Creates, updates and removes the lock files under "
+      "/run/cuttlefish-virtuallte/locks to match the activation files "
+      "/etc/cuttlefish-virtuallte/instance-<N>.conf. Run as root.\n"
+      "  --wait=<seconds>  how long to wait for another sync (default 30)\n"
+      "Exit status: 0 done; 1 an activation file is invalid; 2 a running "
+      "instance blocks the change; 3 system error; 4 another sync kept "
+      "running; 5 not root (1-2, 4-5: nothing changed).\n",
+      cuttlefish::dispatch::kSyncToolName);
+  return kUsage;
+}
+
+}  // namespace
+
 int main(int argc, char** argv) {
   using cuttlefish::dispatch::kSyncToolName;
-  if (argc != 1) {
-    std::fprintf(stderr,
-                 "usage: %s\n"
-                 "Creates, updates and removes the lock files under "
-                 "/run/cuttlefish-virtuallte/locks to match the activation "
-                 "files /etc/cuttlefish-virtuallte/instance-<N>.conf. Run as "
-                 "root.\n",
-                 kSyncToolName);
-    (void)argv;
-    return 2;
+  cuttlefish::dispatch::SyncOptions options;
+  for (int i = 1; i < argc; ++i) {
+    const std::string_view arg(argv[i]);
+    constexpr std::string_view kWait = "--wait=";
+    if (arg.substr(0, kWait.size()) != kWait) {
+      return Usage();
+    }
+    const std::string value(arg.substr(kWait.size()));
+    char* end = nullptr;
+    const long seconds = std::strtol(value.c_str(), &end, 10);
+    if (value.empty() || *end != '\0' || seconds < 0 || seconds > 3600) {
+      return Usage();
+    }
+    options.wait_seconds = static_cast<int>(seconds);
   }
 #ifdef CFVL_DISPATCH_TEST_SEAMS
   const auto host = cuttlefish::dispatch::TestHostFromEnvironment();
 #else
   const auto host = cuttlefish::dispatch::ReleaseHost();
 #endif
-  const auto result = cuttlefish::dispatch::SyncLocks(host);
+  const auto result = cuttlefish::dispatch::SyncLocks(host, options);
   for (const std::string& change : result.changes) {
     std::printf("%s: %s\n", kSyncToolName, change.c_str());
+  }
+  for (const std::string& warning : result.warnings) {
+    std::fprintf(stderr, "%s: WARNING: %s\n", kSyncToolName, warning.c_str());
   }
   for (const std::string& problem : result.problems) {
     std::fprintf(stderr, "%s: ERROR: %s\n", kSyncToolName, problem.c_str());
   }
-  return result.problems.empty() ? 0 : 1;
+  return static_cast<int>(result.status);
 }

@@ -243,39 +243,61 @@ audio device or socket:
 The key of a value keeps `A`-`Z`, `a`-`z`, `0`-`9`, `.` and `-`, and writes
 every other byte as `_` and two hex digits (`cuttlefish-virtuallte/356938035643809`:
 `cuttlefish-virtuallte_2f356938035643809`), so two values never share a
-key; a key longer than 160 bytes is `sha256-<SHA-256 of the value>`.
+key; a key longer than 160 bytes is `_sha256-<SHA-256 of the value>`,
+which no value's key can be (`_` is always followed by two hex digits in
+one).
 
 ### Who makes them: cuttlefish-virtuallte-sync
 
-Lock files are **root's**. `cuttlefish-virtuallte-sync` (root only, no
-arguments; `SyncLocks()` in `src/dispatch/sync.h`) makes them match the
+Lock files are **root's**. `cuttlefish-virtuallte-sync [--wait=<seconds>]`
+(root only; `SyncLocks()` in `src/dispatch/sync.h`) makes them match the
 activation files. The management CLI runs it after every change, the
 package's postinst after installation, and a boot-time unit after
-tmpfiles.d has recreated `/run/cuttlefish-virtuallte/locks` (`/run` starts
-empty: until the sync has run, activated instances fail with "run
-cuttlefish-virtuallte-sync"). It:
+tmpfiles.d has recreated `/run/cuttlefish-virtuallte/locks` and before any
+instance starts (`/run` starts empty: until the sync has run, activated
+instances fail with "run cuttlefish-virtuallte-sync"). It:
 
-1. It checks every activation file with `ValidateActivations()` (below).
-   Any problem: it changes nothing and exits 1.
-2. For every activation it creates `instance-<N>.modem` and
-   `instance-<N>.webrtc` holding the file's SHA-256, and the device and audio
-   lock files, as `root:cuttlefish-virtuallte`, mode 0640. A lock file that
-   is not so (owner, group, mode, a link, more than one name) is replaced.
-3. An instance whose activation was added, changed or removed since the last
-   sync gets its instance lock files rewritten or removed. If one of them
-   **is held**, the instance runs: that is reported (exit 1) and **nothing
-   at all is changed**, for any instance. The running instance's new
-   activation is not applied, so the sync could not check the others
-   against what it actually runs (a new activation naming another name of
-   its device would pass).
-4. A lock file no activation names is removed, unless it is held (it is
-   then kept, and reported).
+1. Waits for any other sync, up to `--wait` seconds (30 by default). The
+   mutex is `locks/.sync-exclusive`, root's, mode 0600: no user can open it,
+   so no user can stall the sync through it.
+2. Reads every activation file **once** and checks them together with
+   `ValidateActivations()` (below): the SHA-256 it records is that of the
+   bytes it validated. Any problem: nothing changes.
+3. Opens and try-locks every lock file concerned **before changing
+   anything**. Only "absent" and "not a lock file" (a link, a socket,
+   anything but a regular file: nobody can hold those) are conclusions; any
+   other failure to open, stat, lock or read one (no descriptor left, no
+   memory, a refusal) leaves unknown whether an instance holds it, and
+   nothing changes.
+4. Refuses, changing nothing at all, when an instance whose activation was
+   added, changed or removed since the last sync holds one of its instance
+   lock files (it runs), or when a lock file that must be replaced is
+   held. The running instance's new activation is not applied, so the sync
+   could not check the others against what it actually runs (a new
+   activation naming another name of its device would pass).
+5. Then, for every activation, writes `instance-<N>.modem` and
+   `instance-<N>.webrtc` holding the file's SHA-256, and the device and
+   audio lock files, as `root:cuttlefish-virtuallte`, mode 0640, where they
+   are missing, different or not so (owner, group, mode, a link, more than
+   one name); removes the instance lock files of a removed activation; and
+   removes a lock file no activation names unless it is held (then kept,
+   and reported).
 
 Files are written whole and renamed into place, and a lock file is replaced
-or removed only while the sync holds its lock. One sync runs at a time (it
-locks the lock directory). It never changes an activation file. Exit status:
-0, or 1 with one `cuttlefish-virtuallte-sync: ERROR: <what>. Fix: <how>`
-line per problem on stderr; what it did is on stdout.
+or removed only while the sync holds its lock. It never changes an
+activation file. What it did is on stdout; each problem is one
+`cuttlefish-virtuallte-sync: ERROR: <what>. Fix: <how>` line on stderr, and
+an unknown file in `locks/` one `WARNING` line. Exit status:
+
+| Status | Meaning |
+|---|---|
+| 0 | done: the lock files match the activation files |
+| 1 | an activation file is invalid: nothing changed |
+| 2 | a running instance blocks the change: nothing changed |
+| 3 | system error (installation, directory, open, write): nothing changed, unless a write or removal itself failed (a dispatcher then refuses the instance whose lock files do not match; the next sync converges) |
+| 4 | another sync kept running past `--wait`: nothing changed |
+| 5 | not run as root: nothing changed |
+| 64 | usage error |
 
 ### How a dispatcher takes them
 
@@ -310,6 +332,12 @@ line per problem on stderr; what it did is on stdout.
   unprivileged member.
 - Users outside the group cannot open the lock files, nor reach
   `/run/cuttlefish-virtuallte`.
+- A group member **can deny service**: by holding an instance or a resource
+  lock file (or by running an instance), it keeps another instance from
+  starting, and a sync from applying a change that concerns it. The holder's
+  pid is reported. A member **cannot block or subvert the sync**: its mutex
+  is root's alone, and no lock file a member holds is ever replaced or
+  removed.
 
 ### What the locks do not see
 

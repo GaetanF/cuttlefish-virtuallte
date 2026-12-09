@@ -505,6 +505,11 @@ std::vector<int> ActivationInstances(const Host& host,
 }
 
 std::vector<std::string> ValidateActivations(const Host& host) {
+  return ValidateActivations(host, nullptr);
+}
+
+std::vector<std::string> ValidateActivations(
+    const Host& host, std::map<int, Activation>* activations) {
   std::vector<std::string> problems;
   const std::vector<int> instances = ActivationInstances(host, &problems);
 
@@ -520,6 +525,9 @@ std::vector<std::string> ValidateActivations(const Host& host) {
       continue;  // removed while listing
     }
     const Activation& a = **loaded;
+    if (activations != nullptr) {
+      activations->emplace(instance, a);
+    }
 
     if (host.user_info) {
       const UserInfo info = host.user_info(a.user);

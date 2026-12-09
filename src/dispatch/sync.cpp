@@ -20,6 +20,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -39,69 +40,119 @@ namespace cuttlefish::dispatch {
 namespace {
 
 constexpr std::string_view kTempPrefix = ".sync.";
+// The one-sync-at-a-time lock, in the root-only lock directory: mode 0600,
+// so no user can open it, let alone hold it.
+constexpr char kExclusiveName[] = ".sync-exclusive";
 
 std::string Errno(int error) { return std::strerror(error); }
 
-// A lock file this process has opened, and locked when it was free.
+std::string Again() {
+  return std::string(", then run ") + kSyncToolName + " again";
+}
+
+// A lock file as found, opened and try-locked.
 struct Opened {
   int fd = -1;
-  bool valid = false;  // IsLockFile
-  bool locked = false;
-  long holder = 0;     // when not locked: the holder's pid, if known
+  bool valid = false;   // IsLockFile
+  bool locked = false;  // this process holds it now
+  long holder = 0;      // when held by another: its pid, if known
   std::string content;
 };
 
-class LockDir {
- public:
-  LockDir(const Host& host, gid_t group, std::string path, SyncResult* result)
-      : host_(host), group_(group), path_(std::move(path)), result_(result) {}
+// nullopt: absent.
+using Found = std::optional<Opened>;
 
-  std::string Path(const std::string& name) const {
-    return path_ + "/" + name;
+class Sync {
+ public:
+  Sync(const Host& host, gid_t group, std::string locks, SyncResult* result)
+      : host_(host), group_(group), locks_(std::move(locks)), r_(result) {}
+
+  ~Sync() {
+    for (auto& [name, found] : found_) {
+      if (found && found->fd >= 0) {
+        close(found->fd);
+      }
+    }
   }
 
-  // Opens and tries to lock `name`: nullopt when it does not exist.
-  std::optional<Opened> Open(const std::string& name) {
+  std::string Path(const std::string& name) const {
+    return locks_ + "/" + name;
+  }
+
+  // Records a problem; the first one sets the status.
+  bool Fail(SyncStatus status, const std::string& problem) {
+    if (r_->problems.empty()) {
+      r_->status = status;
+    }
+    r_->problems.push_back(problem);
+    return false;
+  }
+
+  // Opens and try-locks `name`, once; the result is kept until the end.
+  // Only "absent" (ENOENT) and "not a lock file" (a link: ELOOP; a socket:
+  // ENXIO; anything but a regular file) are conclusions. Any other failure
+  // (no descriptor left, no memory, a refusal) says nothing about whether a
+  // running instance holds the file: it fails the sync.
+  bool Open(const std::string& name) {
+    if (found_.count(name) != 0) {
+      return true;
+    }
     const std::string path = Path(name);
     const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NOCTTY |
                                           O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) {
-      if (errno == ENOENT) {
-        return std::nullopt;
+      const int error = errno;
+      if (error == ENOENT) {
+        found_[name] = std::nullopt;
+        return true;
       }
-      // A link, a FIFO opened non-blocking, ...: invalid, and free to
-      // replace once checked again by Replace.
-      Opened opened;
-      opened.locked = true;
-      return opened;
+      if (error == ELOOP || error == ENXIO) {
+        // No dispatcher can open it either (O_NOFOLLOW), so none holds it.
+        Opened opened;
+        opened.locked = true;
+        found_[name] = opened;
+        return true;
+      }
+      return Fail(SyncStatus::kSystemError,
+                  path + " cannot be opened: " + Errno(error) +
+                      "; whether an instance holds it is unknown, so nothing "
+                      "was changed. Fix: correct the cause" + Again());
     }
     Opened opened;
     opened.fd = fd;
+    found_[name] = opened;
+    Opened& o = *found_[name];
     struct stat st {};
-    if (fstat(fd, &st) == 0) {
-      opened.valid = IsLockFile(host_, group_, st);
+    if (fstat(fd, &st) != 0) {
+      return Fail(SyncStatus::kSystemError,
+                  "cannot stat " + path + ": " + Errno(errno) +
+                      ". Fix: correct the cause" + Again());
     }
-    opened.locked = flock(fd, LOCK_EX | LOCK_NB) == 0;
-    if (!opened.locked) {
+    o.valid = IsLockFile(host_, group_, st);
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+      o.locked = true;
+    } else if (errno == EWOULDBLOCK) {
       const auto pid = LockHolder(host_, st.st_dev, st.st_ino);
-      opened.holder = pid && *pid > 0 ? *pid : 0;
+      o.holder = pid && *pid > 0 ? *pid : 0;
+    } else {
+      return Fail(SyncStatus::kSystemError,
+                  "cannot lock " + path + ": " + Errno(errno) +
+                      ". Fix: correct the cause" + Again());
     }
-    if (opened.valid) {
+    if (o.valid) {
       char buffer[128];
       const ssize_t n = pread(fd, buffer, sizeof(buffer), 0);
-      if (n > 0) {
-        opened.content.assign(buffer, static_cast<size_t>(n));
+      if (n < 0) {
+        return Fail(SyncStatus::kSystemError,
+                    "cannot read " + path + ": " + Errno(errno) +
+                        ". Fix: correct the cause" + Again());
       }
+      o.content.assign(buffer, static_cast<size_t>(n));
     }
-    return opened;
+    return true;
   }
 
-  static void Close(std::optional<Opened>& opened) {
-    if (opened && opened->fd >= 0) {
-      close(opened->fd);
-      opened->fd = -1;
-    }
-  }
+  const Found& Get(const std::string& name) const { return found_.at(name); }
 
   // Writes `name` with `content` as a lock file and renames it into place.
   bool Write(const std::string& name, const std::string& content) {
@@ -113,7 +164,9 @@ class LockDir {
         open(temp.c_str(),
              O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) {
-      return Fail("cannot create " + temp + ": " + Errno(errno));
+      return Fail(SyncStatus::kSystemError,
+                  "cannot create " + temp + ": " + Errno(errno) +
+                      ". Fix: correct the cause" + Again());
     }
     bool ok = fchown(fd, host_.run_owner, group_) == 0 &&
               fchmod(fd, kLockFileMode) == 0;
@@ -126,30 +179,31 @@ class LockDir {
     if (!ok || rename(temp.c_str(), Path(name).c_str()) != 0) {
       const int saved = ok ? errno : error;
       unlink(temp.c_str());
-      return Fail("cannot write the lock file " + Path(name) + ": " +
-                  Errno(saved));
+      return Fail(SyncStatus::kSystemError,
+                  "cannot write the lock file " + Path(name) + ": " +
+                      Errno(saved) +
+                      "; some lock files may already be changed, and a "
+                      "dispatcher refuses those that do not match. Fix: "
+                      "correct the cause" + Again());
     }
     return true;
   }
 
   bool Remove(const std::string& name) {
     if (unlink(Path(name).c_str()) != 0 && errno != ENOENT) {
-      return Fail("cannot remove the lock file " + Path(name) + ": " +
-                  Errno(errno));
+      return Fail(SyncStatus::kSystemError,
+                  "cannot remove the lock file " + Path(name) + ": " +
+                      Errno(errno) + ". Fix: correct the cause" + Again());
     }
     return true;
-  }
-
-  bool Fail(const std::string& problem) {
-    result_->problems.push_back(problem);
-    return false;
   }
 
  private:
   const Host& host_;
   gid_t group_;
-  std::string path_;
-  SyncResult* result_;
+  std::string locks_;
+  SyncResult* r_;
+  std::map<std::string, Found> found_;
 };
 
 // instance-<N>.modem or instance-<N>.webrtc: N, else 0.
@@ -180,114 +234,158 @@ std::string Who(const Opened& opened) {
                            : std::string("a running process");
 }
 
+// Takes the exclusive lock, waiting up to options.wait_seconds: its
+// descriptor, or -1 with the problem recorded.
+int TakeExclusive(const Host& host, const std::string& locks,
+                  const SyncOptions& options, Sync* sync) {
+  const std::string path = locks + "/" + kExclusiveName;
+  const int fd = open(path.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW |
+                                        O_CLOEXEC | O_NOCTTY | O_NONBLOCK,
+                      0600);
+  if (fd < 0) {
+    sync->Fail(SyncStatus::kSystemError,
+               "cannot open " + path + ": " + Errno(errno) +
+                   ". Fix: correct the cause" + Again());
+    return -1;
+  }
+  struct stat st {};
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+      st.st_uid != host.run_owner || fchmod(fd, 0600) != 0) {
+    close(fd);
+    sync->Fail(SyncStatus::kSystemError,
+               path + " is not a regular file of uid " +
+                   std::to_string(host.run_owner) + ". Fix: remove it" +
+                   Again());
+    return -1;
+  }
+  struct timespec start {};
+  clock_gettime(CLOCK_MONOTONIC, &start);
+  while (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+    const int error = errno;
+    if (error != EWOULDBLOCK) {
+      close(fd);
+      sync->Fail(SyncStatus::kSystemError,
+                 "cannot lock " + path + ": " + Errno(error) +
+                     ". Fix: correct the cause" + Again());
+      return -1;
+    }
+    struct timespec now {};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (now.tv_sec - start.tv_sec >= options.wait_seconds) {
+      const auto pid = LockHolder(host, st.st_dev, st.st_ino);
+      close(fd);
+      sync->Fail(SyncStatus::kBusy,
+                 "another " + std::string(kSyncToolName) +
+                     (pid && *pid > 0
+                          ? " (process " + std::to_string(*pid) + ")"
+                          : std::string()) +
+                     " has been running for " +
+                     std::to_string(options.wait_seconds) +
+                     " s; nothing was changed. Fix: wait for it to finish" +
+                     Again());
+      return -1;
+    }
+    const struct timespec pause = {0, 100 * 1000 * 1000};
+    nanosleep(&pause, nullptr);
+  }
+  return fd;
+}
+
 }  // namespace
 
-SyncResult SyncLocks(const Host& host) {
+SyncResult SyncLocks(const Host& host, const SyncOptions& options) {
   SyncResult result;
-  if (geteuid() != host.run_owner) {
-    result.problems.push_back(
-        std::string(kSyncToolName) + " must run as uid " +
-        std::to_string(host.run_owner) + " (root), not uid " +
-        std::to_string(geteuid()) + ": only root manages the lock files. "
-        "Fix: run it with sudo");
+  auto fail = [&result](SyncStatus status, const std::string& problem) {
+    result.status = status;
+    result.problems.push_back(problem);
     return result;
+  };
+  if (geteuid() != host.run_owner) {
+    return fail(SyncStatus::kNotRoot,
+                std::string(kSyncToolName) + " must run as uid " +
+                    std::to_string(host.run_owner) + " (root), not uid " +
+                    std::to_string(geteuid()) +
+                    ": only root manages the lock files. Fix: run it with "
+                    "sudo");
   }
   const auto group = host.group_id ? host.group_id() : std::nullopt;
   if (!group) {
-    result.problems.push_back(std::string("the group ") + kGroupName +
-                              " does not exist. Fix: reinstall "
-                              "cuttlefish-virtuallte, which creates it");
-    return result;
+    return fail(SyncStatus::kSystemError,
+                std::string("the group ") + kGroupName +
+                    " does not exist. Fix: reinstall cuttlefish-virtuallte, "
+                    "which creates it");
   }
   if (auto ok = CheckRunDir(host, *group); !ok) {
-    result.problems.push_back(ok.error());
-    return result;
+    return fail(SyncStatus::kSystemError, ok.error());
   }
-  auto locks_path = CheckLocksDir(host);
-  if (!locks_path) {
-    result.problems.push_back(locks_path.error());
-    return result;
+  auto locks = CheckLocksDir(host);
+  if (!locks) {
+    return fail(SyncStatus::kSystemError, locks.error());
   }
-  // One sync at a time.
-  const int dir_fd =
-      open(locks_path->c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if (dir_fd < 0 || flock(dir_fd, LOCK_EX | LOCK_NB) != 0) {
-    result.problems.push_back("another " + std::string(kSyncToolName) +
-                              " is running (" + *locks_path +
-                              " is locked). Fix: wait for it, then run it "
-                              "again");
-    if (dir_fd >= 0) {
-      close(dir_fd);
-    }
-    return result;
-  }
-
   if (auto ok = CheckEtcDir(host); !ok) {
-    result.problems.push_back(ok.error());
-    close(dir_fd);
-    return result;
-  }
-  std::vector<std::string> invalid = ValidateActivations(host);
-  if (!invalid.empty()) {
-    result.problems = std::move(invalid);
-    result.problems.push_back(
-        "no lock file was changed. Fix: correct the activation files above, "
-        "then run " + std::string(kSyncToolName) + " again");
-    close(dir_fd);
-    return result;
-  }
-  std::map<int, Activation> activations;
-  {
-    std::vector<std::string> ignored;
-    for (int instance : ActivationInstances(host, &ignored)) {
-      auto loaded = LoadActivation(host, instance);
-      if (!loaded || !loaded->has_value()) {
-        result.problems.push_back(
-            loaded ? ActivationPath(host, instance) + " disappeared during "
-                     "the sync. Fix: run " + std::string(kSyncToolName) +
-                     " again"
-                   : loaded.error());
-        continue;
-      }
-      activations.emplace(instance, std::move(**loaded));
-    }
-    if (!result.problems.empty()) {
-      close(dir_fd);
-      return result;
-    }
+    return fail(SyncStatus::kSystemError, ok.error());
   }
 
-  LockDir dir(host, *group, *locks_path, &result);
+  Sync sync(host, *group, *locks, &result);
+  const int exclusive = TakeExclusive(host, *locks, options, &sync);
+  if (exclusive < 0) {
+    return result;
+  }
+  struct Closer {
+    int fd;
+    ~Closer() { close(fd); }
+  } closer{exclusive};
+
+  // Every activation, read once: what is recorded is what was validated.
+  std::map<int, Activation> activations;
+  if (std::vector<std::string> invalid =
+          ValidateActivations(host, &activations);
+      !invalid.empty()) {
+    for (const std::string& problem : invalid) {
+      sync.Fail(SyncStatus::kInvalid, problem);
+    }
+    sync.Fail(SyncStatus::kInvalid,
+              "no lock file was changed. Fix: correct the activation files "
+              "above" + Again());
+    return result;
+  }
 
   // What is there.
   std::set<std::string> existing;
-  if (DIR* d = opendir(locks_path->c_str())) {
-    while (const struct dirent* entry = readdir(d)) {
-      const std::string name = entry->d_name;
-      if (name == "." || name == "..") {
-        continue;
-      }
-      if (name.rfind(kTempPrefix, 0) == 0) {
-        dir.Remove(name);  // left by an interrupted sync
-        continue;
-      }
-      if (InstanceOfLockName(name) == 0 && !IsResourceLockName(name)) {
-        result.problems.push_back(
-            dir.Path(name) + " is not a lock file of cuttlefish-virtuallte; "
-            "it was left alone. Fix: remove it");
-        continue;
-      }
+  std::vector<std::string> leftovers;
+  DIR* d = opendir(locks->c_str());
+  if (d == nullptr) {
+    sync.Fail(SyncStatus::kSystemError,
+              *locks + " cannot be listed: " + Errno(errno) +
+                  ". Fix: correct the cause" + Again());
+    return result;
+  }
+  errno = 0;
+  while (const struct dirent* entry = readdir(d)) {
+    const std::string name = entry->d_name;
+    if (name == "." || name == ".." || name == kExclusiveName) {
+      continue;
+    }
+    if (name.rfind(kTempPrefix, 0) == 0) {
+      leftovers.push_back(name);  // left by an interrupted sync
+    } else if (InstanceOfLockName(name) == 0 && !IsResourceLockName(name)) {
+      result.warnings.push_back(sync.Path(name) +
+                                " is not a lock file of cuttlefish-virtuallte; "
+                                "it was left alone. Fix: remove it");
+    } else {
       existing.insert(name);
     }
-    closedir(d);
-  } else {
-    result.problems.push_back(*locks_path + ": cannot be listed: " +
-                              Errno(errno));
-    close(dir_fd);
+  }
+  const int list_error = errno;
+  closedir(d);
+  if (list_error != 0) {
+    sync.Fail(SyncStatus::kSystemError,
+              *locks + " cannot be listed: " + Errno(list_error) +
+                  ". Fix: correct the cause" + Again());
     return result;
   }
 
-  // Instance lock files: they record the activation they were made for.
+  // Everything concerned is opened and try-locked before anything changes.
   std::set<int> instances;
   for (const auto& [instance, a] : activations) {
     instances.insert(instance);
@@ -297,141 +395,137 @@ SyncResult SyncLocks(const Host& host) {
       instances.insert(instance);
     }
   }
-  // First every instance's state: a pending change of a running instance
-  // stops the whole sync, as an invalid activation does. Its new activation
-  // is not applied, so the files of the other instances and the resources
-  // cannot be checked against what it actually runs.
-  struct Pending {
-    int instance = 0;
-    std::optional<std::string> want;
-    std::optional<Opened> opened[2];
-  };
-  std::vector<Pending> pending;
-  std::set<std::string> keep;  // existing files not to remove as stale
-  bool refused = false;
-  for (int instance : instances) {
-    const auto it = activations.find(instance);
-    Pending p;
-    p.instance = instance;
-    if (it != activations.end()) {
-      p.want = it->second.sha256 + "\n";
-    }
-    p.opened[0] = dir.Open(InstanceLockName(instance, true));
-    p.opened[1] = dir.Open(InstanceLockName(instance, false));
-    bool current = true;
-    for (const auto& o : p.opened) {
-      current = current && (p.want ? o && o->valid && o->content == *p.want
-                                   : !o.has_value());
-    }
-    if (current) {
-      for (auto& o : p.opened) {
-        LockDir::Close(o);
-      }
-      keep.insert(InstanceLockName(instance, true));
-      keep.insert(InstanceLockName(instance, false));
-      continue;
-    }
-    const Opened* held = nullptr;
-    for (const auto& o : p.opened) {
-      if (o && !o->locked) {
-        held = &*o;
-      }
-    }
-    if (held != nullptr) {
-      const char* change = !p.want ? "removed"
-                           : p.opened[0] || p.opened[1] ? "changed"
-                                                        : "added";
-      result.problems.push_back(
-          "instance " + std::to_string(instance) + " runs (" + Who(*held) +
-          " holds its lock): " + ActivationPath(host, instance) + " was " +
-          change + " since the last sync, and cannot be applied while the "
-          "instance runs. Fix: stop instance " + std::to_string(instance) +
-          ", then run " + kSyncToolName + " again");
-      refused = true;
-    }
-    pending.push_back(std::move(p));
-  }
-  if (refused) {
-    for (auto& p : pending) {
-      for (auto& o : p.opened) {
-        LockDir::Close(o);
-      }
-    }
-    result.problems.push_back("no lock file was changed. Fix: stop the "
-                              "instances above, then run " +
-                              std::string(kSyncToolName) + " again");
-    close(dir_fd);
-    return result;
-  }
-  // No instance with a pending change runs: apply them, each while its
-  // existing instance lock files are held here.
-  for (auto& p : pending) {
-    const std::string names[2] = {InstanceLockName(p.instance, true),
-                                  InstanceLockName(p.instance, false)};
-    const std::string path = ActivationPath(host, p.instance);
-    bool ok = true;
-    for (const auto& name : names) {
-      ok = (p.want ? dir.Write(name, *p.want) : dir.Remove(name)) && ok;
-      if (p.want) {
-        keep.insert(name);
-      }
-    }
-    if (ok) {
-      result.changes.push_back(
-          "instance " + std::to_string(p.instance) +
-          (p.want ? ": recorded " + path + " (SHA-256 " +
-                        p.want->substr(0, p.want->size() - 1) + ")"
-                  : std::string(": removed its lock files (no activation)")));
-    }
-    for (auto& o : p.opened) {
-      LockDir::Close(o);
-    }
-  }
-
-  // Resource lock files: present and as the sync tool makes them.
   std::set<std::string> resources;
   for (const auto& [instance, a] : activations) {
     resources.insert(MbimLockName(host, a));
     resources.insert(AudioLockName(a));
   }
+  for (int instance : instances) {
+    for (bool modem : {true, false}) {
+      if (!sync.Open(InstanceLockName(instance, modem))) {
+        return result;
+      }
+    }
+  }
   for (const std::string& name : resources) {
-    keep.insert(name);
-    std::optional<Opened> opened = dir.Open(name);
-    if (opened && opened->valid) {
-      LockDir::Close(opened);
-      continue;
+    if (!sync.Open(name)) {
+      return result;
     }
-    if (opened && !opened->locked) {
-      result.problems.push_back(dir.Path(name) + " is not as " +
-                                kSyncToolName + " makes it, and " +
-                                Who(*opened) + " holds it. Fix: stop that "
-                                "instance, then run " + kSyncToolName +
-                                " again");
-    } else if (dir.Write(name, "")) {
-      result.changes.push_back((opened ? "replaced " : "created ") +
-                               dir.Path(name));
+  }
+  for (const std::string& name : existing) {
+    if (!sync.Open(name)) {
+      return result;
     }
-    LockDir::Close(opened);
   }
 
-  // Lock files no activation names.
-  for (const std::string& name : existing) {
-    if (keep.count(name) != 0) {
+  // Decide. A running instance whose activation changed, or a held lock
+  // file that is not as it must be, blocks everything: the running
+  // instance's new activation is not applied, so the others could not be
+  // checked against what it actually uses.
+  struct Pending {
+    int instance;
+    std::optional<std::string> want;
+  };
+  std::vector<Pending> pending;
+  for (int instance : instances) {
+    const auto it = activations.find(instance);
+    const std::optional<std::string> want =
+        it == activations.end() ? std::nullopt
+                                : std::optional(it->second.sha256 + "\n");
+    const Found& modem = sync.Get(InstanceLockName(instance, true));
+    const Found& webrtc = sync.Get(InstanceLockName(instance, false));
+    bool current = true;
+    for (const Found* f : {&modem, &webrtc}) {
+      current = current && (want ? *f && (*f)->valid && (*f)->content == *want
+                                 : !f->has_value());
+    }
+    if (current) {
       continue;
     }
-    std::optional<Opened> opened = dir.Open(name);
-    if (opened && !opened->locked) {
-      result.changes.push_back("kept " + dir.Path(name) + ": no activation "
-                               "names it, but " + Who(*opened) +
+    const Opened* held = nullptr;
+    for (const Found* f : {&modem, &webrtc}) {
+      if (*f && !(*f)->locked) {
+        held = &**f;
+      }
+    }
+    if (held != nullptr) {
+      const char* change = !want ? "removed"
+                           : modem || webrtc ? "changed"
+                                             : "added";
+      sync.Fail(SyncStatus::kBlocked,
+                "instance " + std::to_string(instance) + " runs (" +
+                    Who(*held) + " holds its lock): " +
+                    ActivationPath(host, instance) + " was " + change +
+                    " since the last sync, and cannot be applied while the "
+                    "instance runs. Fix: stop instance " +
+                    std::to_string(instance) + Again());
+    }
+    pending.push_back({instance, want});
+  }
+  for (const std::string& name : resources) {
+    const Found& f = sync.Get(name);
+    if (f && !f->valid && !f->locked) {
+      sync.Fail(SyncStatus::kBlocked,
+                sync.Path(name) + " is not as " + kSyncToolName +
+                    " makes it, and " + Who(*f) +
+                    " holds it. Fix: stop that instance" + Again());
+    }
+  }
+  if (!result.problems.empty()) {
+    sync.Fail(SyncStatus::kBlocked,
+              "no lock file was changed. Fix: stop the instances above" +
+                  Again());
+    return result;
+  }
+
+  // Apply.
+  for (const std::string& name : leftovers) {
+    if (!sync.Remove(name)) {
+      return result;
+    }
+  }
+  for (const Pending& p : pending) {
+    const std::string path = ActivationPath(host, p.instance);
+    for (bool modem : {true, false}) {
+      const std::string name = InstanceLockName(p.instance, modem);
+      if (!(p.want ? sync.Write(name, *p.want) : sync.Remove(name))) {
+        return result;
+      }
+    }
+    result.changes.push_back(
+        "instance " + std::to_string(p.instance) +
+        (p.want ? ": recorded " + path + " (SHA-256 " +
+                      p.want->substr(0, p.want->size() - 1) + ")"
+                : std::string(": removed its lock files (no activation)")));
+  }
+  for (const std::string& name : resources) {
+    const Found& f = sync.Get(name);
+    if (f && f->valid) {
+      continue;
+    }
+    if (!sync.Write(name, "")) {
+      return result;
+    }
+    result.changes.push_back((f ? "replaced " : "created ") + sync.Path(name));
+  }
+  for (const std::string& name : existing) {
+    if (resources.count(name) != 0 || InstanceOfLockName(name) != 0) {
+      continue;  // instance lock files are handled above
+    }
+    const Found& f = sync.Get(name);
+    if (f && !f->locked) {
+      result.changes.push_back("kept " + sync.Path(name) +
+                               ": no activation names it, but " + Who(*f) +
                                " holds it; run " + kSyncToolName +
                                " again once it stops");
-    } else if (opened && dir.Remove(name)) {
-      result.changes.push_back("removed " + dir.Path(name) +
+    } else if (f) {
+      if (!sync.Remove(name)) {
+        return result;
+      }
+      result.changes.push_back("removed " + sync.Path(name) +
                                ": no activation names it");
     }
-    LockDir::Close(opened);
   }
-  close(dir_fd);
   return result;
 }
 

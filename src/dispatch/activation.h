@@ -18,6 +18,7 @@
 
 #include <sys/types.h>
 
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -96,5 +97,9 @@ std::vector<int> ActivationInstances(const Host& host,
 // same audio socket. Returns one message per problem, empty when all is
 // well.
 std::vector<std::string> ValidateActivations(const Host& host);
+// The same, also giving every activation it loaded and checked, by instance:
+// each file is read once, so what the caller uses is what was validated.
+std::vector<std::string> ValidateActivations(
+    const Host& host, std::map<int, Activation>* activations);
 
 }  // namespace cuttlefish::dispatch

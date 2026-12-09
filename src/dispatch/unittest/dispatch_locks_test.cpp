@@ -21,16 +21,20 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <iostream>
 #include <optional>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -98,7 +102,9 @@ class LocksTest : public ::testing::Test {
   std::set<std::string> LockFiles() {
     std::set<std::string> names;
     for (const auto& entry : std::filesystem::directory_iterator(Locks())) {
-      names.insert(entry.path().filename());
+      if (entry.path().filename() != ".sync-exclusive") {  // the sync's own
+        names.insert(entry.path().filename());
+      }
     }
     return names;
   }
@@ -337,6 +343,59 @@ TEST_F(LocksTest, PendingChangeOfARunningInstanceChangesNothingAtAll) {
   close(held);
 }
 
+// The review's probe: the sync run with few descriptors while a running
+// instance holds its lock and its activation was removed. Whatever open
+// fails for lack of descriptors, the held lock files must stay, and the sync
+// must report a problem.
+TEST_F(LocksTest, OpenErrorsNeverMakeAHeldLockLookFree) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  ASSERT_TRUE(Sync().problems.empty());
+  const int held = Hold("instance-1.webrtc");
+  std::filesystem::remove(ActivationPath(host_, 1));
+  for (rlim_t limit = 4; limit <= 32; ++limit) {
+    const pid_t pid = fork();
+    if (pid == 0) {
+      for (int fd = 3; fd < 1024; ++fd) {
+        close(fd);  // the parent's lock stays: it has its own copy
+      }
+      const struct rlimit rl = {limit, limit};
+      if (setrlimit(RLIMIT_NOFILE, &rl) != 0) {
+        _exit(100);
+      }
+      const SyncResult r = SyncLocks(host_);
+      const bool kept =
+          std::filesystem::exists(Lock("instance-1.modem")) &&
+          std::filesystem::exists(Lock("instance-1.webrtc")) &&
+          std::filesystem::exists(Lock("mbim-cuttlefish-virtuallte_2fA"));
+      _exit(kept && !r.problems.empty() ? 0 : 1);
+    }
+    int status = 0;
+    ASSERT_EQ(waitpid(pid, &status, 0), pid);
+    ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0)
+        << "RLIMIT_NOFILE " << limit << ": exit " << WEXITSTATUS(status);
+  }
+  close(held);
+}
+
+// An open refused for another reason (here, permission) is not "free".
+TEST_F(LocksTest, UnopenableHeldLockIsNotReplaced) {
+  if (geteuid() == 0) {
+    GTEST_SKIP() << "root opens a file of mode 0000";
+  }
+  Activate(1, "A", "audio_device=hw:2,0");
+  ASSERT_TRUE(Sync().problems.empty());
+  const int held = Hold("instance-1.webrtc");
+  ASSERT_EQ(chmod(Lock("instance-1.webrtc").c_str(), 0), 0);
+  std::filesystem::remove(ActivationPath(host_, 1));
+  SyncResult r = Sync();
+  EXPECT_EQ(r.status, SyncStatus::kSystemError);
+  EXPECT_TRUE(Contains(r.problems, {Lock("instance-1.webrtc"),
+                                    "cannot be opened", "nothing was changed"}));
+  EXPECT_EQ(LockFiles().count("instance-1.webrtc"), 1u);
+  EXPECT_EQ(LockFiles().count("instance-1.modem"), 1u);
+  close(held);
+}
+
 TEST_F(LocksTest, AddedActivationOverStaleHeldLocksIsRefused) {
   // Instance 1's lock files outlived its activation because they were held.
   Activate(1, "A", "audio_device=hw:2,0");
@@ -378,7 +437,8 @@ TEST_F(LocksTest, BrokenLockFilesAreReplacedAndStrangersReported) {
   WriteFile(Lock(".sync.1.instance-1.modem"), "left by a crash");
   WriteFile(Lock("README"), "?");
   SyncResult r = Sync();
-  EXPECT_TRUE(Contains(r.problems, {Lock("README"), "left alone"}));
+  EXPECT_TRUE(r.problems.empty());
+  EXPECT_TRUE(Contains(r.warnings, {Lock("README"), "left alone"}));
   EXPECT_TRUE(Contains(r.changes, {"replaced", "audio-alsa-2"}));
   struct stat st {};
   ASSERT_EQ(lstat(Lock("audio-alsa-2").c_str(), &st), 0);
@@ -389,14 +449,68 @@ TEST_F(LocksTest, BrokenLockFilesAreReplacedAndStrangersReported) {
   EXPECT_EQ(LockFiles().count(".sync.1.instance-1.modem"), 0u);
 }
 
-TEST_F(LocksTest, OneSyncAtATime) {
+TEST_F(LocksTest, OneSyncAtATimeTheSecondWaits) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  ASSERT_TRUE(Sync().problems.empty());  // creates .sync-exclusive
+  const std::string exclusive = Lock(".sync-exclusive");
+  struct stat st {};
+  ASSERT_EQ(lstat(exclusive.c_str(), &st), 0);
+  EXPECT_EQ(st.st_mode & 07777, 0600u);
+  EXPECT_EQ(st.st_uid, host_.run_owner);
+
+  // Held for longer than the wait: kBusy, nothing changed.
+  const int fd = open(exclusive.c_str(), O_RDONLY | O_CLOEXEC);
+  ASSERT_GE(fd, 0);
+  ASSERT_EQ(flock(fd, LOCK_EX | LOCK_NB), 0);
+  Activate(2, "B", Socket("two"));
+  SyncOptions options;
+  options.wait_seconds = 1;
+  SyncResult r = SyncLocks(host_, options);
+  EXPECT_EQ(r.status, SyncStatus::kBusy);
+  EXPECT_TRUE(Contains(r.problems, {"another cuttlefish-virtuallte-sync",
+                                    "process " + std::to_string(getpid()),
+                                    "nothing was changed"}));
+  EXPECT_EQ(LockFiles().count("instance-2.modem"), 0u);
+
+  // Released while it waits: it goes on.
+  std::thread release([fd] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    close(fd);
+  });
+  options.wait_seconds = 10;
+  r = SyncLocks(host_, options);
+  release.join();
+  EXPECT_EQ(r.status, SyncStatus::kDone);
+  EXPECT_EQ(LockFiles().count("instance-2.modem"), 1u);
+}
+
+TEST_F(LocksTest, NoUserLockBlocksTheSync) {
+  // The lock directory itself is no longer the sync's mutex: holding it
+  // stops nothing.
   Activate(1, "A", "audio_device=hw:2,0");
   const int fd = open(Locks().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   ASSERT_GE(fd, 0);
   ASSERT_EQ(flock(fd, LOCK_EX | LOCK_NB), 0);
-  EXPECT_TRUE(Contains(SyncLocks(host_).problems, {"another", "is running"}));
+  EXPECT_EQ(Sync().status, SyncStatus::kDone);
   close(fd);
-  EXPECT_TRUE(Sync().problems.empty());
+}
+
+TEST_F(LocksTest, StatusOfEachOutcome) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  EXPECT_EQ(Sync().status, SyncStatus::kDone);
+  WriteFile(ActivationPath(host_, 2), "user=tester\nbogus=1\n");
+  EXPECT_EQ(Sync().status, SyncStatus::kInvalid);
+  std::filesystem::remove(ActivationPath(host_, 2));
+  const int held = Hold("instance-1.modem");
+  Activate(1, "B", "audio_device=hw:2,0");
+  EXPECT_EQ(Sync().status, SyncStatus::kBlocked);
+  close(held);
+  EXPECT_EQ(Sync().status, SyncStatus::kDone);
+  Host other = host_;
+  other.run_owner = geteuid() + 1;
+  EXPECT_EQ(SyncLocks(other).status, SyncStatus::kNotRoot);
+  ASSERT_EQ(chmod(Locks().c_str(), 0700), 0);
+  EXPECT_EQ(Sync().status, SyncStatus::kSystemError);
 }
 
 // ------------------------------------------------------------ Acquire

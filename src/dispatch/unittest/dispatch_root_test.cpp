@@ -124,6 +124,13 @@ TEST_F(RootTest, SyncMakesRootOwnedLockFiles) {
   for (const auto& entry : std::filesystem::directory_iterator(Locks())) {
     struct stat st {};
     ASSERT_EQ(lstat(entry.path().c_str(), &st), 0);
+    if (entry.path().filename() == ".sync-exclusive") {
+      // The sync's own mutex: root's alone, no user can open it.
+      EXPECT_EQ(st.st_uid, 0u);
+      EXPECT_EQ(st.st_gid, 0u);
+      EXPECT_EQ(st.st_mode & 07777, 0600u);
+      continue;
+    }
     EXPECT_EQ(st.st_uid, 0u) << entry.path();
     EXPECT_EQ(st.st_gid, kGroup) << entry.path();
     EXPECT_EQ(st.st_mode & 07777, 0640u) << entry.path();
@@ -156,6 +163,11 @@ TEST_F(RootTest, GroupMemberLocksButCannotRemoveReplaceOrCreate) {
       return 7;
     }
     if (rmdir(Locks().c_str()) == 0) return 8;
+    // The sync's mutex is out of reach.
+    if (open((Locks() + "/.sync-exclusive").c_str(), O_RDONLY) >= 0 ||
+        errno != EACCES) {
+      return 10;
+    }
     // The run directory is sticky and root's: no user replaces its entries.
     return 0;
   });
@@ -227,6 +239,41 @@ TEST_F(RootTest, SyncLeavesARunningMembersInstanceAlone) {
   EXPECT_NE(ReadFile(Lock("instance-1.modem")), recorded);
 }
 
+// What a member can lock (the lock directory, any lock file) does not
+// stall the sync.
+TEST_F(RootTest, MemberHoldingTheLockDirDoesNotBlockTheSync) {
+  ASSERT_TRUE(SyncLocks(host_).problems.empty());
+  int ready[2];
+  int release[2];
+  ASSERT_EQ(pipe(ready), 0);
+  ASSERT_EQ(pipe(release), 0);
+  const pid_t pid = fork();
+  if (pid == 0) {
+    const gid_t groups[] = {kGroup};
+    if (setgroups(1, groups) != 0 ||
+        setresgid(kUserGroup, kUserGroup, kUserGroup) != 0 ||
+        setresuid(kUser, kUser, kUser) != 0) {
+      _exit(100);
+    }
+    const int fd = open(Locks().c_str(), O_RDONLY | O_DIRECTORY);
+    const char c = fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0 ? 'y' : 'n';
+    (void)!write(ready[1], &c, 1);
+    char wait;
+    (void)!read(release[0], &wait, 1);
+    _exit(0);
+  }
+  char c = 0;
+  ASSERT_EQ(read(ready[0], &c, 1), 1);
+  ASSERT_EQ(c, 'y');
+  SyncOptions options;
+  options.wait_seconds = 1;
+  SyncResult r = SyncLocks(host_, options);
+  EXPECT_EQ(r.status, SyncStatus::kDone) << ::testing::PrintToString(r.problems);
+  (void)!write(release[1], "x", 1);
+  int status = 0;
+  waitpid(pid, &status, 0);
+}
+
 // The tool itself (its test build, for the paths): root only.
 TEST_F(RootTest, SyncToolRunsOnlyAsRoot) {
   const std::string env =
@@ -244,7 +291,7 @@ TEST_F(RootTest, SyncToolRunsOnlyAsRoot) {
     const int s = std::system(command.c_str());
     return WIFEXITED(s) ? WEXITSTATUS(s) : 99;
   });
-  EXPECT_EQ(status, 1);
+  EXPECT_EQ(status, 5);
   EXPECT_NE(ReadFile(out).find("must run as uid 0 (root), not uid 65534"),
             std::string::npos)
       << ReadFile(out);
