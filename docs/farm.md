@@ -771,9 +771,12 @@ What the management CLI and the package must do.
      tools only: `cvd fetch` with a separate host tools target, not the
      directory that also holds the images, which `create` would hash and
      link too;
-  3. `cvd create --host_path="$farm" --product_path=… --instance_nums=<N>
-     --enable_audio=true --modem_simulator_count=1 …`;
-  4. release the lock.
+  3. `cvd --group_name=virtuallte_<N> create --nostart --host_path="$farm"
+     --product_path=… --instance_nums=<N>`;
+  4. release the lock;
+  5. start it as below: `cvd --group_name=virtuallte_<N> start
+     --enable_audio=true --modem_simulator_count=1 …`, which passes these
+     flags on to the launcher.
 
   `cvd create` accepts `--host_path` and `--start`/`--nostart`
   (`create.cpp:498-514`).

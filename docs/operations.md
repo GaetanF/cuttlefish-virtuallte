@@ -40,8 +40,9 @@ emulated modem by what VirtualLTE puts in its USB descriptor (vendor
 `0100`) and, for its `cdc-wdm` node:
 
 - links `/dev/cuttlefish-virtuallte/<serial>` to it, `<serial>` being the
-  UE's `[device] serial=` (characters that cannot be in a file name become
-  `_`). This is the path to give `--mbim-device`;
+  UE's `[device] serial=`. This is the path to give `--mbim-device`. A
+  serial that is `.` or `..`, or holds `/` or a space, is ignored by the
+  rule: give the UE a plain serial;
 - gives it to the group `cuttlefish-virtuallte`, mode `0660`;
 - tells ModemManager to leave the whole device alone;
 - starts `cuttlefish-virtuallte-sync.service` (without waiting).
@@ -289,7 +290,9 @@ second pass of `scripts/test.sh`. `src/cli/unittest/fleet-1.57.15.json` is
 runs the release binaries with the official cuttlefish-base and
 cuttlefish-user 1.57.15 in a throw-away container (network needed for apt):
 activate as root, create, status, the refusals, start up to the official
-`assemble_cvd` (no images, no KVM), a stale farm after reinstalling
+`assemble_cvd` (no images, no KVM), the flags `cvd start` passes to the
+launcher (a host package without the substitution marker keeps its own
+`cvd_internal_start`, a stand-in that logs them), a stale farm after reinstalling
 cuttlefish-base, remove and gc, deactivate. Results go to
 `out/cli-it-<release>-<arch>/`.
 
