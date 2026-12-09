@@ -25,7 +25,8 @@ locks_held() {
 	[ -d "$LOCKS" ] || return 1
 	for f in "$LOCKS"/* "$LOCKS"/.[!.]*; do
 		[ -f "$f" ] && [ ! -L "$f" ] || continue
-		flock --nonblock --exclusive "$f" true 2>/dev/null || return 0
+		# Opened read-only: flock(1) on a path would create it.
+		( flock --nonblock --exclusive 9 ) 9<"$f" 2>/dev/null || return 0
 	done
 	return 1
 }

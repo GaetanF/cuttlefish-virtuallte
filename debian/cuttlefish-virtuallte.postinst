@@ -52,9 +52,9 @@ reload_udev() {
 	# devices the rule is about.
 	if [ -S /run/udev/control ] && command -v udevadm >/dev/null 2>&1; then
 		udevadm control --reload || true
-		udevadm trigger --action=add --subsystem-match=usbmisc \
+		udevadm trigger --action=change --subsystem-match=usbmisc \
 			--sysname-match='cdc-wdm*' || true
-		udevadm trigger --action=add --subsystem-match=usb \
+		udevadm trigger --action=change --subsystem-match=usb \
 			--attr-match=idVendor=2c7c --attr-match=idProduct=0800 \
 			--attr-match=product='Virtual MBIM Modem' || true
 	fi
@@ -71,6 +71,11 @@ enable_unit() {
 	fi
 }
 
+# When the unit's program last started (monotonic microseconds, 0: never).
+started_at() {
+	systemctl show --property=ExecMainStartTimestampMonotonic --value "$UNIT" 2>/dev/null || true
+}
+
 # Under systemd, through the unit (its sandbox and its journal); without
 # systemd as init (a container, a chroot), the program itself, as the unit
 # would run it.
@@ -80,15 +85,25 @@ run_sync() {
 	if [ -d /run/systemd/system ]; then
 		details="'journalctl -u $UNIT' shows its messages"
 		systemctl --system daemon-reload >/dev/null || true
+		before=$(started_at)
 		deb-systemd-invoke start "$UNIT" >/dev/null || status=$?
-		if [ "$status" -ne 0 ]; then
-			main=$(systemctl show --property=ExecMainStatus --value "$UNIT" 2>/dev/null || true)
-			case "$main" in
-			''|0) warn "$UNIT did not start (status $status): 'systemctl status $UNIT' shows why. Instances with an activation refuse to start until 'cvd-virtuallte sync' succeeds"
-			      return 0 ;;
-			esac
-			status=$main
+		if [ "$status" -eq 0 ]; then
+			# deb-systemd-invoke succeeds without starting anything when the
+			# unit is disabled or policy-rc.d denies it.
+			if [ "$(started_at)" = "$before" ]; then
+				echo "cuttlefish-virtuallte: NOTE: $UNIT did not run (disabled, or denied by policy-rc.d): instances with an activation refuse to start until 'cvd-virtuallte sync' succeeds" >&2
+			fi
+			return 0
 		fi
+		main=$(systemctl show --property=ExecMainStatus --value "$UNIT" 2>/dev/null || true)
+		case "$main" in
+		*[!0-9]*) main= ;;
+		esac
+		case "$main" in
+		''|0) warn "$UNIT did not start (status $status): 'systemctl status $UNIT' shows why. Instances with an activation refuse to start until 'cvd-virtuallte sync' succeeds"
+		      return 0 ;;
+		esac
+		status=$main
 	else
 		"$SYNC" || status=$?
 	fi
@@ -99,8 +114,8 @@ run_sync() {
 
 case "$1" in
 configure|abort-upgrade|abort-deconfigure|abort-remove)
-	add_group
 	if [ -z "${DPKG_ROOT:-}" ]; then
+		add_group
 		make_runtime_dirs
 		reload_udev
 	fi
