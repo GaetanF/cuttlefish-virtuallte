@@ -225,8 +225,17 @@ one read of `cuttlefish-common` and of the whole host package per `create`
 and per `verify`: about 190 MB/s with our SHA-256 on the arm64 build host.
 A single-build `cvd fetch` puts the host tools and the images in the same
 directory (v1.57.15 `host_tools_target.cc:26-29`); given that directory, the
-farm hashes and links every image too, several GB. Give a directory with
-the host tools only (see the contract).
+farm hashes and links every image too, several GB. Give the directory the
+host package alone went to (see the contract, and
+[operations.md](operations.md), "Fetching").
+
+What `cvd fetch` writes there besides the host package is left out of the
+farm and of its fingerprint, at the top level only (`kFetchOutputs`,
+`src/farm/generator.h`): `fetcher_config.json`, `fetch.log`, `otatools/`,
+`test_suites/`, `chromeos/` and `cvd-host_package.tar.gz`. cvd reads none
+of them from `--host_path` (assemble_cvd looks for `fetcher_config.json` in
+the system image directory), and they may change or go without making the
+farm stale.
 
 ## Creation
 
@@ -767,10 +776,9 @@ What the management CLI and the package must do.
   1. open `$(cuttlefish-virtuallte-farm farms-dir)/.lock`, creating it
      `0600` if needed, and take `flock(LOCK_SH)`;
   2. `farm=$(cuttlefish-virtuallte-farm create --host-package <host tools dir>)`;
-     exit status 1 is an error to report. The directory holds the host
-     tools only: `cvd fetch` with a separate host tools target, not the
-     directory that also holds the images, which `create` would hash and
-     link too;
+     exit status 1 is an error to report. The directory is the one the
+     host package went to, apart from the images, which `create` would
+     hash and link too;
   3. `cvd --group_name=virtuallte_<N> create --nostart --host_path="$farm"
      --product_path=… --instance_nums=<N>`;
   4. release the lock;

@@ -26,11 +26,15 @@ adduser alice cuttlefish-virtuallte
 adduser alice kvm
 adduser alice cvdnetwork
 adduser alice render
+adduser alice audio        # call audio on an ALSA card (--audio-device)
+adduser alice virtuallte   # call audio on VirtualLTE's socket (--audio-socket)
 ```
 
 then a new login. `cuttlefish-virtuallte` gives access to
 `/run/cuttlefish-virtuallte` (the runtime directory and the lock files) and
-to the modem's device node; `activate` refuses a user who is not in it.
+to the modem's device node; `activate` refuses a user who is not in it. The
+last two are for call audio ("Call audio", below): `create` and `start`
+refuse a user who cannot open the instance's sound card or audio socket.
 
 ## The modem's device
 
@@ -40,9 +44,10 @@ emulated modem by what VirtualLTE puts in its USB descriptor (vendor
 `0100`) and, for its `cdc-wdm` node:
 
 - links `/dev/cuttlefish-virtuallte/<serial>` to it, `<serial>` being the
-  UE's `[device] serial=`. This is the path to give `--mbim-device`. A
-  serial that is `.` or `..`, or holds `/` or a space, is ignored by the
-  rule: give the UE a plain serial;
+  UE's `[device] serial=`. This is the path to give `--mbim-device`. Only a
+  serial made of `A-Z a-z 0-9 . _ -` (not `.` or `..`) is handled, so that
+  the link has exactly the serial's name; the rule ignores any other
+  serial: give the UE a plain one;
 - gives it to the group `cuttlefish-virtuallte`, mode `0660`;
 - tells ModemManager to leave the whole device alone;
 - starts `cuttlefish-virtuallte-sync.service` (without waiting).
@@ -54,31 +59,39 @@ with its ids. The rule does not blacklist `cdc_wdm`: the modem needs the
 host's `cdc_mbim` driver (VirtualLTE's own `virtuallte.blacklist.conf` is for
 its USB/IP mode, on another host).
 
-**After a re-plug** the link may lead to another `cdc-wdm<K>`. The lock
-files record the device behind each link: the udev rule's sync updates
-them when the modem appears. If that sync failed (see `journalctl -u
-cuttlefish-virtuallte-sync`) or the modem came back while its instance ran,
-run `cvd-virtuallte sync` once the instance is stopped; until then the
-instance refuses to start.
+**After a re-plug** the link may lead to another `cdc-wdm<K>`; the modem's
+lock is keyed by the path as written, so the instance starts as before. The
+sync that the udev rule starts looks again for two activations that reach
+the same device by different paths (an alias), which it refuses (status 1).
+If that sync failed (`journalctl -u cuttlefish-virtuallte-sync`), run
+`cvd-virtuallte sync` or `cvd-virtuallte check`: an alias found only then
+was not caught when the modem appeared.
 
 ## Activating an instance (administrator)
 
 ```
 cvd-virtuallte activate 3 --user=alice \
     --mbim-device=/dev/cuttlefish-virtuallte/deadbeef0001 \
-    --audio-device=hw:CARD=VirtualLTE,DEV=0
+    --audio-device=hw:CARD=Modem,DEV=0 \
+    --allow-unqualified-host
 ```
+
+`--allow-unqualified-host` is needed on every host for now: no build of the
+official host programs is qualified yet ([compatibility.md](compatibility.md),
+"Qualified hosts" is empty), and without it the instance refuses to start.
 
 - `<N>`: the Cuttlefish instance number (1 to 99999);
 - `--user`: the only user whose instance N runs VirtualLTE;
 - `--mbim-device`: the modem's device, a path under `/dev`;
 - `--audio-socket=<path>` (VirtualLTE's call audio socket) or
-  `--audio-device=<ALSA PCM name>` (its ALSA card): exactly one;
+  `--audio-device=hw:CARD=<id>[,DEV=<n>]` (its ALSA card, by id; also
+  `plughw:`): exactly one ("Call audio", below);
 - `--sandbox=off`: the modem runs without its sandbox
   ([sandbox.md](sandbox.md)); default `on`;
-- `--allow-unqualified-host`: the instance may start on a host whose
-  libmbim or kernel is not on the qualified list
-  ([compatibility.md](compatibility.md)).
+- `--allow-unqualified-host`: the instance may start although the official
+  Cuttlefish host programs (`assemble_cvd`, `modem_simulator`, `run_cvd`,
+  `webRTC`, by SHA-256, for the architecture and cuttlefish-base version)
+  are not a qualified build ([compatibility.md](compatibility.md)).
 
 `activate` checks the activation as the dispatchers will
 ([activation.md](activation.md), "Activation files"), refuses while any
@@ -95,8 +108,38 @@ instance N runs the official programs again.
 
 `sync` runs `cuttlefish-virtuallte-sync` and explains its status. `check`
 changes nothing: it reports invalid activation files, activations changed
-since the last sync, missing groups or directories, and modems that are
-not plugged in (a warning).
+since the last sync, sound cards named by index, missing groups or
+directories, and modems that are not plugged in (a warning).
+
+### Call audio
+
+**ALSA card** (`--audio-device`). The card must be named by its id,
+`hw:CARD=<id>,DEV=<n>` (or `plughw:CARD=<id>,DEV=<n>`): an index (`hw:2,0`,
+`hw:CARD=2`) changes with the order cards appear in, and could give the
+instance another UE's card. `activate` refuses other names; `check` reports
+an activation file written by hand with one. `cat /proc/asound/cards`
+shows the ids. VirtualLTE's USB sound card is named after its product
+string, so the kernel gives it the id `Modem`, then `Modem_1`, ... for the
+next ones, in the order they appear (from ALSA's naming rule; not yet seen
+on a device). With more than one UE, give each card its own id with a
+local udev rule, for example in
+`/etc/udev/rules.d/73-cuttlefish-virtuallte-sound.rules` (untested):
+
+```
+SUBSYSTEM=="sound", KERNEL=="card*", ATTRS{idVendor}=="2c7c", ATTRS{idProduct}=="0800", ATTRS{product}=="Virtual MBIM Modem", ATTRS{serial}=="deadbeef0001", ATTR{id}="VLTEue1"
+```
+
+(an id: at most 15 letters, digits or `_`). The device nodes `/dev/snd/*`
+belong to the group `audio`, mode `0660`; a user logged in at the seat also
+gets access, an ssh user does not. `create` and `start` refuse a user who
+cannot open the card's `/dev/snd/controlC<index>`, naming its group; a card
+that is not there yet is a warning.
+
+**VirtualLTE's socket** (`--audio-socket`). VirtualLTE makes it mode `0660`,
+group `virtuallte` (`[voice] audio_socket_mode` in its `ue.conf`; `0666`
+opens it to every local user). `create` and `start` refuse a user who
+cannot open it; a socket that is not there yet (VirtualLTE not running) is
+a warning.
 
 ### When an instance counts as running
 
@@ -108,51 +151,90 @@ For `activate` and `deactivate`, instance N runs when any of these is true:
 - any process has `CUTTLEFISH_INSTANCE=N` in its environment
   (`assemble_cvd`, `crosvm`, a start in flight).
 
-A process whose environment cannot be read (another user's, without root's
-rights; one that exits meanwhile) is retried, then counted as a reason to
-refuse. A stopped cvd group of instance N is not running: `activate` notes
-it and goes on; the new activation applies at its next start.
+A process whose program or environment cannot be read (too large, or not
+readable) is retried, then counted as a reason to refuse; one that exits
+meanwhile is not counted.
+
+**A stopped cvd group is not running.** The rule is that an activation
+changes only while no program of the instance runs, so that its two
+programs never disagree on it. A cvd group of instance N that is stopped
+runs nothing, and both programs read the activation at its next start:
+`activate` and `deactivate` go on, with a note when cvd's instance lock
+says the number is in use.
+
+cvd keeps that lock in `/var/tmp/cvd/lock` (or `/tmp/cvd/lock`), which
+every user can write. `cvd-virtuallte` therefore never follows a link
+there and never opens anything but a regular file: as root, it reads the
+lock in a child switched to `nobody`, through a handle that does not open
+the file (`O_PATH`, `O_NOFOLLOW`), and only then reads it. A link, a FIFO,
+a device or an unreadable file there is reported in the note and does not
+block the administrator; `create` refuses it (cvd would fail on it too).
 
 ### Boot
 
 `/run` is empty at every boot. `systemd-tmpfiles` makes
 `/run/cuttlefish-virtuallte` (`root:cuttlefish-virtuallte 1770`) and its
 `locks/` (`root:root 0755`), then `cuttlefish-virtuallte-sync.service` (a
-oneshot, enabled by the package) makes the lock files, before the
-Cuttlefish units that can start instances (`cuttlefish-host-resources`,
-`cuttlefish-operator`, `cuttlefish-host_orchestrator`). If it fails, the
+oneshot, enabled by the package) makes the lock files, ordered before the
+Cuttlefish host units (`cuttlefish-host-resources`, `cuttlefish-operator`,
+and `cuttlefish-host_orchestrator` when installed), none of which starts an
+instance in 1.57.15. If it fails, the
 activated instances refuse to start: `systemctl status
 cuttlefish-virtuallte-sync` shows why; fix it and run `cvd-virtuallte sync`.
 
 ## Running the instance (user)
 
 ```
-cvd fetch --default_build=... --target_directory=~/fetched/images
-cvd fetch --host_package_build=... --target_directory=~/fetched/host
-cvd-virtuallte create 3 --host-tools=~/fetched/host \
-    --product-path=~/fetched/images
+cvd fetch --default_build=<branch>/<target> \
+    --target_directory=$HOME/fetched --target_subdirectory=images
+cvd-virtuallte create 3 --host-tools=$HOME/fetched/host_tools \
+    --product-path=$HOME/fetched/images
 cvd-virtuallte status
 cvd-virtuallte stop 3
 cvd-virtuallte start 3
 cvd-virtuallte remove 3
 ```
 
+Write `$HOME`, not `~`: the shell does not expand `~` after `=`, and
+`cvd-virtuallte` refuses a path starting with `~`.
+
+### Fetching
+
+`--host-tools` is the directory `cvd fetch` put the host package in, and
+must not hold the images. Two layouts do that:
+
+- `cvd fetch --default_build=... --target_directory=$HOME/fetched
+  --target_subdirectory=images`: the host package goes to
+  `$HOME/fetched/host_tools`, the images to `$HOME/fetched/images`;
+- two fetches: `cvd fetch --host_package_build=...
+  --target_directory=$HOME/fetched/host`, and the images elsewhere.
+
+A plain `cvd fetch --default_build=... --target_directory=<dir>` puts both
+in `<dir>`: `create` refuses it (`*.img` or `*.zip` among the host tools).
+Besides the host package, `cvd fetch` writes `fetcher_config.json`,
+`fetch.log`, `otatools/`, `test_suites/`, `chromeos/` and, with
+`--keep_downloaded_archives`, `cvd-host_package.tar.gz` at the top of that
+directory. The farm leaves these out, and does not depend on them: they
+may change or go.
+
 - `create <N> --host-tools=<dir> --product-path=<dir> [--nostart] [flags]`:
-  `--host-tools` is a directory with the host tools only, not the images
-  (`create` refuses an overlap, and a directory holding `*.img`, `*.zip` or
-  `fetcher_config.json`). `create` makes a farm from it
+  `--host-tools` is where `cvd fetch` put the host package ("Fetching",
+  above); `create` refuses an overlap with `--product-path`, and a
+  directory holding `*.img` or `*.zip`. `create` makes a farm from it
   ([farm.md](farm.md)), holding the farms directory's `.lock` shared until
   `cvd create` returns so that gc cannot remove the new farm, then runs
   `cvd --group_name=virtuallte_<N> create --nostart --host_path=<farm>
   --product_path=<dir> --instance_nums=<N>`, then (unless `--nostart`)
-  starts it as `start` does;
+  starts it as `start` does. With `--nostart` it takes no launch flag: cvd
+  applies them when the group starts, so give them to `start`;
 - `start <N> [flags]`: checks the farm, runs `cvd --group_name=virtuallte_<N>
   start --enable_audio=true --modem_simulator_count=1 [flags]`, checks again;
 - `restart <N>`, `powerwash <N>`: the same checks, around `cvd
   --group_name=virtuallte_<N> --instance_name=<N> restart|powerwash`;
-- `stop <N>`: `cvd --group_name=virtuallte_<N> stop`;
-- `remove <N>`: `cvd --group_name=virtuallte_<N> rm` (the group's disks and
-  data are deleted), then `gc`;
+- `stop <N>`, or `stop --group=<name>` for any group of this user:
+  `cvd --group_name=<group> stop`;
+- `remove <N>`, or `remove --group=<name>`: `cvd --group_name=<group> rm`
+  (the group's disks and data are deleted), then `gc`;
 - `status [<N>]`: every VirtualLTE group (or group N): cvd's state, the
   farm and its check, the activation, the run-time detector and the lock
   files;
@@ -166,8 +248,9 @@ without `LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE` in its environment.
 ### The checks around start
 
 Before `cvd start`, `restart` and `powerwash`, the instance must be
-activated for this user, its lock files synced, and the group's farm must
-verify (`cuttlefish-virtuallte-farm verify`): nothing relinked, built for
+activated for this user, its lock files synced, the add-on's directories
+as the dispatchers require them, its call audio open to this user, and the
+group's farm must verify (`cuttlefish-virtuallte-farm verify`): nothing relinked, built for
 the installed cuttlefish-base and this add-on. Otherwise the command is
 refused and `cvd` does not run.
 
@@ -191,8 +274,25 @@ instance number from `instance_dir` (`.../instances/cvd-<N>`, or
 name with another instance, more than one instance, or host tools that are
 not a farm is refused: remove it with `cvd`.
 
-`cvd fleet` fails when a running group's state cannot be read; every
-command that needs it then fails with cvd's message.
+### When cvd fleet fails
+
+`cvd fleet` fails (exit 255) when the state of any running group of this
+user cannot be read, for example a group whose `run_cvd` died. Then:
+
+- `status` prints cvd's message, and what `cvd-virtuallte` can tell from
+  its own state: this user's activations, whether they are synced, the
+  run-time detector and the lock files of each, and the farms this user's
+  cvd group directories lead to, verified. It exits 1, or 4 when an
+  activated instance runs native;
+- `stop` and `remove` warn and go on: cvd finds the group by name itself.
+  `stop --group=<name>` and `remove --group=<name>` reach any group of this
+  user, for example the one `cvd fleet` names in its message;
+- `create`, `start`, `restart` and `powerwash` refuse: they need the
+  group's state.
+
+If even that fails, `cvd --group_name=virtuallte_<N> stop` (or `rm`) is
+the plain cvd command, and `cvd reset -y` stops and forgets every group of
+this user.
 
 ### Flags passed to cvd
 
@@ -274,9 +374,14 @@ The administrator commands pass on the sync's status:
   activation file was edited by hand: `cvd-virtuallte sync`.
 - **"already belongs to a cvd group"** on `create`: another user's (or a
   plain `cvd`) group uses instance N; remove it, or activate another number.
+- **"cvd's instance lock ... is unusable"** on `create`: something other
+  than cvd's lock file is at `/var/tmp/cvd/lock/local-instance-<N>.lock`
+  (a link, a FIFO, a directory, a file this user cannot read). Its owner,
+  or root, removes it.
+- **"cannot open /dev/snd/controlC<K>"** or the audio socket on `create` or
+  `start`: the user lacks the group named in the message ("Call audio").
+- **`cvd fleet failed`**: see "When cvd fleet fails".
 - **`gc` exits 3**: a `create` was running; try again later.
-- **`cvd fleet failed`**: a running group's state cannot be read; cvd's
-  message says which.
 
 ## Tests
 
@@ -289,7 +394,9 @@ second pass of `scripts/test.sh`. `src/cli/unittest/fleet-1.57.15.json` is
 `scripts/cli-integration.sh <bookworm|trixie> <arm64|amd64> [build dir]`
 runs the release binaries with the official cuttlefish-base and
 cuttlefish-user 1.57.15 in a throw-away container (network needed for apt):
-activate as root, create, status, the refusals, start up to the official
+activate as root, create from a host package laid out as `cvd fetch` lays
+it out (with `fetcher_config.json`, `fetch.log`, `otatools/`,
+`test_suites/`), status, the refusals, start up to the official
 `assemble_cvd` (no images, no KVM), the flags `cvd start` passes to the
 launcher (a host package without the substitution marker keeps its own
 `cvd_internal_start`, a stand-in that logs them), a stale farm after reinstalling
@@ -298,6 +405,8 @@ cuttlefish-base, remove and gc, deactivate. Results go to
 
 The units, the tmpfiles.d entry and the udev rule are checked with
 `systemd-analyze verify`, `systemd-tmpfiles --create` and, from systemd 253
-(trixie), `udevadm verify`; the udev rule has not been tried with a
-VirtualLTE device plugged in.
+(trixie), `udevadm verify`; the sync unit was run under systemd on bookworm
+and trixie. The rule's serial filter was run with `udevadm test` on both
+releases (serials such as `ab,c`, `a/b`, `a b`, `..` are left alone). The
+rule has not been tried with a VirtualLTE device plugged in.
 
