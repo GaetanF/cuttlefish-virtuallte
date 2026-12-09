@@ -1081,6 +1081,21 @@ TEST_F(NativeDetectTest, OfficialRootComesFromTheFarm) {
   EXPECT_TRUE(r.native) << r.message;
 }
 
+// A process whose program cannot be read (another user's: EACCES) could be
+// one of the instance's: undetermined. One that is gone, or a kernel
+// thread (no exe), is not counted.
+TEST_F(NativeDetectTest, UnreadableExeIsUndetermined) {
+  Activate();
+  WriteFile(host_.proc_dir + "/41/exe", "");  // readlink: EINVAL
+  MakeDir(host_.proc_dir + "/42", 0755);      // no exe: ENOENT
+  const auto r = Detect();
+  EXPECT_FALSE(r.native) << r.message;
+  EXPECT_EQ(r.undetermined, 1);
+  EXPECT_NE(r.message.find("undetermined (1 processes unreadable)"),
+            std::string::npos)
+      << r.message;
+}
+
 TEST_F(NativeDetectTest, UnreadableEnvironIsUndetermined) {
   Activate();
   Symlink(Official("modem_simulator"), host_.proc_dir + "/40/exe");

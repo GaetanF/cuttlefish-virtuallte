@@ -43,7 +43,7 @@ std::optional<std::string> ReadLinkAt(const std::string& path) {
   char target[PATH_MAX];
   const ssize_t n = readlink(path.c_str(), target, sizeof(target) - 1);
   if (n < 0) {
-    return std::nullopt;
+    return std::nullopt;  // errno says why
   }
   std::string text(target, n);
   // The binary was replaced or removed since the process started.
@@ -140,6 +140,12 @@ tl::expected<NativeDetection, std::string> DetectNativeUnderActivation(
     const std::string base = host.proc_dir + "/" + std::string(name);
     auto exe = ReadLinkAt(base + "/exe");
     if (!exe) {
+      // Gone since the listing, or a kernel thread (no exe): not one of
+      // ours. Any other failure (another user's process: EACCES) could be
+      // the instance's: it is counted, as an unreadable environ is.
+      if (errno != ENOENT) {
+        ++found.undetermined;
+      }
       continue;
     }
     const std::string program = exe->substr(exe->rfind('/') + 1);
