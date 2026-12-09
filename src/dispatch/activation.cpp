@@ -260,24 +260,31 @@ tl::expected<Activation, std::string> ParseActivation(const Host& host,
   if (mbim == values.end()) {
     return error(0, "mbim_device is missing",
                  "add \"mbim_device=" + host.dev_dir +
-                     "/cuttlefish-virtuallte/<serial>\" (or the MBIM "
-                     "character device, such as " +
-                     host.dev_dir + "/cdc-wdm0)");
+                     "/cuttlefish-virtuallte/<serial>\"");
   }
-  const std::string dev_prefix = host.dev_dir + "/";
-  if (!IsCleanAbsolute(mbim->second.value) ||
-      mbim->second.value.compare(0, dev_prefix.size(), dev_prefix) != 0 ||
-      mbim->second.value.size() >= PATH_MAX) {
+  // Only the udev rule's per-serial links: a kernel name (cdc-wdm<N>)
+  // changes with the plug order, and two names of one device would get two
+  // lock files (docs/activation.md, "One device, one name").
+  const std::string serial_prefix = host.dev_dir + "/cuttlefish-virtuallte/";
+  const std::string& mbim_value = mbim->second.value;
+  if (!IsCleanAbsolute(mbim_value) ||
+      mbim_value.compare(0, serial_prefix.size(), serial_prefix) != 0 ||
+      mbim_value.size() == serial_prefix.size() ||
+      mbim_value.find('/', serial_prefix.size()) != std::string::npos ||
+      mbim_value.size() >= PATH_MAX) {
     return error(mbim->second.number,
-                 "mbim_device must be an absolute path under " + host.dev_dir +
-                     " with no space and no \".\", \"..\" or empty "
-                     "component (a comment must be on its own line): " +
-                     Quoted(mbim->second.value),
-                 "give the MBIM device as " + host.dev_dir +
-                     "/cuttlefish-virtuallte/<serial> or " + host.dev_dir +
-                     "/cdc-wdm<N>");
+                 "mbim_device must be a link the udev rule makes under " +
+                     serial_prefix +
+                     ", one per modem serial, with no space and no \".\", "
+                     "\"..\" or empty component (a comment must be on its own "
+                     "line); a kernel name such as " + host.dev_dir +
+                     "/cdc-wdm0 changes with the plug order and is refused: " +
+                     Quoted(mbim_value),
+                 "give the MBIM device as " + serial_prefix +
+                     "<serial> (ls -l " + serial_prefix +
+                     " lists the modems present)");
   }
-  a.mbim_device = mbim->second.value;
+  a.mbim_device = mbim_value;
 
   // audio_socket | audio_device
   auto socket = values.find("audio_socket");

@@ -212,7 +212,7 @@ TEST_F(ActivationTest, DeviceActivationWithEveryKey) {
       "\n"
       "user=tester\n"
       "   # indented comment\n"
-      "mbim_device=/dev/cdc-wdm0\n"
+      "mbim_device=/dev/cuttlefish-virtuallte/SER1\n"
       "audio_device=plughw:CARD=Modem,DEV=0\n"
       "sandbox=off\n"
       "allow_unqualified_host=true");  // no final newline
@@ -256,7 +256,7 @@ TEST_F(ActivationTest, MissingMbimDevice) {
 }
 
 TEST_F(ActivationTest, NoTransport) {
-  ExpectError("user=tester\nmbim_device=/dev/cdc-wdm0\n",
+  ExpectError("user=tester\nmbim_device=/dev/cuttlefish-virtuallte/SER1\n",
               {"no call audio transport", "audio_socket", "audio_device"});
 }
 
@@ -323,9 +323,9 @@ TEST_F(ActivationTest, NulByte) {
 }
 
 TEST_F(ActivationTest, InvalidUserName) {
-  ExpectError("user=a/b\nmbim_device=/dev/x\naudio_socket=/a/b\n",
+  ExpectError("user=a/b\nmbim_device=/dev/cuttlefish-virtuallte/x\naudio_socket=/a/b\n",
               {"line 1", "not a valid user name"});
-  ExpectError("user=-x\nmbim_device=/dev/x\naudio_socket=/a/b\n",
+  ExpectError("user=-x\nmbim_device=/dev/cuttlefish-virtuallte/x\naudio_socket=/a/b\n",
               {"not a valid user name"});
 }
 
@@ -334,10 +334,27 @@ TEST_F(ActivationTest, MbimDeviceOutsideDev) {
               {"line 2", "under /dev"});
 }
 
+// A kernel name changes with the plug order, and a second name of one
+// device would get a second lock file: only the udev rule's per-serial
+// links are accepted, whoever wrote the file.
+TEST_F(ActivationTest, MbimDeviceMustBeAPerSerialLink) {
+  for (const char* device :
+       {"/dev/cdc-wdm0", "/dev/cdc-wdm1", "/dev/bus/usb/001/002",
+        "/dev/cuttlefish-virtuallte", "/dev/cuttlefish-virtuallte/",
+        "/dev/cuttlefish-virtuallte/a/b", "/dev/cuttlefish-virtuallteX/a"}) {
+    ExpectError(std::string("user=tester\nmbim_device=") + device +
+                    "\naudio_socket=/a/b\n",
+                {"line 2", "/dev/cuttlefish-virtuallte/", "plug order"});
+  }
+  EXPECT_TRUE(Parse("user=tester\nmbim_device=/dev/cuttlefish-virtuallte/"
+                    "8675309-x_1\naudio_socket=/a/b\n"));
+}
+
 TEST_F(ActivationTest, MbimDeviceRelativeOrUnclean) {
   for (const char* device :
        {"cdc-wdm0", "/dev/../tmp/x", "/dev//cdc-wdm0", "/dev/./cdc-wdm0",
-        "/dev/cdc-wdm0/", "/dev"}) {
+        "/dev/cdc-wdm0/", "/dev", "/dev/cuttlefish-virtuallte/../x",
+        "/dev/cuttlefish-virtuallte/./x", "/dev/cuttlefish-virtuallte//x"}) {
     ExpectError(std::string("user=tester\nmbim_device=") + device +
                     "\naudio_socket=/a/b\n",
                 {"line 2", "mbim_device"});
@@ -347,7 +364,7 @@ TEST_F(ActivationTest, MbimDeviceRelativeOrUnclean) {
 TEST_F(ActivationTest, AudioSocketRelativeOrUnclean) {
   for (const char* socket : {"audio.sock", "/run/../a.sock", "/run//a.sock",
                              "/run/a.sock/", "/run/./a.sock"}) {
-    ExpectError(std::string("user=tester\nmbim_device=/dev/x\naudio_socket=") +
+    ExpectError(std::string("user=tester\nmbim_device=/dev/cuttlefish-virtuallte/x\naudio_socket=") +
                     socket + "\n",
                 {"line 3", "audio_socket"});
   }
@@ -356,9 +373,9 @@ TEST_F(ActivationTest, AudioSocketRelativeOrUnclean) {
 TEST_F(ActivationTest, AudioSocketTooLong) {
   const std::string ok = "/" + std::string(106, 'a');
   const std::string too_long = "/" + std::string(107, 'a');
-  EXPECT_TRUE(Parse("user=tester\nmbim_device=/dev/x\naudio_socket=" + ok +
+  EXPECT_TRUE(Parse("user=tester\nmbim_device=/dev/cuttlefish-virtuallte/x\naudio_socket=" + ok +
                     "\n"));
-  ExpectError("user=tester\nmbim_device=/dev/x\naudio_socket=" + too_long +
+  ExpectError("user=tester\nmbim_device=/dev/cuttlefish-virtuallte/x\naudio_socket=" + too_long +
                   "\n",
               {"line 3", "at most 107 bytes"});
 }
@@ -366,7 +383,7 @@ TEST_F(ActivationTest, AudioSocketTooLong) {
 TEST_F(ActivationTest, AudioDeviceForms) {
   for (const char* device : {"hw:2", "hw:2,1", "plughw:Modem", "hw:CARD=2",
                              "plughw:CARD=Modem,DEV=1"}) {
-    EXPECT_TRUE(Parse(std::string("user=tester\nmbim_device=/dev/x\n"
+    EXPECT_TRUE(Parse(std::string("user=tester\nmbim_device=/dev/cuttlefish-virtuallte/x\n"
                                   "audio_device=") +
                       device + "\n"))
         << device;
@@ -374,7 +391,7 @@ TEST_F(ActivationTest, AudioDeviceForms) {
   for (const char* device : {"default", "pulse", "dmix:2,0", "hw:", "hw:2,0,0",
                              "hw:32,0", "hw:-1,0", "hw:2,x", "hw:2,99",
                              "hw:../card2,0", "hw:CARD=a/b,0"}) {
-    ExpectError(std::string("user=tester\nmbim_device=/dev/x\naudio_device=") +
+    ExpectError(std::string("user=tester\nmbim_device=/dev/cuttlefish-virtuallte/x\naudio_device=") +
                     device + "\n",
                 {"line 3", "audio_device"});
   }

@@ -844,6 +844,8 @@ TEST_F(DispatchExecTest, InvalidActivationsAreErrorsNeverNative) {
       {"user=tester\n" + Mbim() + "audio_device=default\n", "audio_device"},
       {"user=tester\n" + Mbim() + "audio_socket=rel.sock\n", "audio_socket"},
       {"user=tester\nmbim_device=/tmp/x\naudio_device=hw:2\n", "mbim_device"},
+      {"user=tester\nmbim_device=" + Dev() + "/cdc-wdm0\naudio_device=hw:2\n",
+       "changes with the plug order"},
       {SocketActivation() + "sandbox=maybe\n", "sandbox must be on or off"},
       {"user=tester\n" + Mbim() +
            "audio_device=hw:2\nallow_unqualified_host=yes\n",
