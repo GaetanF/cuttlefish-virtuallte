@@ -152,7 +152,10 @@ Files: build/webrtc/licenses/nv-codec-headers/*
 Copyright: 2016 the FFmpeg nv-codec-headers authors; 2010-2023 NVIDIA Corporation
 License: Expat
 Comment: Bazel repository +_repo_rules2+nv_codec_headers, in the dependency graph of
- /usr/lib/cuttlefish-virtuallte/bin/webRTC: only its headers are used. Texts:
+ /usr/lib/cuttlefish-virtuallte/bin/webRTC: only its headers are used
+ (nvEncodeAPI.h, and dynlink_cuda.h for the CUDA driver declarations; the
+ notice of the latter is the one reproduced). NVIDIA's driver libraries are
+ loaded at run time when the host has them, never linked or shipped. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/nv-codec-headers/.
 
 Files: build/webrtc/licenses/abseil/*
@@ -290,13 +293,6 @@ License: BSD-3-Clause
 Comment: Bazel repository re2+, compiled into
  /usr/lib/cuttlefish-virtuallte/bin/webRTC. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/re2/.
-
-Files: build/webrtc/licenses/cuda-headers/*
-Copyright: NVIDIA Corporation
-License: LicenseRef-NVIDIA-CUDA-EULA
-Comment: Bazel repository rules_cuda++toolchain+cuda_cudart_v12.6.77, in the dependency graph of
- /usr/lib/cuttlefish-virtuallte/bin/webRTC: only its headers are used. Texts:
- /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/cuda-headers/.
 
 Files: build/webrtc/licenses/tl-expected/*
 Copyright: the tl::expected authors, who dedicated it to the public domain (CC0)
@@ -468,13 +464,6 @@ License: Libpng-2.0
  The PNG Reference Library License, version 2.
  .
  The full text: /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/libpng/LICENSE.
-
-License: LicenseRef-NVIDIA-CUDA-EULA
- The NVIDIA CUDA Toolkit End User License Agreement. webRTC includes the
- CUDA runtime's headers (cudart_headers) only: no CUDA library is linked
- into it; NVIDIA's libraries are loaded at run time when the host has them.
- .
- The full text: /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/cuda-headers/cudart/LICENSE.
 
 License: MIT
  Permission to use, copy, modify, and distribute this software and its

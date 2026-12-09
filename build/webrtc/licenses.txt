@@ -50,7 +50,6 @@ libxml2+ libxml2 auto libxml2 Expat
 protobuf+ protobuf auto protobuf BSD-3-Clause and Expat
 protoc-gen-validate+ protoc-gen-validate auto - Apache-2.0
 re2+ re2 auto re2 BSD-3-Clause
-rules_cuda++toolchain+cuda_cudart_v12.6.77 cuda-headers auto - LicenseRef-NVIDIA-CUDA-EULA
 tl-expected+ tl-expected auto - CC0-1.0
 toolchains_llvm+ - excluded - the Bazel rules of the LLVM toolchain: build tools, not in the binary
 toolchains_llvm++llvm+llvm_toolchain - excluded - wrappers of the LLVM toolchain's programs (clang, lld, llvm-*): build tools, not in the binary

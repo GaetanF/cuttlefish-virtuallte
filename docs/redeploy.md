@@ -31,12 +31,13 @@ amd64 Debian host, never on the Cuttlefish host
 package does not ship); then this procedure
 applies unchanged with `amd64` in the file names.
 
-**Distribution.** The patched webRTC is compiled with NVIDIA's CUDA
-headers (it loads NVIDIA's libraries at run time when the host has them),
-as the official `cuttlefish-base` is ([licenses.md](licenses.md)). Whether
-the CUDA EULA allows redistributing a binary built that way is an open
-question: until it is answered, the packages stay in the lab and are not
-distributed beyond it.
+**Distribution.** The CUDA licence question is resolved: the patched
+webRTC no longer compiles against NVIDIA's CUDA headers. It takes the CUDA
+driver declarations from nv-codec-headers (MIT/Expat), and no NVIDIA
+proprietary header, library or SDK component is in its build graph or in
+the package ([licenses.md](licenses.md)). It still loads NVIDIA's driver
+libraries at run time when the host has them, for NVENC. Distribution
+beyond the lab still waits for qualification (the table above).
 
 ## 1. The host
 

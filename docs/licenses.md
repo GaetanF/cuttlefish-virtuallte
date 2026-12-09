@@ -20,7 +20,7 @@ The package installs the texts in
 (`debian/copyright` names them by path), with the inventory as
 `inventory.txt`. Licences that Debian ships in `/usr/share/common-licenses`
 (Apache-2.0, CC0-1.0) are referred to there; the others (BSD, Expat, ISC,
-Zlib, FTL, IJG, libpng, pffft, the LLVM exception, NVIDIA's CUDA EULA)
+Zlib, FTL, IJG, libpng, pffft, the LLVM exception)
 are in the component's directory, and the short ones are also written out
 in `debian/copyright`.
 
@@ -93,10 +93,21 @@ made from the arm64 graph.
 
 ## Notes
 
-- `cuda-headers`: webRTC includes the CUDA runtime's headers to load
-  NVIDIA's libraries at run time when the host has them; no CUDA code is
-  linked (no `cudart` symbol in the binary). The texts ship NVIDIA's EULA
-  as the headers' licence.
+- NVIDIA: no NVIDIA proprietary component is in webRTC's dependency graph
+  or in the package. Upstream v1.57.15 compiles the NVENC path against
+  `cuda.h` of NVIDIA's CUDA runtime redistributable (`rules_cuda`, under the
+  CUDA Toolkit EULA); the compatibility patch `patches/webrtc-compat/0001`
+  takes the same declarations from nv-codec-headers' `dynlink_cuda.h`
+  instead and removes `rules_cuda` and `@cuda` from the module graph
+  ([webrtc-patch.md](webrtc-patch.md), "The compatibility patches").
+  nv-codec-headers (`nvEncodeAPI.h`, `dynlink_cuda.h`) is "Copyright (c)
+  2010-2023 NVIDIA Corporation" under the MIT (Expat) notice, which
+  `build/webrtc/licenses/nv-codec-headers/LICENSE` reproduces from those
+  headers and the package ships. NVIDIA's driver libraries (`libcuda.so.1`,
+  `libnvidia-encode.so.1`) are opened with `dlopen` at run time when the
+  host has them; they are neither linked nor shipped. Hence the CUDA EULA
+  question raised before this patch is closed: nothing under it is built
+  into or shipped with webRTC.
 - `llvm-runtime`: upstream's toolchain links libc++, libc++abi, libunwind
   and the compiler-rt builtins of LLVM 19.1.7 statically. The LLVM release
   archive the toolchain downloads has no licence file; the text is written
