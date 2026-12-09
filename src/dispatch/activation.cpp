@@ -439,13 +439,17 @@ tl::expected<MbimDevice, std::string> ResolveMbimDevice(const Activation& a) {
   }
   struct stat st {};
   const std::string canonical(resolved);
+  // /dev/shm and /dev/mqueue are writable by users: nothing there is a
+  // modem.
   if (stat(resolved, &st) != 0 || !S_ISCHR(st.st_mode) ||
-      canonical.rfind("/proc/", 0) == 0 || canonical.rfind("/sys/", 0) == 0) {
+      canonical.rfind("/proc/", 0) == 0 || canonical.rfind("/sys/", 0) == 0 ||
+      canonical.rfind("/dev/shm/", 0) == 0 ||
+      canonical.rfind("/dev/mqueue/", 0) == 0) {
     return tl::unexpected(a.path + ": mbim_device " + a.mbim_device +
                           " resolves to " + canonical +
-                          ", which is not a character device outside /proc "
-                          "and /sys. Fix: name the MBIM modem's cdc-wdm "
-                          "device");
+                          ", which is not a character device outside /proc, "
+                          "/sys, /dev/shm and /dev/mqueue. Fix: name the MBIM "
+                          "modem's cdc-wdm device");
   }
   return MbimDevice{canonical, st.st_rdev};
 }

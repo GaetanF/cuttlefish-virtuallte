@@ -153,7 +153,11 @@ TEST(LockKey, KeepsSafeBytesAndEscapesTheRest) {
   EXPECT_NE(LockKey("a/b"), LockKey("a_2fb"));
   EXPECT_EQ(LockKey("x y\xff"), "x_20y_ff");
   const std::string long_value(200, 'a');
-  EXPECT_EQ(LockKey(long_value), "sha256-" + Sha256Hex(long_value));
+  EXPECT_EQ(LockKey(long_value), "_sha256-" + Sha256Hex(long_value));
+  // A value spelled like a hashed form does not take its name.
+  EXPECT_NE(LockKey("sha256-" + Sha256Hex(long_value)), LockKey(long_value));
+  EXPECT_NE(LockKey("_sha256-" + Sha256Hex(long_value)),
+            LockKey(long_value));
 }
 
 TEST_F(LocksTest, NamesOfAnActivation) {

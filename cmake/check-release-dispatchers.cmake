@@ -3,9 +3,11 @@
 # - their only dynamic dependencies are glibc's (libc, libm, the dynamic
 #   loader): libstdc++ and libgcc are linked statically;
 # - they contain no CFVL_TEST_ string, so no test seam was compiled in. The
-#   test build TEST_BINARY must contain one, which shows the check works.
+#   test build TEST_BINARY, when given, must contain one, which shows the
+#   check works; the package build (T10) runs this on its stripped files
+#   without it.
 #
-#   cmake -DMODEM=<path> -DWEBRTC=<path> -DSYNC=<path> -DTEST_BINARY=<path> \
+#   cmake -DMODEM=<path> -DWEBRTC=<path> -DSYNC=<path> [-DTEST_BINARY=<path>] \
 #     -P <this file>
 
 foreach(binary IN ITEMS "${MODEM}" "${WEBRTC}" "${SYNC}")
@@ -28,7 +30,11 @@ foreach(binary IN ITEMS "${MODEM}" "${WEBRTC}" "${SYNC}")
   endif()
 endforeach()
 
-file(STRINGS "${TEST_BINARY}" seams REGEX "CFVL_TEST_")
-if(NOT seams)
-  message(FATAL_ERROR "${TEST_BINARY} has no CFVL_TEST_ string: the seam check finds nothing")
+# The self-check, when a test build is at hand (the build tree's ctest);
+# the package build checks its stripped files without one.
+if(DEFINED TEST_BINARY AND NOT TEST_BINARY STREQUAL "")
+  file(STRINGS "${TEST_BINARY}" seams REGEX "CFVL_TEST_")
+  if(NOT seams)
+    message(FATAL_ERROR "${TEST_BINARY} has no CFVL_TEST_ string: the seam check finds nothing")
+  endif()
 endif()

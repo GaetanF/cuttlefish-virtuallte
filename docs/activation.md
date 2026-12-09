@@ -125,7 +125,7 @@ line, a NUL byte, and a UTF-8 byte order mark. At most 64 KiB.
 | Key | Required | Value |
 |---|---|---|
 | `user` | yes | The only user allowed to run this instance: the dispatcher compares it with the name of its effective uid. |
-| `mbim_device` | yes | Absolute path under `/dev`, with no space and no `.`, `..` or empty component: the MBIM modem's character device, or a link to it (the udev link `/dev/cuttlefish-virtuallte/<serial>`). The modem dispatcher resolves it and passes the canonical device path: the modem's sandbox requires one. |
+| `mbim_device` | yes | Absolute path under `/dev`, with no space and no `.`, `..` or empty component: the MBIM modem's character device, or a link to it (the udev link `/dev/cuttlefish-virtuallte/<serial>`). It must resolve to a character device outside `/proc`, `/sys`, `/dev/shm` and `/dev/mqueue`. The modem dispatcher resolves it and passes the canonical device path: the modem's sandbox requires one. |
 | `audio_socket` | one of the two | Absolute path, at most 107 bytes, no space, no `.`, `..` or empty component: VirtualLTE's call audio socket (voice contract §4). |
 | `audio_device` | one of the two | ALSA PCM name of one card: `hw:` or `plughw:`, then the card (index, id, or `CARD=<index or id>`), then optionally `,<device>` or `,DEV=<device>`. `default`, `pulse`, `dmix` and other plugins are refused: they do not name one card, so no lock could keep two instances off it. These are the forms the validated build's sandbox accepted. |
 | `sandbox` | no | `on` (default) or `off`. `off` makes the dispatcher set `CFVL_MODEM_SANDBOX=off` for the modem ([sandbox.md](sandbox.md)). |
@@ -368,8 +368,10 @@ What enforces or reveals it:
 
 - `cuttlefish-virtuallte-sync` refuses to apply an added, changed or removed
   activation while the instance's lock files are held (and then changes
-  nothing at all), and reports it on every run until the instance stops. The management CLI writes activations
-  through it.
+  nothing at all), and reports it on every run until the instance stops.
+  The management CLI writes activations through it, and first checks that
+  the instance does not run at all (no cvd group with that instance, no
+  run_cvd for it): the try-lock alone cannot see a native instance.
 - A file changed in `/etc` without a sync is refused by the activated
   dispatchers (the instance lock records another SHA-256), and a file
   created without a sync has no lock files: both are errors at start.
@@ -378,9 +380,14 @@ What enforces or reveals it:
   `activation.webrtc`. If the other program's record names the process that
   holds the other program's instance lock (it runs) and another SHA-256,
   the dispatcher fails.
-- Not seen: an activation file removed by root, without a sync, between the
-  two programs' starts. The program started first is activated and the
-  other native; a native program leaves no trace to compare with.
+- Not seen, because a native program takes no lock and leaves no trace:
+  - an activation file removed by root, without a sync, between the two
+    programs' starts: the program started first is activated, the other
+    native;
+  - an activation **added and synced** between the two programs' starts
+    (the modem started native, webRTC then starts activated): the sync sees
+    no held lock, since the native modem holds none. The management CLI's
+    "not running at all" check is what keeps this from happening.
 
 ## Errors
 
@@ -455,9 +462,15 @@ device ("What the locks do not see").
   the dynamic loader. No GLib, libmbim, jsoncpp, fmt or Abseil: the JSON reader
   (`src/dispatch/json.cpp`) and SHA-256 (`src/dispatch/sha256.cpp`) are
   ours.
+- The package build strips the three binaries; it must then run the same
+  check on the files it ships, without a test build:
+  `cmake -DMODEM=<file> -DWEBRTC=<file> -DSYNC=<file> -P
+  cmake/check-release-dispatchers.cmake` (`TEST_BINARY`, the self-check,
+  is optional).
 - Native mode reads the environment and `farm.json`, resolves `argv[0]`'s
-  directory, the official binary and `/proc/self/exe`, checks
-  `/etc/cuttlefish-virtuallte` (`lstat`) and tries to open the activation
+  directory, `official_root`, the official binary and `/proc/self/exe`,
+  checks that `<official_root>/.cfvl/farm.json` does not exist and
+  `/etc/cuttlefish-virtuallte` (both `lstat`), tries to open the activation
   file, and executes; it writes nothing and prints nothing.
   Activated mode also hashes the four official binaries (about 190 MB/s on
   the arm64 build host: some 0.3 s for 60 MB of official binaries) and

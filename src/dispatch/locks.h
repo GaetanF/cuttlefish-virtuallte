@@ -42,8 +42,9 @@ inline constexpr mode_t kLockFileMode = 0640;
 
 // A file-name form of `value`: [A-Za-z0-9.-] as they are, every other byte
 // as "_" and two lowercase hex digits, so that two values never share one.
-// A form longer than 160 bytes is replaced by "sha256-" and the SHA-256 of
-// the value.
+// A form longer than 160 bytes is replaced by "_sha256-" and the SHA-256
+// of the value, which no form of a value can be ("_" is always followed by
+// two hex digits there).
 std::string LockKey(std::string_view value);
 
 // The lock file names of an activation.

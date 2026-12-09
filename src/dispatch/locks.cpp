@@ -85,7 +85,9 @@ std::string LockKey(std::string_view value) {
     }
   }
   if (out.size() > kMaxKeyLength) {
-    return "sha256-" + Sha256Hex(value);
+    // "_s" is no escape ("_" is always followed by two hex digits), so no
+    // value written out has this form.
+    return "_sha256-" + Sha256Hex(value);
   }
   return out;
 }

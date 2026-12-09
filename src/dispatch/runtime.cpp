@@ -37,6 +37,10 @@ namespace {
 
 std::string Errno(int error) { return std::strerror(error); }
 
+constexpr char kRuntimeFix[] =
+    ". Fix: correct the cause (space or permissions in the runtime "
+    "directory), then start the instance again";
+
 // Creates `path` as a directory with exactly `mode` and `group` (-1: the
 // default), atomically: a temporary directory is set up, then renamed into
 // place unless something already is there. Returns false with errno EEXIST
@@ -47,7 +51,7 @@ bool CreateDirAtomically(const std::string& path, mode_t mode, gid_t group,
       path + ".tmp." + std::to_string(static_cast<long>(getpid()));
   rmdir(temp.c_str());  // left over by a dispatcher of the same pid
   if (mkdir(temp.c_str(), 0700) != 0) {
-    *error = "cannot create " + temp + ": " + Errno(errno);
+    *error = "cannot create " + temp + ": " + Errno(errno) + kRuntimeFix;
     return false;
   }
   if ((group != static_cast<gid_t>(-1) &&
@@ -55,7 +59,8 @@ bool CreateDirAtomically(const std::string& path, mode_t mode, gid_t group,
       chmod(temp.c_str(), mode) != 0) {
     const int saved = errno;
     rmdir(temp.c_str());
-    *error = "cannot set the group or mode of " + temp + ": " + Errno(saved);
+    *error = "cannot set the group or mode of " + temp + ": " + Errno(saved) +
+             kRuntimeFix;
     return false;
   }
   if (renameat2(AT_FDCWD, temp.c_str(), AT_FDCWD, path.c_str(),
@@ -66,7 +71,7 @@ bool CreateDirAtomically(const std::string& path, mode_t mode, gid_t group,
       errno = EEXIST;
       return false;
     }
-    *error = "cannot create " + path + ": " + Errno(saved);
+    *error = "cannot create " + path + ": " + Errno(saved) + kRuntimeFix;
     return false;
   }
   return true;
@@ -231,7 +236,8 @@ tl::expected<void, std::string> RecordActivation(const Host& host,
                       O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
                       0600);
   if (fd < 0) {
-    return tl::unexpected("cannot create " + temp + ": " + Errno(errno));
+    return tl::unexpected("cannot create " + temp + ": " + Errno(errno) +
+                          kRuntimeFix);
   }
   const std::string content =
       a.sha256 + " " + std::to_string(static_cast<long>(getpid())) + "\n";
@@ -242,7 +248,8 @@ tl::expected<void, std::string> RecordActivation(const Host& host,
   if (!written || rename(temp.c_str(), record.c_str()) != 0) {
     const int error = written ? errno : write_error;
     unlink(temp.c_str());
-    return tl::unexpected("cannot write " + record + ": " + Errno(error));
+    return tl::unexpected("cannot write " + record + ": " + Errno(error) +
+                          kRuntimeFix);
   }
   return {};
 }
