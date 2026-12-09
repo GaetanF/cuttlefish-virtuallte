@@ -114,8 +114,10 @@ tl::expected<InstanceActivity, std::string> LookOnce(const CliHost& host,
     }
     const std::string base = host.host.proc_dir + "/" + std::string(name);
     if (own_only) {
-      struct stat owner {};
-      if (lstat(base.c_str(), &owner) != 0 || owner.st_uid != geteuid()) {
+      // The real uid (dispatch::ProcessUid): a non-dumpable process of this
+      // user, whose /proc directory root owns, is still counted.
+      const auto uid = dispatch::ProcessUid(base);
+      if (!uid || *uid != geteuid()) {
         continue;
       }
     }

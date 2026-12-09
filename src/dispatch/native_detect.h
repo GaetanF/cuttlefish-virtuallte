@@ -16,6 +16,9 @@
 
 #pragma once
 
+#include <sys/types.h>
+
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -66,11 +69,19 @@ struct NativeDetection {
   std::string message;  // what was found; with native, what to do
 };
 
+// The real uid of the process whose /proc directory is `base`: the "Uid:"
+// line of its status (readable for every process, and right for a
+// non-dumpable one, whose directory root owns), else the directory's
+// owner; nullopt when it is gone.
+std::optional<uid_t> ProcessUid(const std::string& base);
+
 // Scans <proc_dir>/<pid>/exe and environ, and host.proc_locks for the
 // holders of <run_dir>/locks/instance-<N>.{modem,webrtc}. `official_roots`
 // are the directories whose bin/ holds the official programs (a farm's
 // official_root; /usr/lib/cuttlefish-common when empty). Processes that
-// vanish, or whose exe cannot be read (another user's), are skipped. An
+// vanish are skipped. Run as root, a process whose exe cannot be read is
+// counted undetermined; run as a user, other users' processes (which it
+// cannot read, and which cannot be this user's instance) are skipped. An
 // error only when /proc cannot be listed or the lock table cannot be read.
 tl::expected<NativeDetection, std::string> DetectNativeUnderActivation(
     const Host& host, int instance,

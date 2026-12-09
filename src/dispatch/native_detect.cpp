@@ -101,6 +101,28 @@ tl::expected<bool, std::string> LockHeld(const Host& host,
 
 }  // namespace
 
+std::optional<uid_t> ProcessUid(const std::string& base) {
+  if (auto status = ReadSmallFile(base + "/status", 64 * 1024); status) {
+    const size_t at = status->find("\nUid:");
+    if (at != std::string::npos) {
+      const size_t begin = status->find_first_of("0123456789", at + 5);
+      const size_t end = status->find_first_not_of("0123456789", begin);
+      if (begin != std::string::npos && begin < status->find('\n', at + 1)) {
+        try {
+          return static_cast<uid_t>(
+              std::stoul(status->substr(begin, end - begin)));
+        } catch (const std::exception&) {
+        }
+      }
+    }
+  }
+  struct stat st {};
+  if (lstat(base.c_str(), &st) != 0) {
+    return std::nullopt;
+  }
+  return st.st_uid;
+}
+
 tl::expected<NativeDetection, std::string> DetectNativeUnderActivation(
     const Host& host, int instance,
     const std::vector<std::string>& official_roots) {
@@ -138,6 +160,14 @@ tl::expected<NativeDetection, std::string> DetectNativeUnderActivation(
       continue;
     }
     const std::string base = host.proc_dir + "/" + std::string(name);
+    if (geteuid() != 0) {
+      // As a user: another user's process cannot be this user's instance,
+      // and could not be read anyway.
+      const auto uid = ProcessUid(base);
+      if (!uid || *uid != geteuid()) {
+        continue;
+      }
+    }
     auto exe = ReadLinkAt(base + "/exe");
     if (!exe) {
       // Gone since the listing, or a kernel thread (no exe): not one of
