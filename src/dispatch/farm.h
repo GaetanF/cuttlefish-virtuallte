@@ -53,17 +53,19 @@ inline constexpr const char* kStampedPrograms[] = {"modem_simulator",
 // The error a dispatcher gives when the official binary is no longer the
 // file the farm was made for.
 inline constexpr char kStaleFarm[] =
-    "farm built for another cuttlefish-base; regenerate with "
-    "cuttlefish-virtuallte-farm or recreate the group";
+    "farm built for another cuttlefish-base; stop the whole group and "
+    "refresh its farm (cvd-virtuallte refresh)";
 
-// The remedy for a farm a group can no longer run from. A group's farm is
-// fixed when the group is created (cvd links the group to it), so an
-// existing group needs a new one.
-inline constexpr char kRecreateGroupFix[] =
-    ". Fix: stop the group, remove it (cvd rm deletes its disks and data) "
-    "and create it again, which gives it a new farm; "
-    "cuttlefish-virtuallte-farm create alone cannot change the farm of an "
-    "existing group";
+// The remedy for a farm a group can no longer run from. A group's farm path
+// is fixed when the group is created (cvd links the group to it); once the
+// whole group is stopped, its farm is refreshed in place to the installed
+// versions, and the group keeps its data. The dispatcher never refreshes:
+// a running group must not mix versions.
+inline constexpr char kRefreshGroupFix[] =
+    ". Fix: stop the whole group (cvd-virtuallte stop <N>, or cvd "
+    "--group_name=<group> stop), then run cvd-virtuallte refresh <N>, or "
+    "cvd-virtuallte start <N>, which refreshes the farm of a stopped group "
+    "first; the group keeps its data";
 
 // What makes cvd relink a farm's bin/ entries to cuttlefish-common, which a
 // VirtualLTE group must never use.
@@ -107,6 +109,10 @@ struct Farm {
                               // binaries (canonical once located)
   std::string host_package;   // the host package the farm was made from
   std::string fingerprint;    // the generator's identifier of its inputs
+  // The farm's directory name when it is not its fingerprint: a farm
+  // refreshed in place keeps the name (the path its group was created
+  // with) of its first contents. Empty: named after its fingerprint.
+  std::string name;
   std::string virtuallte_version;
   std::string cuttlefish_base_version;  // informative
   // kStampedPrograms -> the official file each one resolved to.

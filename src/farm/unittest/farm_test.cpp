@@ -472,7 +472,7 @@ TEST_F(FarmTest, VerifyNamesAStaleOfficialBinary) {
   auto r = VerifyExistingFarm(Host(), created.path);
   ASSERT_FALSE(r);
   EXPECT_EQ(r.error().find(dispatch::kStaleFarm), 0u) << r.error();
-  EXPECT_NE(r.error().find(dispatch::kRecreateGroupFix), std::string::npos);
+  EXPECT_NE(r.error().find(dispatch::kRefreshGroupFix), std::string::npos);
 }
 
 TEST_F(FarmTest, VerifyNamesAChangedInput) {
@@ -972,6 +972,71 @@ Ran RunCommand(const std::vector<std::string>& argv,
   return ran;
 }
 
+// ---------------------------------------------------------- Refresh
+
+// After cuttlefish-base is reinstalled (or upgraded), the farm of a stopped
+// group is refreshed in place: same path, which farm.json now records as
+// its name, new contents, and a dispatcher locates it again.
+TEST_F(FarmTest, RefreshKeepsThePathAndMakesTheFarmCurrent) {
+  const Created created = Create();
+  const std::string link = MakeGroup(created.path, "g1");
+  Reinstall(Common() + "/bin/modem_simulator");
+  ASSERT_FALSE(VerifyExistingFarm(Host(), created.path));
+  auto r = RefreshFarm(Host(), Farms(), created.path);
+  ASSERT_TRUE(r) << r.error();
+  EXPECT_TRUE(r->changed);
+  EXPECT_EQ(r->path, created.path);
+  EXPECT_TRUE(r->leftover.empty()) << r->leftover;
+  auto verified = VerifyExistingFarm(Host(), created.path);
+  EXPECT_TRUE(verified) << verified.error();
+  const std::string name = fs::path(created.path).filename().string();
+  auto located =
+      dispatch::LocateFarm((created.path + "/bin/modem_simulator").c_str());
+  ASSERT_TRUE(located) << located.error();
+  EXPECT_EQ(located->name, name);
+  EXPECT_NE(located->fingerprint, name);
+  EXPECT_EQ(FarmNames(), std::set<std::string>{name});  // nothing left over
+  // Current: nothing to do.
+  auto again = RefreshFarm(Host(), Farms(), created.path);
+  ASSERT_TRUE(again) << again.error();
+  EXPECT_FALSE(again->changed);
+  // gc keeps it: its group still links to it.
+  auto report = CollectGarbage(Host(), Farms());
+  ASSERT_TRUE(report) << report.error();
+  EXPECT_TRUE(fs::exists(created.path));
+  fs::remove(link);
+}
+
+TEST_F(FarmTest, RefreshIsRefusedWhileAProgramHoldsTheFarm) {
+  const Created created = Create();
+  Reinstall(Common() + "/bin/webRTC");
+  const auto before = Snapshot(created.path);
+  const int held = HoldShared(created.path);
+  auto r = RefreshFarm(Host(), Farms(), created.path);
+  close(held);
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("refusing to refresh"), std::string::npos)
+      << r.error();
+  EXPECT_NE(r.error().find("stop the whole group"), std::string::npos);
+  EXPECT_EQ(Snapshot(created.path), before);
+}
+
+TEST_F(FarmTest, RefreshKeepsTheCuttlefishLine) {
+  const Created created = Create();
+  Reinstall(Common() + "/bin/webRTC");
+  const auto before = Snapshot(created.path);
+  base_version_ = "1.58.0";
+  auto r = RefreshFarm(Host(), Farms(), created.path);
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("1.58.0"), std::string::npos) << r.error();
+  EXPECT_EQ(Snapshot(created.path), before);
+}
+
+TEST_F(FarmTest, RefreshRefusesWhatIsNotAFarmOfTheFarmsDirectory) {
+  auto r = RefreshFarm(Host(), Farms(), Package());
+  EXPECT_FALSE(r);
+}
+
 class FarmCommandTest : public FarmTest {
  protected:
   std::vector<std::string> ToolEnv() {
@@ -1212,6 +1277,54 @@ TEST_F(FarmCommandTest, AReinstalledCuttlefishBaseMakesTheFarmStale) {
   EXPECT_TRUE(Exists(farm + "/bin/modem_simulator"));
   const std::string new_farm = again.out.substr(0, again.out.size() - 1);
   EXPECT_EQ(Dispatch(new_farm, "modem_simulator", dump).status, 0);
+}
+
+// A refresh that stops midway (the process dies) leaves the old farm or
+// the new one, each complete: never a mix. gc removes the leftover copy,
+// and a new refresh completes it.
+TEST_F(FarmCommandTest, RefreshInterruptedLeavesAValidFarm) {
+  for (const std::string stage : {"built", "exchanged"}) {
+    const Created created = Create();
+    const std::string name = fs::path(created.path).filename().string();
+    Reinstall(Common() + "/bin/modem_simulator");
+    const auto before = Snapshot(created.path);
+    std::vector<std::string> env = ToolEnv();
+    env.push_back("CFVL_TEST_REFRESH_CRASH_AT=" + stage);
+    const Ran crashed =
+        RunCommand({CFVL_TEST_FARM_TOOL, "refresh", created.path}, env);
+    EXPECT_EQ(crashed.status, 75) << stage << crashed.err;
+    if (stage == "built") {
+      EXPECT_EQ(Snapshot(created.path), before) << "the old farm, intact";
+    } else {
+      auto verified = VerifyExistingFarm(Host(), created.path);
+      EXPECT_TRUE(verified) << stage << ": " << verified.error();
+    }
+    EXPECT_GT(FarmNames().size(), 1u) << "a leftover copy";
+    // The leftover goes with gc (no group: the farm itself goes too
+    // unless a group links it).
+    const std::string link = MakeGroup(created.path, "g-" + stage);
+    ASSERT_EQ(Tool({"gc"}).status, 0);
+    EXPECT_EQ(FarmNames(), std::set<std::string>{name}) << stage;
+    const Ran done = Tool({"refresh", created.path});
+    EXPECT_EQ(done.status, 0) << done.err;
+    EXPECT_NE(done.out.find(stage == "built" ? "refreshed"
+                                             : "already current"),
+              std::string::npos)
+        << done.out;
+    auto verified = VerifyExistingFarm(Host(), created.path);
+    EXPECT_TRUE(verified) << stage << ": " << verified.error();
+    fs::remove(link);
+    ASSERT_EQ(Tool({"gc"}).status, 0);
+  }
+}
+
+TEST_F(FarmCommandTest, ARawStartOnAStaleFarmNamesRefresh) {
+  const Created created = Create();
+  Reinstall(Common() + "/bin/modem_simulator");
+  const Ran r = Dispatch(created.path, "modem_simulator", root_ + "/dump");
+  EXPECT_EQ(r.status, 1);
+  EXPECT_NE(r.err.find("cvd-virtuallte refresh"), std::string::npos)
+      << r.err;
 }
 
 }  // namespace

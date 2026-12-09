@@ -18,6 +18,7 @@
 
 #include <sys/types.h>
 
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -115,6 +116,33 @@ tl::expected<Created, std::string> CreateFarm(const FarmHost& host,
 // The error names the first difference and the fix.
 tl::expected<void, std::string> VerifyExistingFarm(const FarmHost& host,
                                                    const std::string& farm);
+
+struct Refreshed {
+  std::string path;
+  bool changed = false;  // false: it already was what this host needs
+  // An old copy left in the farms directory (gc removes it), or empty.
+  std::string leftover;
+};
+
+// Called at each stage of a refresh: "built" (the new copy is made, the
+// group's farm is still the old one) and "exchanged" (the new copy is in
+// place, the old one not yet removed). For fault injection in tests.
+using RefreshHook = std::function<void(std::string_view stage)>;
+
+// Refreshes the farm `farm` of a stopped group in place (cvd-virtuallte
+// refresh, docs/farm.md "Refresh"): planned again from the host package
+// its farm.json records, with the installed cuttlefish-virtuallte and
+// cuttlefish-base (a cuttlefish-base outside the Cuttlefish line is
+// refused, as by create). The farm keeps its path, the one its group was
+// created with; farm.json records that name when it is no longer the
+// fingerprint. Refused while any program holds the farm (its in-use file
+// cannot be locked exclusively). The new copy is built beside it and
+// exchanged with it in one renameat2(RENAME_EXCHANGE): a crash leaves the
+// old farm or the new one, each complete, never a mix.
+tl::expected<Refreshed, std::string> RefreshFarm(const FarmHost& host,
+                                                 const std::string& farms_dir,
+                                                 const std::string& farm,
+                                                 const RefreshHook& hook = {});
 
 // Makes `farms_dir` (and its parent, the cuttlefish-virtuallte directory)
 // when missing, mode 0700, and checks both are real directories of this

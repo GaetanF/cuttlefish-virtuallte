@@ -65,7 +65,8 @@ std::string Describe(long pid, const std::string& exe) {
 }
 
 tl::expected<InstanceActivity, std::string> LookOnce(const CliHost& host,
-                                                     int instance) {
+                                                     int instance,
+                                                     bool own_only) {
   InstanceActivity activity;
   auto detected =
       dispatch::DetectNativeUnderActivation(host.host, instance, {});
@@ -79,7 +80,9 @@ tl::expected<InstanceActivity, std::string> LookOnce(const CliHost& host,
                                std::to_string(instance) + ": " +
                                Describe(p.pid, p.exe));
   }
-  activity.undetermined = detected->undetermined;
+  // Another user's process cannot be read by a user: own_only leaves the
+  // detector's count out and counts this user's own below.
+  activity.undetermined = own_only ? 0 : detected->undetermined;
   const std::string locks = host.host.run_dir + "/locks/";
   if (detected->modem_lock_held) {
     activity.running.push_back(locks + "instance-" +
@@ -110,6 +113,12 @@ tl::expected<InstanceActivity, std::string> LookOnce(const CliHost& host,
       continue;
     }
     const std::string base = host.host.proc_dir + "/" + std::string(name);
+    if (own_only) {
+      struct stat owner {};
+      if (lstat(base.c_str(), &owner) != 0 || owner.st_uid != geteuid()) {
+        continue;
+      }
+    }
     bool unreadable = false;
     const auto value = InstanceVariable(base + "/environ", &unreadable);
     if (!value) {
@@ -143,18 +152,28 @@ tl::expected<InstanceActivity, std::string> LookOnce(const CliHost& host,
   return activity;
 }
 
-}  // namespace
-
-tl::expected<InstanceActivity, std::string> CheckInstanceActivity(
-    const CliHost& host, int instance) {
+tl::expected<InstanceActivity, std::string> Look(const CliHost& host,
+                                                 int instance, bool own_only) {
   for (int attempt = 0;; ++attempt) {
-    auto activity = LookOnce(host, instance);
+    auto activity = LookOnce(host, instance, own_only);
     if (!activity || activity->undetermined == 0 ||
         attempt + 1 >= host.settle_tries) {
       return activity;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
   }
+}
+
+}  // namespace
+
+tl::expected<InstanceActivity, std::string> CheckInstanceActivity(
+    const CliHost& host, int instance) {
+  return Look(host, instance, /*own_only=*/false);
+}
+
+tl::expected<InstanceActivity, std::string> CheckOwnInstanceActivity(
+    const CliHost& host, int instance) {
+  return Look(host, instance, /*own_only=*/true);
 }
 
 }  // namespace cuttlefish::cli

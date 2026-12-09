@@ -207,17 +207,15 @@ and a WARNING says to delete them once it has stopped. The system group
 | Step | Native instances | Running VirtualLTE instance | Stopped VirtualLTE group | Activation files | Farms |
 |---|---|---|---|---|---|
 | install | untouched | — | — | read by the sync | — |
-| upgrade | untouched | keeps running on the old files: dpkg replaces each file by renaming the new one over it, and a running process keeps the old inode; the sync may exit 2 if an activation changed meanwhile (a WARNING) | its next `start` is refused: the farm was made by the old version ("farm built for another cuttlefish-virtuallte"); recreate the group (below) | kept, re-synced | kept; new groups get new farms (the fingerprint includes the version) |
+| upgrade | untouched | keeps running on the old files: dpkg replaces each file by renaming the new one over it, and a running process keeps the old inode; the sync may exit 2 if an activation changed meanwhile (a WARNING) | a program it restarts by itself is refused (the farm was made by the old version, "farm built for another cuttlefish-virtuallte"); `cvd-virtuallte restart` (or `start` of a stopped group) refreshes the farm in place and keeps the group's data (`docs/farm.md`, "Refresh") | kept, re-synced | kept; new groups get new farms (the fingerprint includes the version) |
 | remove | untouched | keeps running on the removed files' inodes, until stopped; the prerm prints a NOTE | its next `start` fails explicitly: the farm's `bin/modem_simulator` and `bin/webRTC` lead to dispatchers that no longer exist, so cvd cannot run them | kept (README is a conffile) | kept |
 | purge | untouched | keeps running; `/etc/cuttlefish-virtuallte` and `/run/cuttlefish-virtuallte` stay, with a WARNING | as for remove | deleted, unless an instance runs | kept |
 
-After an upgrade, each user recreates their VirtualLTE groups and removes
-the old farms:
+After an upgrade, each user restarts their VirtualLTE groups as a whole;
+each farm is refreshed in place and the groups keep their data:
 
 ```
-cvd-virtuallte stop <N>
-cvd-virtuallte remove <N>        # the group's disks and data are deleted
-cvd-virtuallte create <N> --host-tools=<dir> --product-path=<dir> ...
+cvd-virtuallte restart <N>       # stop, refresh the farm, start
 cvd-virtuallte gc                # or: cuttlefish-virtuallte-farm gc
 ```
 

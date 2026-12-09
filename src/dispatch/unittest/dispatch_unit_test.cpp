@@ -983,9 +983,30 @@ TEST_F(LocateFarmTest, FarmNotNamedAfterItsFingerprintIsRefused) {
   std::filesystem::rename(Farm(), dir_.path() + "/moved");
   auto farm = LocateFarm((dir_.path() + "/moved/bin/modem_simulator").c_str());
   ASSERT_FALSE(farm);
-  EXPECT_NE(farm.error().find("is not named after its fingerprint"),
-            std::string::npos)
+  EXPECT_NE(farm.error().find("it was moved or copied"), std::string::npos)
       << farm.error();
+}
+
+// A farm refreshed in place keeps the name its group was created with,
+// which farm.json records next to its new fingerprint.
+TEST(FarmJsonName, ARefreshedFarmIsLocatedByItsRecordedName) {
+  Farm farm;
+  farm.official_root = "/usr/lib/cuttlefish-common";
+  farm.host_package = "/h";
+  farm.fingerprint = std::string(64, 'b');
+  farm.virtuallte_version = kVirtualLteVersion;
+  farm.cuttlefish_base_version = "1.57.15";
+  farm.official_binaries["modem_simulator"] = {"/x", "1", 1, 1};
+  farm.official_binaries["webRTC"] = {"/y", "2", 2, 2};
+  auto plain = ParseFarmJson("f", FarmJson(farm));
+  ASSERT_TRUE(plain) << plain.error();
+  EXPECT_TRUE(plain->name.empty());
+  EXPECT_EQ(FarmJson(farm).find("\"name\""), std::string::npos);
+  farm.name = std::string(64, 'a');
+  auto named = ParseFarmJson("f", FarmJson(farm));
+  ASSERT_TRUE(named) << named.error();
+  EXPECT_EQ(named->name, farm.name);
+  EXPECT_EQ(named->fingerprint, farm.fingerprint);
 }
 
 TEST_F(LocateFarmTest, StaleFarmErrorsTellHowToRecreateTheGroup) {
@@ -996,7 +1017,7 @@ TEST_F(LocateFarmTest, StaleFarmErrorsTellHowToRecreateTheGroup) {
   ASSERT_EQ(rename((path + ".new").c_str(), path.c_str()), 0);
   auto r = OfficialBinary(*farm, "modem_simulator");
   ASSERT_FALSE(r);
-  EXPECT_NE(r.error().find(kRecreateGroupFix), std::string::npos)
+  EXPECT_NE(r.error().find(kRefreshGroupFix), std::string::npos)
       << r.error();
 }
 
@@ -1052,7 +1073,7 @@ TEST_F(FarmLinksTest, SiblingRelinkedToTheOfficialProgramIsAnError) {
   EXPECT_NE(r.error().find("--host_substitutions"), std::string::npos);
   EXPECT_NE(r.error().find("LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE"),
             std::string::npos);
-  EXPECT_NE(r.error().find(kRecreateGroupFix), std::string::npos);
+  EXPECT_NE(r.error().find(kRefreshGroupFix), std::string::npos);
 }
 
 TEST_F(FarmLinksTest, OwnEntryRelinkedIsAnError) {

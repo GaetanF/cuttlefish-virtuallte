@@ -220,17 +220,22 @@ apt-get install -y ./cuttlefish-virtuallte_<new version>_<arch>.deb
 Running instances keep running on the old binaries until stopped. If the
 administrator changed an activation of a running instance meanwhile, the
 installation still succeeds, with a WARNING ("status 2"): stop that
-instance, then `cvd-virtuallte sync`. Then each user recreates each
-VirtualLTE group, since farms are tied to the add-on's version (its disks
-and data are deleted):
+instance, then `cvd-virtuallte sync`. A group that runs is not disturbed,
+and nothing in its farm changes; a program of it that restarts by itself
+(`cvd restart` outside the CLI, `--restart_subprocesses`) is refused, so
+that old and new versions never mix in one group. Then each user restarts
+each VirtualLTE group **as a whole**; its farm is refreshed in place to
+the new version, and the group keeps its disks and data:
 
 ```
-cvd-virtuallte stop 3
-cvd-virtuallte remove 3
-cvd-virtuallte create 3 --host-tools=$HOME/fetched/host_tools \
-    --product-path=$HOME/fetched/images
-cvd-virtuallte gc
+cvd-virtuallte restart 3     # stops the group, refreshes its farm, starts it
 ```
+
+or, for a group already stopped, `cvd-virtuallte start 3` (which refreshes
+first), or `cvd-virtuallte refresh 3` before a raw `cvd start` (which
+otherwise fails, naming the refresh). See [farm.md](farm.md), "Refresh".
+A real KVM boot of a group across an upgrade and refresh is not yet
+qualified: check the first one on each host.
 
 **Rollback** to the previous package: install it the same way, with
 `--allow-downgrades`:
@@ -239,13 +244,17 @@ cvd-virtuallte gc
 apt-get install -y --allow-downgrades ./cuttlefish-virtuallte_<old version>_<arch>.deb
 ```
 
-Farms made by that version verify again; groups made on the newer one must
-be recreated. Keep the previous release directory for that.
+Farms made by that version and not refreshed since verify again. A farm
+refreshed by the newer version records a `name` the older one does not
+know: the older version refuses it, and has no refresh; recreate those
+groups (`cvd rm` deletes their data). Keep the previous release directory
+for that.
 
 An upgrade of `cuttlefish-base` (after `apt-mark unhold`, only to a
 version the add-on's Depends accepts) makes every farm stale as well:
-recreate the groups the same way ([operations.md](operations.md),
-"Upgrades").
+restart each group the same way ([operations.md](operations.md),
+"Upgrades"); a cuttlefish-base outside the add-on's Cuttlefish line is
+refused by the refresh, as by `create`.
 
 ## 9. Removal
 

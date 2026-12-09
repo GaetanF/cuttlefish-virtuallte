@@ -92,6 +92,7 @@ constexpr char kUsageText[] =
     "  stop (<N> | --group=<name>) [cvd stop flags]\n"
     "  restart <N> [cvd restart flags]\n"
     "  powerwash <N> [cvd powerwash flags]\n"
+    "  refresh (<N> | --group=virtuallte_<N>)\n"
     "  remove (<N> | --group=<name>)\n"
     "  status [<N>]\n"
     "  gc\n"
@@ -855,12 +856,161 @@ tl::expected<VirtualLteGroup, std::string> FindGroup(const CliHost& host,
   return CheckGroup(**group, instance);
 }
 
-std::string RecreateFix(int instance) {
+std::string RefreshFix(int instance) {
   const std::string n = std::to_string(instance);
-  return ". Fix: recreate the group on a new farm: cvd-virtuallte stop " + n +
-         ", cvd-virtuallte remove " + n +
-         " (this deletes the group's disks and data), then cvd-virtuallte "
-         "create " + n + " --host-tools=<dir> --product-path=<dir>";
+  return ". Fix: stop the whole group (cvd-virtuallte stop " + n +
+         "), then cvd-virtuallte refresh " + n + ", or cvd-virtuallte start " +
+         n + ", which refreshes the farm of a stopped group first; the group "
+         "keeps its data";
+}
+
+bool AllStopped(const FleetGroup& group) {
+  return std::all_of(group.instances.begin(), group.instances.end(),
+                     [](const FleetInstance& i) { return i.status == "Stopped"; });
+}
+
+// Refreshes the farm of the stopped group of instance N (docs/farm.md,
+// "Refresh"). Stopped: cvd fleet says every instance of the group is
+// Stopped, no process of this user's runs for the instance (an unreadable
+// one counts as running: fail closed), and no program holds the farm (its
+// in-use file locks exclusively, which RefreshFarm requires).
+int RefreshGroup(const CliHost& host, const Io& io, int instance) {
+  const std::string n = std::to_string(instance);
+  auto group = FindGroup(host, instance);
+  if (!group) {
+    io.Error(group.error());
+    return kFailed;
+  }
+  const std::string stop_fix = ". Fix: stop the whole group (cvd-virtuallte "
+                               "stop " + n + "), then retry";
+  if (!AllStopped(group->group)) {
+    io.Error("refusing to refresh the farm of group " + group->group.name +
+             ": cvd fleet shows it running, and a running group never "
+             "changes farm" + stop_fix);
+    return kFailed;
+  }
+  auto activity = CheckOwnInstanceActivity(host, instance);
+  if (!activity) {
+    io.Error("cannot tell whether instance " + n + " runs: " +
+             activity.error() + stop_fix);
+    return kFailed;
+  }
+  if (!activity->running.empty() || activity->undetermined > 0) {
+    for (const std::string& line : activity->running) {
+      io.Error(line);
+    }
+    io.Error("refusing to refresh the farm of group " + group->group.name +
+             ": " +
+             (activity->running.empty()
+                  ? std::to_string(activity->undetermined) +
+                        " of this user's processes could not be read, so "
+                        "instance " + n + " cannot be shown to be stopped"
+                  : "instance " + n + " still runs (above)") +
+             stop_fix);
+    return kFailed;
+  }
+  auto farms_dir = farm::FarmsDirFromEnvironment();
+  if (!farms_dir) {
+    io.Error(farms_dir.error());
+    return kFailed;
+  }
+  auto refreshed = farm::RefreshFarm(host.farm, *farms_dir, group->farm);
+  if (!refreshed) {
+    io.Error(refreshed.error());
+    return kFailed;
+  }
+  if (!refreshed->leftover.empty()) {
+    io.Warning("an old copy of the farm was left: " + refreshed->leftover);
+  }
+  io.Say(refreshed->changed
+             ? "refreshed the farm " + group->farm + " of group " +
+                   group->group.name + " to cuttlefish-virtuallte " +
+                   dispatch::kVirtualLteVersion +
+                   "; the group keeps its data"
+             : "the farm " + group->farm + " of group " + group->group.name +
+                   " is already current");
+  return kOk;
+}
+
+// Before a launch: the group's farm verifies, or it is refreshed. A farm
+// whose dispatcher entries were relinked (cvd's development substitutions)
+// is never refreshed silently: LaunchWithChecks reports it. A running group
+// is stopped first only when `may_stop` (restart, powerwash); start refuses
+// it. *refreshed tells that the group was stopped and its farm refreshed.
+int EnsureCurrentFarm(const CliHost& host, const Io& io, int instance,
+                      const VirtualLteGroup* group, bool may_stop,
+                      bool* refreshed) {
+  *refreshed = false;
+  if (farm::VerifyExistingFarm(host.farm, group->farm)) {
+    return kOk;
+  }
+  dispatch::Farm entries;
+  entries.root = group->farm;
+  for (const char* program : dispatch::kDispatchedPrograms) {
+    const std::string entry = group->farm + "/bin/" + program;
+    if (!dispatch::CheckFarmLinks(entries, host.farm.prefix, program,
+                                  entry.c_str())) {
+      return kOk;  // LaunchWithChecks refuses it, with the cause
+    }
+  }
+  if (!AllStopped(group->group)) {
+    if (!may_stop) {
+      io.Error("the farm of group " + group->group.name + " was made for "
+               "other versions of the host tools than the installed ones, "
+               "and the group runs: refusing to start it, a running group "
+               "never mixes versions" + RefreshFix(instance));
+      return kFailed;
+    }
+    io.Say("stopping group " + group->group.name + " to refresh its farm");
+    auto stop = RunCvd(host, {"--group_name=" + group->group.name, "stop"},
+                       /*capture=*/false);
+    if (!stop || stop->status != 0) {
+      io.Error("cvd stop of group " + group->group.name + " failed (" +
+               (stop ? "exit " + std::to_string(stop->status) : stop.error()) +
+               "), so its farm was not refreshed" + RefreshFix(instance));
+      return kFailed;
+    }
+  }
+  if (int status = RefreshGroup(host, io, instance); status != kOk) {
+    return status;
+  }
+  *refreshed = true;
+  return kOk;
+}
+
+int Refresh(const CliHost& host, const Io& io,
+            const std::vector<std::string>& args) {
+  if (args.size() < 2) {
+    return Usage(io, "refresh needs an instance number or --group");
+  }
+  size_t i = 1;
+  auto named = TakeOption(args, &i, "group");
+  if (!named) {
+    return Usage(io, named.error());
+  }
+  std::optional<int> instance;
+  if (*named) {
+    const std::string prefix = GroupName(0).substr(0, GroupName(0).size() - 1);
+    if ((*named)->rfind(prefix, 0) == 0) {
+      instance = ParseInstance((*named)->substr(prefix.size()));
+    }
+    if (!instance || args.size() != i) {
+      return Usage(io, "refresh --group takes a VirtualLTE group name, " +
+                           GroupName(1) + " for instance 1");
+    }
+  } else {
+    if (args.size() != 2) {
+      return Usage(io, "refresh needs an instance number or --group");
+    }
+    instance = ParseInstance(args[1]);
+    if (!instance) {
+      return Usage(io, "\"" + args[1] + "\" is not an instance number");
+    }
+  }
+  if (RunAsRoot(host)) {
+    return RefuseRoot(io, "refresh");
+  }
+  return RefreshGroup(host, io, *instance);
 }
 
 tl::expected<std::string, std::string> OfficialRoot(const std::string& farm) {
@@ -878,11 +1028,15 @@ tl::expected<std::string, std::string> OfficialRoot(const std::string& farm) {
 
 // Runs a cvd command that (re)launches the instance's programs, between the
 // farm checks (docs/farm.md, "Contract for the CLI and the package").
+// `known`: the group as cvd fleet just gave it, or null to ask cvd fleet.
 int LaunchWithChecks(const CliHost& host, const Io& io, int instance,
                      const std::string& command,
-                     const std::vector<std::string>& cvd_args) {
+                     const std::vector<std::string>& cvd_args,
+                     const VirtualLteGroup* known = nullptr) {
   const std::string n = std::to_string(instance);
-  auto group = FindGroup(host, instance);
+  auto group = known != nullptr
+                   ? tl::expected<VirtualLteGroup, std::string>(*known)
+                   : FindGroup(host, instance);
   if (!group) {
     io.Error(group.error());
     return kFailed;
@@ -902,12 +1056,12 @@ int LaunchWithChecks(const CliHost& host, const Io& io, int instance,
              "the installed host tools: " + verified.error());
     io.Error("refusing to start group " + group->group.name +
              ": its programs would mix versions, or run native" +
-             RecreateFix(instance));
+             RefreshFix(instance));
     return kFailed;
   }
   auto official_root = OfficialRoot(group->farm);
   if (!official_root) {
-    io.Error(official_root.error() + RecreateFix(instance));
+    io.Error(official_root.error() + RefreshFix(instance));
     return kFailed;
   }
 
@@ -929,7 +1083,7 @@ int LaunchWithChecks(const CliHost& host, const Io& io, int instance,
     io.Error("after cvd " + command + ", the farm of group " +
              group->group.name + " no longer verifies: " + verified.error());
     io.Error("the group was not stopped: its dispatchers refuse a changed "
-             "farm at their next start" + RecreateFix(instance));
+             "farm at their next start" + RefreshFix(instance));
     status = kFailed;
   }
   auto detected = dispatch::DetectNativeUnderActivation(host.host, instance,
@@ -1230,6 +1384,9 @@ int StopOrRemove(const CliHost& host, const Io& io,
                  const std::vector<std::string>& args) {
   const std::string& command = args[0];
   std::string group;
+  if (args.size() < 2) {
+    return Usage(io, command + " needs an instance number or --group");
+  }
   size_t i = 1;
   auto named = TakeOption(args, &i, "group");
   if (!named) {
@@ -1331,14 +1488,41 @@ int GroupCommand(const CliHost& host, const Io& io,
   }
   const std::string group = "--group_name=" + GroupName(*instance);
   const std::string n = std::to_string(*instance);
-  if (command == "start") {
-    std::vector<std::string> cvd_args = {group, "start", "--enable_audio=true",
+  std::vector<std::string> start_args = {group, "start", "--enable_audio=true",
                                          "--modem_simulator_count=1"};
-    cvd_args.insert(cvd_args.end(), flags.begin(), flags.end());
-    return LaunchWithChecks(host, io, *instance, "start", cvd_args);
+  auto found = FindGroup(host, *instance);
+  if (!found) {
+    io.Error(found.error());
+    return kFailed;
+  }
+  bool refreshed = false;
+  if (int status = EnsureCurrentFarm(host, io, *instance, &*found,
+                                     /*may_stop=*/command != "start",
+                                     &refreshed);
+      status != kOk) {
+    return status;
+  }
+  const VirtualLteGroup* known = refreshed ? nullptr : &*found;
+  if (command == "start") {
+    start_args.insert(start_args.end(), flags.begin(), flags.end());
+    return LaunchWithChecks(host, io, *instance, "start", start_args, known);
   }
   std::vector<std::string> cvd_args = {group, "--instance_name=" + n, command};
   cvd_args.insert(cvd_args.end(), flags.begin(), flags.end());
+  if (!refreshed) {
+    return LaunchWithChecks(host, io, *instance, command, cvd_args, known);
+  }
+  // Stopped and refreshed: restart is a start; powerwash needs the running
+  // launcher (cvd powerwash talks to run_cvd), so start, then powerwash.
+  io.Say("starting group " + GroupName(*instance) + " on its refreshed farm" +
+         (command == "restart" && !flags.empty()
+              ? " (the restart flags apply to cvd restart only, not used)"
+              : ""));
+  if (int status =
+          LaunchWithChecks(host, io, *instance, "start", start_args);
+      status != kOk || command == "restart") {
+    return status;
+  }
   return LaunchWithChecks(host, io, *instance, command, cvd_args);
 }
 
@@ -1486,7 +1670,7 @@ int Status(const CliHost& host, const Io& io,
         verified) {
       io.out << "  farm verified\n";
     } else {
-      io.Error(g.name + ": " + verified.error() + RecreateFix(*instance));
+      io.Error(g.name + ": " + verified.error() + RefreshFix(*instance));
       status = kFailed;
     }
     if (auto ready = ReadyActivation(host, *instance); ready) {
@@ -1602,6 +1786,9 @@ int RunCli(const CliHost& host, const std::vector<std::string>& args,
   }
   if (command == "status") {
     return Status(host, io, args);
+  }
+  if (command == "refresh") {
+    return Refresh(host, io, args);
   }
   if (command == "gc") {
     return Gc(host, io, args);

@@ -8,6 +8,9 @@ cuttlefish-virtuallte-farm \- the host tool directories VirtualLTE groups run fr
 .B cuttlefish-virtuallte-farm verify
 .I farm
 .br
+.B cuttlefish-virtuallte-farm refresh
+.I farm
+.br
 .B cuttlefish-virtuallte-farm gc
 .br
 .B cuttlefish-virtuallte-farm farms\-dir
@@ -34,10 +37,17 @@ Prints the path of the farm for the host package, made if needed.
 .B verify
 Checks a farm as a group would run from it now.
 .TP
+.B refresh
+Rebuilds a stale farm in place for the installed versions, at the same path,
+in one atomic exchange; refused while a program holds the farm. Use
+.BR "cvd-virtuallte refresh" ,
+which also checks that the whole group is stopped.
+.TP
 .B gc
 Removes the user's farms that no cvd group uses and no running program holds.
-Run it after removing VirtualLTE groups, after recreating them following an
-upgrade, and before removing the package: the package never deletes farms.
+It also removes what an interrupted refresh left. Run it after removing
+VirtualLTE groups and before removing the package: the package never deletes
+farms.
 .TP
 .B farms\-dir
 Prints the directory of the user's farms.

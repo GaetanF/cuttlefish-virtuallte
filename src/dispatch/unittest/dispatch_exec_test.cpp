@@ -1217,7 +1217,7 @@ TEST_F(DispatchExecTest, RelinkedSiblingIsRefusedInBothModes) {
   ExpectError(Run(WebRtcArgv(), Env(1, "t")),
               {entry + " leads to " + Official() + "/bin/modem_simulator",
                "--host_substitutions", "LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE",
-               kRecreateGroupFix},
+               kRefreshGroupFix},
               "t");
   Activate(1, SocketActivation());
   ExpectError(Run(WebRtcArgv(), Env(1, "t")), {"--host_substitutions"}, "t");

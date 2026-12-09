@@ -19,6 +19,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -866,13 +867,42 @@ std::string FirstDifference(const std::string& was, const std::string& now) {
 
 }  // namespace
 
+namespace {
+
+// A plan for the farm named `name`: farm.json records the name when it is
+// not the plan's fingerprint (a farm refreshed in place).
+void NamePlan(Plan& plan, const std::string& name) {
+  plan.farm.name = name == plan.farm.fingerprint ? "" : name;
+  plan.farm_json = dispatch::FarmJson(plan.farm);
+}
+
+// farms/.lock, shared: with other creations and refreshes, exclusive of gc.
+tl::expected<int, std::string> LockFarmsShared(const std::string& farms) {
+  const std::string lock_path = Join(farms, kFarmsLockName);
+  const int lock = open(lock_path.c_str(),
+                        O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+  if (lock < 0) {
+    return tl::unexpected(Errno(lock_path));
+  }
+  while (flock(lock, LOCK_SH) != 0) {
+    if (errno != EINTR) {
+      const std::string error = Errno(lock_path);
+      close(lock);
+      return tl::unexpected(error);
+    }
+  }
+  return lock;
+}
+
+}  // namespace
+
 tl::expected<void, std::string> VerifyExistingFarm(const FarmHost& host,
                                                    const std::string& farm) {
   auto root = Canonical(farm);
   if (!root) {
     return tl::unexpected("the farm " + root.error());
   }
-  const std::string fix = dispatch::kRecreateGroupFix;
+  const std::string fix = dispatch::kRefreshGroupFix;
   // As a dispatcher sees it: version, name, official binaries, links.
   auto located = dispatch::LocateFarm(Join(*root, "bin/modem_simulator").c_str());
   if (!located) {
@@ -900,6 +930,8 @@ tl::expected<void, std::string> VerifyExistingFarm(const FarmHost& host,
                           ", which cannot be planned again: " + plan.error() +
                           fix);
   }
+  NamePlan(*plan, located->name.empty() ? plan->farm.fingerprint
+                                        : located->name);
   if (plan->farm.fingerprint != located->fingerprint) {
     auto was = dispatch::ReadSmallFile(Join(*root, kFarmInputsPath),
                                        kMaxMetadataSize);
@@ -924,23 +956,14 @@ tl::expected<Created, std::string> CreateFarm(
     return tl::unexpected(farms.error());
   }
   // Shared with other creations, exclusive of gc.
-  const std::string lock_path = Join(*farms, kFarmsLockName);
-  const int lock = open(lock_path.c_str(),
-                        O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
-  if (lock < 0) {
-    return tl::unexpected(Errno(lock_path));
-  }
-  while (flock(lock, LOCK_SH) != 0) {
-    if (errno != EINTR) {
-      const std::string error = Errno(lock_path);
-      close(lock);
-      return tl::unexpected(error);
-    }
+  auto lock = LockFarmsShared(*farms);
+  if (!lock) {
+    return tl::unexpected(lock.error());
   }
   struct Closer {
     int fd;
     ~Closer() { close(fd); }
-  } closer{lock};
+  } closer{*lock};
 
   auto hp = Canonical(host_package);
   if (hp && (*hp == *farms || hp->rfind(*farms + "/", 0) == 0)) {
@@ -1003,6 +1026,120 @@ tl::expected<Created, std::string> CreateFarm(
                           " is not what was made: " + ok.error());
   }
   return created;
+}
+
+tl::expected<Refreshed, std::string> RefreshFarm(const FarmHost& host,
+                                                 const std::string& farms_dir,
+                                                 const std::string& farm,
+                                                 const RefreshHook& hook) {
+  auto farms = PrepareFarmsDir(farms_dir, /*create=*/false);
+  if (!farms) {
+    return tl::unexpected(farms.error());
+  }
+  auto root = Canonical(farm);
+  if (!root) {
+    return tl::unexpected("the farm " + root.error());
+  }
+  const size_t slash = root->rfind('/');
+  const std::string name = root->substr(slash + 1);
+  if (root->substr(0, slash) != *farms || !IsFingerprintName(name)) {
+    return tl::unexpected(*root + " is not a farm of " + *farms +
+                          ". Fix: give the host path of a VirtualLTE group");
+  }
+  auto lock = LockFarmsShared(*farms);
+  if (!lock) {
+    return tl::unexpected(lock.error());
+  }
+  struct Closer {
+    int fd;
+    ~Closer() {
+      if (fd >= 0) close(fd);
+    }
+  } farms_lock{*lock};
+
+  // What it was made from: only the host package is read from it.
+  const std::string json_path = Join(*root, dispatch::kFarmJsonPath);
+  auto text = dispatch::ReadSmallFile(json_path, kMaxMetadataSize);
+  if (!text) {
+    return tl::unexpected(json_path + ": " + text.error() +
+                          ". Fix: recreate the group (cvd rm deletes its "
+                          "data): this farm cannot be refreshed");
+  }
+  auto old_farm = dispatch::ParseFarmJson(json_path, *text);
+  if (!old_farm) {
+    return tl::unexpected(old_farm.error());
+  }
+  if (!(old_farm->name.empty() ? old_farm->fingerprint == name
+                               : old_farm->name == name)) {
+    return tl::unexpected("the farm " + *root + " is not named as " +
+                          json_path + " records: it was moved or copied. "
+                          "Fix: recreate the group (cvd rm deletes its data)");
+  }
+  auto plan = PlanFarm(host, old_farm->host_package);
+  if (!plan) {
+    return tl::unexpected("cannot refresh the farm " + *root + " (host "
+                          "package " + old_farm->host_package + "): " +
+                          plan.error());
+  }
+  NamePlan(*plan, name);
+  Refreshed refreshed{*root};
+  if (VerifyFarm(*plan, *root)) {
+    return refreshed;  // already what this host needs
+  }
+
+  const int farms_fd =
+      open(farms->c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (farms_fd < 0) {
+    return tl::unexpected(Errno(*farms));
+  }
+  Closer dir{farms_fd};
+  auto in_use = LockFarmExclusive(farms_fd, name);
+  if (!in_use) {
+    return tl::unexpected("refusing to refresh the farm " + *root + ": " +
+                          in_use.error() + ". Its group runs, or a program "
+                          "of it is still exiting. Fix: stop the whole "
+                          "group, then retry");
+  }
+  Closer held{*in_use};
+  const std::string tmp_name = TempName(".tmp-", name);
+  if (auto built = Build(*plan, Join(*farms, tmp_name)); !built) {
+    RemoveTree(farms_fd, tmp_name);
+    return tl::unexpected("cannot make the refreshed farm: " + built.error());
+  }
+  if (hook) hook("built");
+  if (renameat2(farms_fd, tmp_name.c_str(), farms_fd, name.c_str(),
+                RENAME_EXCHANGE) != 0) {
+    const int error = errno;
+    RemoveTree(farms_fd, tmp_name);
+    return tl::unexpected(
+        "cannot exchange the farm " + *root + " with its refreshed copy: " +
+        std::strerror(error) +
+        (error == EINVAL || error == ENOSYS
+             ? ". The file system of " + *farms + " cannot exchange two "
+               "directories atomically (renameat2 RENAME_EXCHANGE), and a "
+               "refresh is never done in pieces. Fix: keep the farms on a "
+               "local file system (ext4, xfs, btrfs, tmpfs)"
+             : std::string()) +
+        "; the farm was not changed");
+  }
+  if (hook) hook("exchanged");
+  refreshed.changed = true;
+  // The old copy now has the temporary name: out of the way, then removed.
+  const std::string trash_name = TempName(".trash-", name);
+  std::string old_name = tmp_name;
+  if (renameat(farms_fd, tmp_name.c_str(), farms_fd, trash_name.c_str()) ==
+      0) {
+    old_name = trash_name;
+  }
+  if (auto removed = RemoveTree(farms_fd, old_name); !removed) {
+    refreshed.leftover = Join(*farms, old_name) + " (" + removed.error() +
+                         "; cuttlefish-virtuallte-farm gc removes it)";
+  }
+  if (auto ok = VerifyFarm(*plan, *root); !ok) {
+    return tl::unexpected("the refreshed farm " + *root +
+                          " is not what was made: " + ok.error());
+  }
+  return refreshed;
 }
 
 }  // namespace cuttlefish::farm

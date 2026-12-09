@@ -20,6 +20,10 @@ dispatcher reads and checks).
 ${XDG_DATA_HOME:-$HOME/.local/share}/cuttlefish-virtuallte/farms/<fingerprint>/
 ```
 
+The name is the farm's fingerprint when it is made. It is also the path
+its group was created with (`cvd create --host_path`), which cvd keeps in
+the group: a farm refreshed in place keeps it ("Refresh").
+
 A relative `XDG_DATA_HOME` is ignored, as the XDG specification says. When
 `HOME` is not set either, the user's home directory from the password
 database is used.
@@ -53,6 +57,7 @@ private to the user who runs cvd.
 ```
 cuttlefish-virtuallte-farm create --host-package <dir>   # prints the farm's path
 cuttlefish-virtuallte-farm verify <farm>                 # checks a farm as a group would run from it now
+cuttlefish-virtuallte-farm refresh <farm>                # refreshes a stopped group's farm in place
 cuttlefish-virtuallte-farm gc                            # removes unused farms
 cuttlefish-virtuallte-farm farms-dir                     # prints the farms directory
 cuttlefish-virtuallte-farm detect-native <instance> [--farm <farm>]   # an activated instance running native?
@@ -63,6 +68,10 @@ cuttlefish-virtuallte-farm detect-native <instance> [--farm <farm>]   # an activ
   `cuttlefish-virtuallte-farm: ERROR: <what>. Fix: <how>`.
 - `verify` prints `<farm>: verified`, or the first difference as an error
   (see "Relinked dispatchers").
+- `refresh` prints `<farm>: refreshed` or `<farm>: already current` (see
+  "Refresh"). It checks only that no program holds the farm: users run
+  `cvd-virtuallte refresh`, which first checks that the whole group is
+  stopped.
 - `gc` prints one line per farm it saw: `removed <name>` or
   `kept <name>: <why>`.
 - `detect-native` prints what it found; when the instance is activated but
@@ -173,7 +182,8 @@ check hashes the four ([compatibility.md](compatibility.md)).
   "schema": 1,
   "official_root": "/usr/lib/cuttlefish-common",
   "host_package": "<the host package the farm was made from, canonical>",
-  "fingerprint": "<64 hex digits: the farm's name>",
+  "fingerprint": "<64 hex digits: the fingerprint of its contents>",
+  "name": "<64 hex digits: the farm's name, only when not the fingerprint>",
   "virtuallte_version": "<cuttlefish-virtuallte version that made the farm>",
   "cuttlefish_base_version": "<dpkg version of cuttlefish-base>",
   "official_binaries": {
@@ -183,8 +193,14 @@ check hashes the four ([compatibility.md](compatibility.md)).
 }
 ```
 
-Every key is required and an unknown key is refused (also inside
-`official_binaries` and in each stamp). `ino` is a decimal string: `ino_t`
+Every key is required but `name`, and an unknown key is refused (also
+inside `official_binaries` and in each stamp). `name` is written only by a
+refresh, when the farm's name (its first fingerprint) is no longer its
+fingerprint; a dispatcher requires the farm's directory to be named
+`name`, or `fingerprint` without it (a moved or copied farm is refused).
+A cuttlefish-virtuallte older than the refresh refuses a farm with `name`
+(unknown key): after a downgrade, a refreshed farm needs a refresh by the
+downgraded version, which has none; recreate its group then. `ino` is a decimal string: `ino_t`
 is unsigned 64-bit. The stamp has no device number (see "Stale farms").
 The dispatcher checks are in [activation.md](activation.md), "The farm".
 
@@ -261,6 +277,66 @@ that an interrupted start left behind.
 **The generator never changes a farm in place.** The only change any
 program makes to a farm is cvd's `bin/cvdalloc` replacement, always with
 the same target.
+
+## Refresh
+
+After an upgrade of cuttlefish-virtuallte or cuttlefish-base, a group's
+farm no longer matches the installed programs (see "Stale farms"). A
+**stopped** group's farm is refreshed in place, and the group keeps its
+data: `cvd-virtuallte refresh <N>`, or `cvd-virtuallte start`, `restart`
+or `powerwash`, which refresh the farm of a stopped group first
+(restart and powerwash stop the group first; [operations.md](operations.md)).
+
+**Why in place.** cvd records the farm's path in the group
+(`artifacts/host_tools`, a link to the `--host_path` of `cvd create`) and
+offers no way to change it. So the farm keeps its path, and farm.json
+records the name next to the new fingerprint. New groups still get farms
+named after their fingerprint.
+
+**Stopped.** No program of the group may run, or a restarted program
+would mix the new binaries with the old ones still running. The CLI
+requires all of:
+
+- `cvd fleet` shows every instance of the group `Stopped`;
+- no process of this user has `CUTTLEFISH_INSTANCE=<N>` (run_cvd, the
+  modem, webRTC, crosvm, a start in flight), and no instance lock of N is
+  held; a process of this user that cannot be read counts as running
+  (fail closed). Other users' processes cannot be read by a user and
+  cannot be in this user's group: they are not counted;
+- the farm's in-use file locks exclusively (`LOCK_EX|LOCK_NB`): no
+  dispatcher-started program holds it. `cuttlefish-virtuallte-farm
+  refresh` checks this one itself, and holds the lock to the end.
+
+**Steps** (`RefreshFarm`, `src/farm/generator.cpp`), under `farms/.lock`
+shared (gc excluded):
+
+1. read the farm's `farm.json` for its host package, and plan the farm
+   again from it with the installed versions, as `create` does. A
+   cuttlefish-base outside the Cuttlefish line is refused, as by `create`
+   ([compatibility.md](compatibility.md));
+2. if the farm already is that plan (with its name): nothing to do;
+3. lock the in-use file exclusively, or refuse;
+4. build the new farm in `farms/.tmp-<name>-…`, with the usual modes
+   (`0500`, `bin/` `0700`, no substitution marker);
+5. exchange it with the farm in one `renameat2(RENAME_EXCHANGE)`;
+6. rename the old copy to `.trash-…` and remove it.
+
+A crash before step 5 leaves the old farm as it was; after it, the new
+farm. Either is complete; the leftover copy (`.tmp-*` or `.trash-*`) is
+removed by the next gc. A file system that cannot exchange two
+directories (`EINVAL`: NFS, some FUSE file systems) makes the refresh
+fail, the farm unchanged; it is never done in pieces. The tests
+interrupt a refresh at both points (`CFVL_TEST_REFRESH_CRASH_AT`, test
+builds only).
+
+**Never in a dispatcher.** A dispatcher runs as the user, at every
+program start, and must stay simple: on a stale farm it refuses, and its
+error tells to stop the group and run `cvd-virtuallte refresh` (or
+`start`). A raw `cvd start` of a stopped group with a stale farm therefore
+fails explicitly until the farm is refreshed.
+
+**What is not qualified.** A real KVM boot of a group across an upgrade
+and refresh has not been run; the tests use stand-ins for the device.
 
 ## In use
 
@@ -381,8 +457,8 @@ both modes, checks before it runs anything:
    already calls `realpath` and `stat` on `<official_root>/bin/<program>`
    to check that it is an executable regular file. It now also compares
    the resolved path, inode, size and mtime with the recorded stamp.
-   - Otherwise: `farm built for another cuttlefish-base; regenerate with
-     cuttlefish-virtuallte-farm or recreate the group: the official <program>
+   - Otherwise: `farm built for another cuttlefish-base; stop the whole
+     group and refresh its farm (cvd-virtuallte refresh): the official <program>
      (<path>) is now <stamp>, but the farm <farm> was made for <stamp>.
      Fix: …` (the remedy below).
    - Each dispatcher compares the program it stands for: the modem
@@ -390,14 +466,11 @@ both modes, checks before it runs anything:
 3. **The farm still runs the dispatchers** (see "Relinked dispatchers").
 4. **The farm can be held** (see "In use").
 
-The remedy every one of these errors gives is the one that works for an
-existing group: `Fix: stop the group, remove it (cvd rm deletes its disks
-and data) and create it again, which gives it a new farm;
-cuttlefish-virtuallte-farm create alone cannot change the farm of an
-existing group`. A group is bound to its farm when `cvd create` links it
-(`artifacts/host_tools`), and `create` never remakes a farm a group uses.
-Rebinding a stopped group to a new farm would mean rewriting cvd's
-internal group records; it is not offered.
+The remedy every one of these errors gives: `Fix: stop the whole group
+(cvd-virtuallte stop <N>, or cvd --group_name=<group> stop), then run
+cvd-virtuallte refresh <N>, or cvd-virtuallte start <N>, which refreshes
+the farm of a stopped group first; the group keeps its data` (see
+"Refresh"). The dispatcher never refreshes a farm itself.
 
 **No device number in the stamp.** `st_dev` is not stable on every host:
 btrfs subvolumes get anonymous device numbers at mount, device-mapper
@@ -461,8 +534,8 @@ qualified-host SHA-256 check still applies to activated instances.
 
 | Event | Running group | Any relaunch of the modem or webRTC | New group |
 |---|---|---|---|
-| **cuttlefish-virtuallte upgraded** (dpkg replaces `/usr/lib/cuttlefish-virtuallte/{dispatch,bin}/*`) | Keeps running. dpkg renames new files over the old ones; running processes keep the old inodes, which stay alive until they exit. The farm is not touched: it is in the user's home, not a dpkg file. The modem and webRTC keep holding the farm. | run_cvd starts `<farm>/bin/<program>` again. The link now leads to the **new** dispatcher, which reads the old `farm.json`: version mismatch, explicit error, exit 1. | `create` computes a new fingerprint (version and binaries changed) and makes a new farm. |
-| **cuttlefish-base upgraded or reinstalled** | Keeps running. Its run_cvd, assemble_cvd and modem are the old inodes. | The dispatcher finds a new inode for the official program: stale-farm error, exit 1. | New stamps give a new fingerprint and a new farm. |
+| **cuttlefish-virtuallte upgraded** (dpkg replaces `/usr/lib/cuttlefish-virtuallte/{dispatch,bin}/*`) | Keeps running. dpkg renames new files over the old ones; running processes keep the old inodes, which stay alive until they exit. The farm is not touched: it is in the user's home, not a dpkg file. The modem and webRTC keep holding the farm. | run_cvd starts `<farm>/bin/<program>` again. The link now leads to the **new** dispatcher, which reads the old `farm.json`: version mismatch, explicit error, exit 1. Once the whole group is stopped, a refresh makes it start again ("Refresh"). | `create` computes a new fingerprint (version and binaries changed) and makes a new farm. |
+| **cuttlefish-base upgraded or reinstalled** | Keeps running. Its run_cvd, assemble_cvd and modem are the old inodes. | The dispatcher finds a new inode for the official program: stale-farm error, exit 1. Once stopped, a refresh. | New stamps give a new fingerprint and a new farm. |
 | **cvd fetch into the same host directory** | Unaffected, for the same reasons. | Native: stamp error when `official_root` is that directory (no marker). With the marker, the official programs are cuttlefish-common's and are unaffected; the farm's other links follow the new files. | The manifest changes, so a new farm. |
 
 run_cvd relaunches the modem and webRTC:
@@ -483,16 +556,17 @@ same version and stamp checks. A native group created on its own host path,
 without a farm, is not affected.
 
 The refusal is deliberate: a relaunched program would otherwise mix the new
-binaries with the old group. What prevents the surprise is the management
-CLI: it runs `cuttlefish-virtuallte-farm verify <farm>` before every
-`start`, `restart` and `powerwash` it issues, and refuses when it fails,
-telling the user to recreate the group on a new farm (see the contract).
-`verify` makes the same version and stamp checks as the dispatchers. A
-`cvd restart` run outside the CLI is not covered.
+binaries with the old group, inside a running group. What prevents the
+surprise is the management CLI: it verifies the farm before every
+`start`, `restart` and `powerwash` it issues. On a stale farm, `start`
+refreshes the farm of a stopped group and refuses a running one;
+`restart` and `powerwash` stop the group, refresh its farm, and start it
+(powerwash then powerwashes it: cvd's powerwash needs the running
+launcher). A `cvd restart` run outside the CLI is not covered: it fails
+on the dispatcher's refusal, as above.
 
-The remedy in every case is to stop the group, remove it and create it
-again; its data is lost (`cvd rm` deletes its disks). The CLI makes the new
-farm. Old farms stay until gc finds them unused.
+The group keeps its data: its disks are cvd's, in the group directory,
+and a refresh changes only the farm.
 
 ## Relinked dispatchers
 
@@ -800,9 +874,10 @@ What the management CLI and the package must do.
   `--host_substitutions` refused.
 - **The CLI, `start`, `restart`, `powerwash` of a VirtualLTE group**: run
   `cuttlefish-virtuallte-farm verify <the group's farm>` first (the farm is
-  where the group's `artifacts/host_tools` leads). On failure, refuse,
-  print its message, and tell the user to stop the group, remove it (its
-  data is lost) and create it again on a new farm. After the cvd command
+  where the group's `artifacts/host_tools` leads). On failure: a farm
+  whose dispatcher entries were relinked is refused as it is; otherwise
+  the farm is refreshed ("Refresh"), the group stopped first for restart
+  and powerwash, refused while it runs for start. After the cvd command
   returns, run `verify` again and `detect-native <N> --farm <farm>` for
   every activated instance of the group; on exit 4, stop the group (`cvd
   stop`) and report; a `verify` failure is reported, without stopping. Exit 0 with "starting or failing",
@@ -814,7 +889,7 @@ What the management CLI and the package must do.
   instance locks.
 - **The CLI, gc**: run `cuttlefish-virtuallte-farm gc` as the user:
   - after `cvd rm` of a VirtualLTE group;
-  - after recreating groups following an upgrade;
+  - after a refresh interrupted midway (its leftover copy);
   - optionally from a per-user systemd timer (daily).
 
   Exit status 3 means "try later". gc is safe at any time: it never removes a

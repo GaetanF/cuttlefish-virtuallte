@@ -253,10 +253,16 @@ may change or go.
   --product_path=<dir> --instance_nums=<N>`, then (unless `--nostart`)
   starts it as `start` does. With `--nostart` it takes no launch flag: cvd
   applies them when the group starts, so give them to `start`;
-- `start <N> [flags]`: checks the farm, runs `cvd --group_name=virtuallte_<N>
-  start --enable_audio=true --modem_simulator_count=1 [flags]`, checks again;
+- `start <N> [flags]`: checks the farm (a stale farm of a stopped group is
+  refreshed first; a running group's is refused), runs `cvd
+  --group_name=virtuallte_<N> start --enable_audio=true
+  --modem_simulator_count=1 [flags]`, checks again;
 - `restart <N>`, `powerwash <N>`: the same checks, around `cvd
-  --group_name=virtuallte_<N> --instance_name=<N> restart|powerwash`;
+  --group_name=virtuallte_<N> --instance_name=<N> restart|powerwash`; on a
+  stale farm, the group is stopped, its farm refreshed, then started (and
+  then powerwashed, for powerwash);
+- `refresh <N>`, or `refresh --group=virtuallte_<N>`: refreshes the farm of
+  the stopped group in place ("Upgrades");
 - `stop <N>`, or `stop --group=<name>` for any group of this user:
   `cvd --group_name=<group> stop`;
 - `remove <N>`, or `remove --group=<name>`: `cvd --group_name=<group> rm`
@@ -346,17 +352,30 @@ those `cvd-virtuallte` sets itself (`--enable_audio`,
 
 - **cuttlefish-base** (or cuttlefish-user) upgraded or reinstalled, within
   the package's line (another line is refused: `create` makes no farm and
-  the dispatchers refuse every activated instance): every farm is stale, and `start`, `restart`, `powerwash` refuse ("farm built for
-  another cuttlefish-base"). Recreate each group: `cvd-virtuallte stop <N>`,
-  `cvd-virtuallte remove <N>` (its disks and data are deleted), then
-  `cvd-virtuallte create <N> ...`. Running groups keep running until
-  stopped.
+  the dispatchers refuse every activated instance): every farm is stale.
+  Running groups keep running, untouched; a program of a running group that
+  restarts by itself is refused ("farm built for another cuttlefish-base"),
+  never mixed with the old ones. Restart each group as a whole:
+  `cvd-virtuallte restart <N>` stops it, refreshes its farm in place and
+  starts it; `cvd-virtuallte start <N>` refreshes the farm of a stopped
+  group first, and refuses a running one; `cvd-virtuallte refresh <N>`
+  only refreshes (for a raw `cvd start` afterwards, which otherwise fails
+  naming the refresh). The group keeps its disks and data
+  ([farm.md](farm.md), "Refresh"). Not yet qualified with a real KVM boot
+  across an upgrade.
 - **cuttlefish-virtuallte** upgraded: the same, since farms carry the
   add-on's version. The activation files stay; the package's postinst runs
   the sync.
-- **A new host package** (`cvd fetch` again): recreate the group with the
-  new `--host-tools`.
-- Then `cvd-virtuallte gc` removes the old farms.
+- **A new host package** (`cvd fetch` again into the same directory): the
+  same refresh takes it. Into another directory: recreate the group with
+  the new `--host-tools` (its data is deleted).
+- `cvd-virtuallte gc` removes unused farms, and what an interrupted
+  refresh left.
+
+`refresh` refuses unless the whole group is stopped: `cvd fleet` shows
+every instance `Stopped`, no process of this user runs for the instance
+(one that cannot be read counts as running), and no program holds the
+farm.
 
 What the package's maintainer scripts do on install, upgrade, removal and
 purge, with instances running, is in [packaging.md](packaging.md).

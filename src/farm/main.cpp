@@ -21,14 +21,17 @@
 //       prints the farm's path: the --host_path of cvd create
 //   cuttlefish-virtuallte-farm verify <farm>
 //       checks the farm as a group would run from it now
+//   cuttlefish-virtuallte-farm refresh <farm>
+//       refreshes the farm of a stopped group in place (cvd-virtuallte
+//       refresh, which also checks that the group is stopped)
 //   cuttlefish-virtuallte-farm gc
 //   cuttlefish-virtuallte-farm farms-dir
 //   cuttlefish-virtuallte-farm detect-native <instance> [--farm <farm>]
 //       whether an activated instance runs the official programs
 //
 // Exit status: 0 done (farm verified, nothing detected), 1 error (farm not
-// as made), 2 usage, 3 gc did nothing because a farm is being created,
-// 4 an activated instance runs native.
+// as made), 3 gc did nothing because a farm is being created, 4 an
+// activated instance runs native, 64 usage.
 
 #include <unistd.h>
 
@@ -62,10 +65,11 @@ int Usage() {
   std::fprintf(stderr,
                "usage: %s create --host-package <dir>\n"
                "       %s verify <farm>\n"
+               "       %s refresh <farm>\n"
                "       %s gc\n"
                "       %s farms-dir\n"
                "       %s detect-native <instance> [--farm <farm>]\n",
-               kName, kName, kName, kName, kName);
+               kName, kName, kName, kName, kName, kName);
   return 64;  // EX_USAGE, as cvd-virtuallte and cuttlefish-virtuallte-sync
 }
 
@@ -156,6 +160,39 @@ int main(int argc, char** argv) {
       return Fail(ok.error());
     }
     std::printf("%s: verified\n", argv[2]);
+    return 0;
+  }
+
+  if (command == "refresh") {
+    if (argc != 3) {
+      return Usage();
+    }
+    if (!farms_dir) {
+      return Fail(farms_dir.error());
+    }
+    cuttlefish::farm::RefreshHook hook;
+#ifdef CFVL_DISPATCH_TEST_SEAMS
+    // A crash at a stage of the refresh, for the tests.
+    if (const char* stage = std::getenv("CFVL_TEST_REFRESH_CRASH_AT")) {
+      const std::string at = stage;
+      hook = [at](std::string_view reached) {
+        if (reached == at) {
+          _exit(75);
+        }
+      };
+    }
+#endif
+    auto refreshed = cuttlefish::farm::RefreshFarm(
+        HostFromEnvironment(), *farms_dir, argv[2], hook);
+    if (!refreshed) {
+      return Fail(refreshed.error());
+    }
+    std::printf("%s: %s\n", refreshed->path.c_str(),
+                refreshed->changed ? "refreshed" : "already current");
+    if (!refreshed->leftover.empty()) {
+      std::fprintf(stderr, "%s: WARNING: old copy left: %s\n", kName,
+                   refreshed->leftover.c_str());
+    }
     return 0;
   }
 

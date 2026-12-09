@@ -325,13 +325,20 @@ check "the reinstall gave modem_simulator a new inode" \
 out=$(as_farmer env CUTTLEFISH_INSTANCE=1 "$farm/bin/modem_simulator" 2>&1)
 echo "$out"
 check "the dispatcher refuses the stale farm explicitly" \
-  grep -q "dispatcher: ERROR: farm built for another cuttlefish-base; regenerate with cuttlefish-virtuallte-farm or recreate the group" <<<"$out"
-check "... telling how to recreate the group" \
-  grep -q "cvd rm deletes its disks and data" <<<"$out"
+  grep -q "dispatcher: ERROR: farm built for another cuttlefish-base; stop the whole group and refresh its farm (cvd-virtuallte refresh)" <<<"$out"
+check "... telling how to refresh it, keeping the group's data" \
+  grep -q "the group keeps its data" <<<"$out"
 out=$(as_farmer cuttlefish-virtuallte-farm verify "$farm" 2>&1)
 echo "$out"
 check "verify reports the stale farm" \
   grep -q "farm built for another cuttlefish-base" <<<"$out"
+out=$(as_farmer cuttlefish-virtuallte-farm refresh "$farm" 2>&1)
+echo "$out"
+check "refresh makes the stale farm current, at the same path" \
+  grep -qx "$farm: refreshed" <<<"$out"
+check "... it verifies" as_farmer cuttlefish-virtuallte-farm verify "$farm"
+check "... and the dispatcher runs from it again (no stale-farm error)" \
+  bash -c "$(declare -f as_farmer); ! as_farmer env CUTTLEFISH_INSTANCE=1 '$farm/bin/modem_simulator' 2>&1 | grep -q 'farm built for another'"
 new_farm=$(as_farmer cuttlefish-virtuallte-farm create --host-package "$pkg")
 check "create makes a new farm for the reinstalled base" \
   test -n "$new_farm" -a "$new_farm" != "$farm"

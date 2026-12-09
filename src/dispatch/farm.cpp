@@ -35,7 +35,7 @@
 namespace cuttlefish::dispatch {
 namespace {
 
-constexpr const char* kFix = kRecreateGroupFix;
+constexpr const char* kFix = kRefreshGroupFix;
 
 bool IsDecimal(const std::string& s) {
   if (s.empty() || s.size() > 20) {
@@ -156,6 +156,9 @@ std::string FarmJson(const Farm& farm) {
   out += "  \"official_root\": " + JsonQuote(farm.official_root) + ",\n";
   out += "  \"host_package\": " + JsonQuote(farm.host_package) + ",\n";
   out += "  \"fingerprint\": " + JsonQuote(farm.fingerprint) + ",\n";
+  if (!farm.name.empty()) {
+    out += "  \"name\": " + JsonQuote(farm.name) + ",\n";
+  }
   out += "  \"virtuallte_version\": " + JsonQuote(farm.virtuallte_version) +
          ",\n";
   out += "  \"cuttlefish_base_version\": " +
@@ -231,6 +234,10 @@ tl::expected<Farm, std::string> ParseFarmJson(const std::string& path,
         return tl::unexpected(ok.error());
       }
       has_fingerprint = true;
+    } else if (key == "name") {
+      if (auto ok = non_empty(value, key, farm.name); !ok) {
+        return tl::unexpected(ok.error());
+      }
     } else if (key == "virtuallte_version") {
       if (auto ok = non_empty(value, key, farm.virtuallte_version); !ok) {
         return tl::unexpected(ok.error());
@@ -274,7 +281,7 @@ tl::expected<Farm, std::string> ParseFarmJson(const std::string& path,
     } else {
       return tl::unexpected(path + ": unknown key \"" + key +
                             "\" (known: schema, official_root, host_package, "
-                            "fingerprint, "
+                            "fingerprint, name, "
                             "virtuallte_version, cuttlefish_base_version, "
                             "official_binaries)" + kFix);
     }
@@ -335,12 +342,15 @@ tl::expected<Farm, std::string> LocateFarm(const char* argv0) {
         " is installed: farm built for another cuttlefish-virtuallte" +
         kFix);
   }
-  // A farm is named after its fingerprint; a farm found under another name
-  // was moved or copied, and is not the one any check vouched for.
-  if (root.substr(root.rfind('/') + 1) != farm->fingerprint) {
-    return tl::unexpected("the farm " + root + " is not named after its "
-                          "fingerprint " + farm->fingerprint + " (" + path +
-                          "): it was moved or copied" + kFix);
+  // A farm is named after its fingerprint, or, refreshed in place, after
+  // the name farm.json records; a farm found under another name was moved
+  // or copied, and is not the one any check vouched for.
+  const std::string& name =
+      farm->name.empty() ? farm->fingerprint : farm->name;
+  if (root.substr(root.rfind('/') + 1) != name) {
+    return tl::unexpected("the farm " + root + " is not named " + name +
+                          " as " + path + " records: it was moved or copied" +
+                          kFix);
   }
   if (realpath(farm->official_root.c_str(), resolved) == nullptr) {
     return tl::unexpected(path + ": official_root " + farm->official_root +

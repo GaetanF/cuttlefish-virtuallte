@@ -194,8 +194,9 @@ check "... and instance 3, as a daemon" \
 as_alice cvd reset -y >> /out/cvd-reset.log 2>&1
 as_alice mv /home/alice/marker.saved $tools/etc/debian_substitution_marker
 
-# A cuttlefish-base reinstall makes the farm stale: start refuses before
-# cvd runs.
+# A cuttlefish-base reinstall makes the farm stale: start refreshes the
+# farm of the stopped group in place, then runs cvd start (which fails
+# here, as above: no images).
 out=$(as_alice cvd-virtuallte create 3 --host-tools=$tools \
   --product-path=$images --nostart 2>&1)
 check "create again after cvd reset" test $? = 0
@@ -204,11 +205,14 @@ rm -f /home/alice/cvd_internal_start.args
 out=$(as_alice cvd-virtuallte start 3 2>&1)
 status=$?
 echo "$out"
-check "start refuses a stale farm (exit 1)" test "$status" = 1
 echo "$out" > /out/stale.log
-check "... saying so" grep -q "farm built for another cuttlefish-base" /out/stale.log
-check "... with the recreate fix" grep -q "recreate the group on a new farm" /out/stale.log
-check "... before cvd start ran" test ! -e /home/alice/cvd_internal_start.args
+stale_farm=$(readlink -f /var/tmp/cvd/"$(id -u alice)"/*/artifacts/host_tools)
+check "start refreshes the stale farm of the stopped group" \
+  grep -q "refreshed the farm $stale_farm of group virtuallte_3" /out/stale.log
+check "... which then verifies, at the same path" \
+  as_alice cuttlefish-virtuallte-farm verify "$stale_farm"
+check "... then runs cvd start (assemble_cvd reached; exit $status)" \
+  bash -c "grep -q assemble_cvd /out/stale.log && test '$status' = 1"
 
 # remove, then gc removes the farm no group uses.
 out=$(as_alice cvd-virtuallte remove 3 2>&1)

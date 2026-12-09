@@ -61,9 +61,26 @@ Validates every activation file.
 .TQ
 .BI "remove (" N " | \-\-group=" name )
 .TQ
+.BI "refresh (" N " | \-\-group=virtuallte_" N )
+.TQ
 .BI "status [" N ]
 .TQ
 .B gc
+.PP
+After an upgrade of cuttlefish-virtuallte or cuttlefish-base, a group's farm
+is stale.
+.B start
+refreshes the farm of a stopped group in place, and refuses a running group;
+.B restart
+and
+.B powerwash
+stop the group, refresh its farm and start it;
+.B refresh
+only refreshes it, and refuses unless the whole group is stopped. The group
+keeps its data. A raw
+.B cvd start
+on a stale farm fails, naming
+.BR "cvd-virtuallte refresh" .
 .SH EXIT STATUS
 Administrator commands: 0 done; 1 an activation is invalid; 2 the instance
 runs, or a running instance blocks the change; 3 system error; 4 another sync

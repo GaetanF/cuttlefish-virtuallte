@@ -45,4 +45,12 @@ struct InstanceActivity {
 tl::expected<InstanceActivity, std::string> CheckInstanceActivity(
     const CliHost& host, int instance);
 
+// The same, for a user about to refresh the farm of their own stopped
+// group (cvd-virtuallte refresh): only this user's processes can belong to
+// the group, so another user's process that cannot be read is not counted
+// (a user can read none of them); one of this user's that cannot be read
+// still is.
+tl::expected<InstanceActivity, std::string> CheckOwnInstanceActivity(
+    const CliHost& host, int instance);
+
 }  // namespace cuttlefish::cli

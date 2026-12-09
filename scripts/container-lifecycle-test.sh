@@ -495,6 +495,67 @@ check "with the activation restored, the sync succeeds while it runs" test $? -e
 verify_all upgraded-running cuttlefish-virtuallte
 ldd_all upgraded-running
 
+step "a running group is never refreshed; once stopped, it is"
+group_dir=$(dirname "$(dirname "$(ls -d /var/tmp/cvd/"$(id -u alice)"/*/artifacts/host_tools)")")
+as_alice sh -c "echo user data > '$group_dir/cfvl-userdata-marker'"
+farm_json=$(sha256sum "$farm/.cfvl/farm.json")
+# run_cvd restarting the modem of the running group: the new dispatcher
+# refuses the farm of the old version.
+raw_restart() {  # raw_restart <log>: the farm's modem as run_cvd starts it
+  runuser -u alice -- env -i PATH=/usr/bin:/bin HOME=/home/alice USER=alice \
+    LOGNAME=alice CUTTLEFISH_INSTANCE=3 \
+    CUTTLEFISH_CONFIG_FILE=/home/alice/cuttlefish_config.json \
+    timeout 20 "$farm/bin/modem_simulator" > "$1" 2>&1 < /dev/null
+}
+raw_restart /out/restart-in-running-group.log
+status=$?
+head -c 600 /out/restart-in-running-group.log; echo
+check "a restart inside the running group is refused (exit $status)" \
+  test "$status" -ne 0 -a "$status" -ne 124
+check "... explicitly: the farm was made by the other version" \
+  grep -q 'farm built for another cuttlefish-virtuallte' /out/restart-in-running-group.log
+check "... naming cvd-virtuallte refresh" \
+  grep -q 'cvd-virtuallte refresh' /out/restart-in-running-group.log
+as_alice cvd-virtuallte refresh 3 > /out/refresh-running.log 2>&1
+status=$?
+cat /out/refresh-running.log | cut -c1-300
+check "cvd-virtuallte refresh 3 is refused while the instance runs (exit $status)" \
+  bash -c "test $status = 1 && grep -q 'instance 3 still runs' /out/refresh-running.log"
+as_alice cvd-virtuallte start 3 > /out/start-running-stale.log 2>&1
+status=$?
+check "cvd-virtuallte start 3 is refused too (exit $status)" test "$status" = 1
+check "... the farm is unchanged" \
+  test "$(sha256sum "$farm/.cfvl/farm.json")" = "$farm_json"
+check "... the instance's modem still runs" kill -0 "$pid"
+kill "$pid"
+for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+check "the instance stopped" bash -c "! kill -0 $pid 2>/dev/null"
+raw_restart /out/raw-start-stale.log
+status=$?
+check "a raw start of the stopped group on the stale farm fails (exit $status)" \
+  test "$status" -ne 0 -a "$status" -ne 124
+check "... naming cvd-virtuallte refresh" \
+  grep -q 'cvd-virtuallte refresh' /out/raw-start-stale.log
+as_alice cvd-virtuallte refresh 3 > /out/refresh-stopped.log 2>&1
+status=$?
+cat /out/refresh-stopped.log
+check "cvd-virtuallte refresh 3 refreshes the stopped group's farm (exit $status)" \
+  bash -c "test $status = 0 && grep -q 'refreshed the farm $farm of group virtuallte_3' /out/refresh-stopped.log"
+check "... at the same path, which the group still links" \
+  test "$(readlink -f "$group_dir/artifacts/host_tools")" = "$farm"
+check "... and which verifies" as_alice cuttlefish-virtuallte-farm verify "$farm"
+check "... the group's data is kept" \
+  grep -qx 'user data' "$group_dir/cfvl-userdata-marker"
+check "... nothing left over in the farms directory" \
+  bash -c "! ls -a '$(dirname "$farm")' | grep -q '^\.tmp-\|^\.trash-'"
+pid=$(start_instance /out/instance-refreshed.log)
+check "the instance starts again from the refreshed farm (pid ${pid:-none})" \
+  test -n "$pid"
+pid=${pid:-0}
+check "... running the upgraded modem (inode $(stat -c %i $prefix/bin/modem_simulator))" \
+  test "$(stat -L -c %i /proc/$pid/exe)" = "$(stat -c %i $prefix/bin/modem_simulator)"
+check "... holding locks/instance-3.modem" holds_lock "$pid" instance-3.modem
+
 step "remove with the instance running"
 apt-get remove -y cuttlefish-virtuallte > /out/apt-remove-running.log 2>&1
 check "removal succeeds" test $? -eq 0

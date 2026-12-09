@@ -77,10 +77,11 @@ The schema, the farm's layout and the generator are in
 | `schema` | integer | 1. Any other value is refused. |
 | `official_root` | string, absolute | The host directory the farm mirrors: `/usr/lib/cuttlefish-common` when the host package has the substitution marker, the host package otherwise. The official binary is `<official_root>/bin/<name>`; links in it are followed and the target must be an executable regular file, not the dispatcher itself. `official_root` must not be the farm, nor another farm (a directory with `.cfvl/farm.json`): its binaries would be dispatchers executing each other. |
 | `host_package` | string, absolute | The host package the farm was made from. Read by `cuttlefish-virtuallte-farm verify`, not by the dispatchers. |
-| `fingerprint` | string, non-empty | The farm's name: the farm directory must be named after it (a moved or copied farm is refused). Quoted in the unqualified-host warning and error. |
+| `fingerprint` | string, non-empty | The fingerprint of the farm's contents, and its name unless `name` is given: the farm directory must be named after it (a moved or copied farm is refused). Quoted in the unqualified-host warning and error. |
+| `name` | string, optional | The farm's name when a refresh made it differ from its fingerprint ([farm.md](farm.md), "Refresh"): the farm directory must then be named `name`. |
 | `virtuallte_version` | string, non-empty | Must equal the dispatcher's own version (`CFVL_VERSION`): a farm made by another cuttlefish-virtuallte is refused. |
 | `cuttlefish_base_version` | string, non-empty | Informative. |
-| `official_binaries` | object | `modem_simulator` and `webRTC`, each `{path, ino, size, mtime_ns}`: the official file as the farm was made. The dispatcher's `stat` of its official program must match it, or it fails with "farm built for another cuttlefish-base; regenerate with cuttlefish-virtuallte-farm or recreate the group". |
+| `official_binaries` | object | `modem_simulator` and `webRTC`, each `{path, ino, size, mtime_ns}`: the official file as the farm was made. The dispatcher's `stat` of its official program must match it, or it fails with "farm built for another cuttlefish-base; stop the whole group and refresh its farm (cvd-virtuallte refresh)". |
 
 Every key is required; any other key is refused. A fixture:
 `src/dispatch/unittest/farm.json`, which `dispatch_unit_test` parses.
@@ -459,9 +460,9 @@ cuttlefish-virtuallte <program> dispatcher: WARNING: the official host tools und
 | instance number not a number | the variable and its value |
 | `argv[0]` without directory, directory not `bin`, `farm.json` missing, unreadable, invalid JSON, wrong `schema`, missing or unknown key, `official_root` not absolute or missing or the farm itself | `farm.json` and the key |
 | official binary missing, not a regular file, not executable, or the dispatcher itself; `official_root` a farm | its path, the reason |
-| official `modem_simulator`/`webRTC` not the file `farm.json` recorded (cuttlefish-base reinstalled or upgraded, host package changed) | "farm built for another cuttlefish-base; regenerate with cuttlefish-virtuallte-farm or recreate the group", both stamps, the farm |
+| official `modem_simulator`/`webRTC` not the file `farm.json` recorded (cuttlefish-base reinstalled or upgraded, host package changed) | "farm built for another cuttlefish-base; stop the whole group and refresh its farm (cvd-virtuallte refresh)", both stamps, the farm |
 | farm made by another cuttlefish-virtuallte version | both versions, "farm built for another cuttlefish-virtuallte" |
-| farm not named after its fingerprint | the farm, the fingerprint, "moved or copied" |
+| farm not named after its fingerprint (or its recorded `name`) | the farm, the name, "moved or copied" |
 | farm entry `bin/modem_simulator` or `bin/webRTC` not leading to the dispatcher, the farm with a substitution marker, or the dispatcher started under another name | the entry and its target, `--host_substitutions` and `LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE` |
 | farm's in-use file missing, held by the farm's gc, or removed by it while the dispatcher started | the file, "being removed by cuttlefish-virtuallte-farm gc" / "was removed" |
 

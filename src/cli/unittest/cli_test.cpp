@@ -1039,23 +1039,102 @@ TEST_F(CliTest, StartDoesNotStopForInFlightUnknownOrFailedStarts) {
   EXPECT_EQ(Calls().find("stop"), std::string::npos) << Calls();
 }
 
-TEST_F(CliTest, StartRefusesAStaleFarmBeforeCvdRuns) {
+// After an upgrade (here: cuttlefish-base reinstalled), a stopped group's
+// farm is refreshed in place before cvd starts it: same path, new
+// contents, the group kept.
+TEST_F(CliTest, StartRefreshesTheStaleFarmOfAStoppedGroup) {
   const std::string farm = Group(3);
-  // cuttlefish-base reinstalled: the official modem is a new file.
   const std::string official = Common() + "/bin/modem_simulator";
   Copy(official, official + ".new");
   fs::rename(official + ".new", official);
-  for (const char* command : {"start", "restart", "powerwash"}) {
+  ASSERT_FALSE(farm::VerifyExistingFarm(host_.farm, farm));
+  EXPECT_EQ(Run({"start", "3"}), kOk) << Err();
+  EXPECT_NE(Out().find("refreshed the farm " + farm), std::string::npos)
+      << Out();
+  EXPECT_NE(Calls().find("start"), std::string::npos) << Calls();
+  EXPECT_TRUE(farm::VerifyExistingFarm(host_.farm, farm));
+  EXPECT_EQ(Canonical(Base() + "/artifacts/host_tools"), farm);
+}
+
+TEST_F(CliTest, StartRefusesAStaleFarmOfARunningGroup) {
+  Group(3);
+  WriteFile(Fake() + "/fleet.json", FleetJson("virtuallte_3", 3, "Running"));
+  const std::string official = Common() + "/bin/modem_simulator";
+  Copy(official, official + ".new");
+  fs::rename(official + ".new", official);
+  EXPECT_EQ(Run({"start", "3"}), kFailed);
+  EXPECT_NE(Err().find("the group runs"), std::string::npos) << Err();
+  EXPECT_NE(Err().find("cvd-virtuallte refresh 3"), std::string::npos)
+      << Err();
+  EXPECT_EQ(Calls(), "fleet\n");
+}
+
+// restart and powerwash stop the group first, refresh, then start it (and
+// powerwash it, which needs the running launcher).
+class CliRefreshTest : public CliTest,
+                       public ::testing::WithParamInterface<const char*> {};
+
+TEST_P(CliRefreshTest, RestartAndPowerwashStopRefreshAndStart) {
+  {
+    const char* command = GetParam();
+    const std::string farm = Group(3);
+    WriteFile(Fake() + "/fleet.json",
+              FleetJson("virtuallte_3", 3, "Running"));
+    WriteFile(Fake() + "/stopped.json",
+              FleetJson("virtuallte_3", 3, "Stopped"));
+    WriteFile(Fake() + "/on-stop",
+              "#!/bin/sh\ncp '" + Fake() + "/stopped.json' '" + Fake() +
+                  "/fleet.json'\n",
+              0755);
+    const std::string official = Common() + "/bin/webRTC";
+    Copy(official, official + ".new");
+    fs::rename(official + ".new", official);
     ClearCalls();
-    EXPECT_EQ(Run({command, "3"}), kFailed) << command;
-    EXPECT_NE(Err().find("farm built for another cuttlefish-base"),
-              std::string::npos)
-        << Err();
-    EXPECT_NE(Err().find("recreate the group on a new farm"),
-              std::string::npos)
-        << Err();
-    EXPECT_EQ(Calls(), "fleet\n") << command;
+    EXPECT_EQ(Run({command, "3"}), kOk) << command << Err();
+    const std::string calls = Calls();
+    const size_t stop = calls.find(" stop");
+    const size_t start = calls.find(" start");
+    ASSERT_NE(stop, std::string::npos) << calls;
+    ASSERT_NE(start, std::string::npos) << calls;
+    EXPECT_LT(stop, start) << calls;
+    EXPECT_EQ(calls.find(" powerwash") != std::string::npos,
+              std::string(command) == "powerwash")
+        << calls;
+    EXPECT_TRUE(farm::VerifyExistingFarm(host_.farm, farm)) << command;
   }
+}
+
+INSTANTIATE_TEST_SUITE_P(Commands, CliRefreshTest,
+                         ::testing::Values("restart", "powerwash"));
+
+// cvd-virtuallte refresh: only a stopped group, fail closed.
+TEST_F(CliTest, RefreshNeedsTheWholeGroupStopped) {
+  const std::string farm = Group(3);
+  const std::string official = Common() + "/bin/modem_simulator";
+  Copy(official, official + ".new");
+  fs::rename(official + ".new", official);
+  // cvd fleet: running.
+  WriteFile(Fake() + "/fleet.json", FleetJson("virtuallte_3", 3, "Running"));
+  EXPECT_EQ(Run({"refresh", "3"}), kFailed);
+  EXPECT_NE(Err().find("cvd fleet shows it running"), std::string::npos)
+      << Err();
+  // Stopped for cvd, but a process of the instance still runs.
+  WriteFile(Fake() + "/fleet.json", FleetJson("virtuallte_3", 3, "Stopped"));
+  ProcessOnCvd("", 4401, root_ + "/elsewhere/crosvm", 3);
+  EXPECT_EQ(Run({"refresh", "--group=virtuallte_3"}), kFailed);
+  EXPECT_NE(Err().find("still runs"), std::string::npos) << Err();
+  EXPECT_FALSE(farm::VerifyExistingFarm(host_.farm, farm));
+  // Stopped: refreshed, then current.
+  fs::remove_all(Proc() + "/4401");
+  EXPECT_EQ(Run({"refresh", "3"}), kOk) << Err();
+  EXPECT_NE(Out().find("refreshed the farm " + farm), std::string::npos);
+  EXPECT_TRUE(farm::VerifyExistingFarm(host_.farm, farm));
+  EXPECT_EQ(Run({"refresh", "3"}), kOk) << Err();
+  EXPECT_NE(Out().find("is already current"), std::string::npos) << Out();
+  EXPECT_EQ(Run({"refresh"}), kUsage);
+  EXPECT_EQ(Run({"stop"}), kUsage);  // no argument: usage, not a crash
+  EXPECT_EQ(Run({"remove"}), kUsage);
+  EXPECT_EQ(Run({"refresh", "--group=other_3"}), kUsage);
 }
 
 TEST_F(CliTest, StartRefusesARelinkedDispatcher) {
