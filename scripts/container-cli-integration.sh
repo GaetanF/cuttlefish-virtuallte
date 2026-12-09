@@ -150,8 +150,7 @@ check "... naming it" grep -q "pid $sleeper" /out/deactivate-running.log
 kill "$sleeper"; wait "$sleeper" 2>/dev/null
 
 # Start: the farm verifies, then the real cvd start runs (and fails: no
-# images here, so the official assemble_cvd stops). The flags cvd-virtuallte
-# adds are checked by the unit tests.
+# images here, so the official assemble_cvd stops).
 out=$(as_alice cvd-virtuallte start 3 --cpus=2 2>&1)
 status=$?
 echo "$out" > /out/start.log
@@ -161,6 +160,24 @@ check "start reports cvd's failure (exit 1), and stops nothing" \
   test "$status" = 1
 check "... with the cause" grep -q "cvd start failed (exit 255" /out/start.log
 as_alice cvd reset -y > /out/cvd-reset.log 2>&1
+
+# A host package without the substitution marker keeps its own
+# cvd_internal_start in the farm: the stand-in logs what cvd start passes.
+as_alice mv $tools/etc/debian_substitution_marker /home/alice/marker.saved
+as_alice cvd-virtuallte create 3 --host-tools=$tools \
+  --product-path=$images --nostart > /out/create-nomarker.log 2>&1
+check "create from a host package without the marker" test $? = 0
+as_alice cvd-virtuallte start 3 --cpus=2 > /out/start-nomarker.log 2>&1
+echo "start without the marker: exit $?"
+cat /home/alice/cvd_internal_start.args 2>/dev/null
+check "cvd start passed --enable_audio=true --modem_simulator_count=1 --cpus=2" \
+  grep -q -- "--enable_audio=true --modem_simulator_count=1 --cpus=2" \
+  /home/alice/cvd_internal_start.args
+check "... and instance 3, as a daemon" \
+  grep -q -- "--daemon=true.*--base_instance_num=3" \
+  /home/alice/cvd_internal_start.args
+as_alice cvd reset -y >> /out/cvd-reset.log 2>&1
+as_alice mv /home/alice/marker.saved $tools/etc/debian_substitution_marker
 
 # A cuttlefish-base reinstall makes the farm stale: start refuses before
 # cvd runs.
