@@ -15,8 +15,9 @@
 #
 # What it does:
 # - /dev/cuttlefish-virtuallte/<serial> -> the cdc-wdm node: the name an
-#   activation's mbim_device= gives, stable across re-plugs. A serial that
-#   is "." or "..", or holds "/" or a space, is not handled at all;
+#   activation's mbim_device= gives, stable across re-plugs. Only a serial
+#   made of A-Z a-z 0-9 . _ - (and not "." or "..") is handled: the link is
+#   then named exactly after it. Any other serial is left alone;
 # - the node belongs to the group cuttlefish-virtuallte, mode 0660: the
 #   instance's user runs the modem;
 # - ModemManager leaves the device alone: the Cuttlefish modem is its only
@@ -38,8 +39,7 @@ ATTRS{idVendor}=="2c7c", ATTRS{idProduct}=="0800", ATTRS{product}=="Virtual MBIM
 ENV{CUTTLEFISH_VIRTUALLTE_SERIAL}!="?*", GOTO="cuttlefish_virtuallte_end"
 ENV{CUTTLEFISH_VIRTUALLTE_SERIAL}==".", GOTO="cuttlefish_virtuallte_end"
 ENV{CUTTLEFISH_VIRTUALLTE_SERIAL}=="..", GOTO="cuttlefish_virtuallte_end"
-ENV{CUTTLEFISH_VIRTUALLTE_SERIAL}=="*/*", GOTO="cuttlefish_virtuallte_end"
-ENV{CUTTLEFISH_VIRTUALLTE_SERIAL}=="* *", GOTO="cuttlefish_virtuallte_end"
+ENV{CUTTLEFISH_VIRTUALLTE_SERIAL}=="*[!A-Za-z0-9._-]*", GOTO="cuttlefish_virtuallte_end"
 
 ENV{ID_MM_DEVICE_IGNORE}="1"
 GROUP="cuttlefish-virtuallte", MODE="0660"
