@@ -154,7 +154,7 @@ License: Expat
 Comment: Bazel repository +_repo_rules2+nv_codec_headers, in the dependency graph of
  /usr/lib/cuttlefish-virtuallte/bin/webRTC: only its headers are used
  (nvEncodeAPI.h, and dynlink_cuda.h for the CUDA driver declarations; the
- notice of the latter is the one reproduced). NVIDIA's driver libraries are
+ notices of both are reproduced, nvEncodeAPI.h's verbatim). NVIDIA's driver libraries are
  loaded at run time when the host has them, never linked or shipped. Texts:
  /usr/share/doc/cuttlefish-virtuallte/webrtc-licenses/nv-codec-headers/.
 
