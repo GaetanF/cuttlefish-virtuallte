@@ -1,0 +1,102 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+
+#include <sys/types.h>
+
+#include <map>
+#include <set>
+#include <string>
+#include <string_view>
+
+#include "dispatch/farm.h"
+#include "farm/farm_host.h"
+#include "tl/expected.hpp"
+
+// The farm generator (docs/farm.md): the private host-tools directory a
+// VirtualLTE cvd group is created with (cvd create --host_path=<farm>).
+//
+// A farm mirrors a fetched host package as cvd itself would see it after its
+// own substitution (v1.57.15 cvd/fetch/substitute.cc), with two changes: no
+// etc/debian_substitution_marker, so that cvd substitutes nothing but
+// bin/cvdalloc in it, and bin/modem_simulator and bin/webRTC leading to our
+// dispatchers. It is named after a fingerprint of everything it was made
+// from, made in a temporary directory, renamed into place, and never
+// changed by the generator afterwards.
+namespace cuttlefish::farm {
+
+inline constexpr char kMarkerPath[] = "etc/debian_substitution_marker";
+// In the farms directory: create holds it shared, gc exclusively.
+inline constexpr char kFarmsLockName[] = ".lock";
+
+struct Entry {
+  enum class Kind { kDir, kLink };
+  Kind kind = Kind::kDir;
+  std::string target;  // links: the target, written as is
+};
+
+struct Plan {
+  std::string host_package;  // canonical
+  std::string common_dir;    // canonical
+  // The host package has etc/debian_substitution_marker: cvd substitutes
+  // "all" of cuttlefish-common in it, and so does the farm.
+  bool marker = false;
+  // Relative path -> entry, parents before children. Without .cfvl/.
+  std::map<std::string, Entry> entries;
+  // The entries cvd's substitution made links into cuttlefish-common.
+  std::set<std::string> substituted;
+  dispatch::Farm farm;    // what farm.json records (root unset)
+  std::string farm_json;  // its text
+  std::string fingerprint_input;  // the text the fingerprint hashes
+};
+
+// What the farm for `host_package` must be, and its fingerprint.
+tl::expected<Plan, std::string> PlanFarm(const FarmHost& host,
+                                         const std::string& host_package);
+
+// The mode of a farm directory, by relative path ("" is the farm): bin/ is
+// writable by its owner, because cvd replaces bin/cvdalloc in it at every
+// start; every other directory is read-only.
+mode_t FarmDirMode(const std::string& rel);
+
+// Whether the farm at `path` is exactly what `plan` describes. Tolerated:
+// leftovers of cvd's bin/cvdalloc replacement (bin/cvdalloc.tmp_* links).
+// The error names the first difference.
+tl::expected<void, std::string> VerifyFarm(const Plan& plan,
+                                           const std::string& path);
+
+struct Created {
+  std::string path;
+  bool reused = false;    // the farm existed and was verified
+  bool replaced = false;  // it existed, differed, was unused, and was remade
+};
+
+// Makes (or reuses) the farm for `host_package` under `farms_dir`.
+tl::expected<Created, std::string> CreateFarm(const FarmHost& host,
+                                              const std::string& farms_dir,
+                                              const std::string& host_package);
+
+// Makes `farms_dir` (and its parent, the cuttlefish-virtuallte directory)
+// when missing, mode 0700, and checks both are real directories of this
+// user that nobody else may write. Its canonical path.
+tl::expected<std::string, std::string> PrepareFarmsDir(
+    const std::string& farms_dir, bool create);
+
+// A farm directory's name: 64 lowercase hexadecimal digits.
+bool IsFingerprintName(std::string_view name);
+
+}  // namespace cuttlefish::farm

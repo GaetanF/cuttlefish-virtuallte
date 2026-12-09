@@ -1,0 +1,179 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// cuttlefish-virtuallte-farm: makes the farm a VirtualLTE cvd group is
+// created with, and removes the farms no group uses (docs/farm.md).
+//
+//   cuttlefish-virtuallte-farm create --host-package <dir>
+//       prints the farm's path: the --host_path of cvd create
+//   cuttlefish-virtuallte-farm gc
+//   cuttlefish-virtuallte-farm farms-dir
+//
+// Exit status: 0 done, 1 error, 2 usage, 3 gc did nothing because a farm
+// is being created.
+
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <string_view>
+
+#include "farm/farm_host.h"
+#include "farm/gc.h"
+#include "farm/generator.h"
+
+namespace {
+
+using cuttlefish::farm::FarmHost;
+
+constexpr char kName[] = "cuttlefish-virtuallte-farm";
+
+int Usage() {
+  std::fprintf(stderr,
+               "usage: %s create --host-package <dir>\n"
+               "       %s gc\n"
+               "       %s farms-dir\n",
+               kName, kName, kName);
+  return 2;
+}
+
+int Fail(const std::string& message) {
+  std::fprintf(stderr, "%s: ERROR: %s\n", kName, message.c_str());
+  return 1;
+}
+
+FarmHost HostFromEnvironment() {
+  FarmHost host = cuttlefish::farm::ReleaseFarmHost();
+#ifdef CFVL_DISPATCH_TEST_SEAMS
+  // Test builds only: a fake cuttlefish-common, installation and cvd
+  // directories, and the cuttlefish-base version.
+  if (const char* v = std::getenv("CFVL_TEST_COMMON_DIR")) {
+    host.common_dir = v;
+  }
+  if (const char* v = std::getenv("CFVL_TEST_PREFIX")) {
+    host.prefix = v;
+  }
+  if (const char* v = std::getenv("CFVL_TEST_CVD_DIRS")) {
+    host.cvd_dirs.clear();
+    std::string dirs = v;
+    for (size_t start = 0; start <= dirs.size();) {
+      const size_t colon = dirs.find(':', start);
+      const size_t end = colon == std::string::npos ? dirs.size() : colon;
+      if (end > start) {
+        host.cvd_dirs.push_back(dirs.substr(start, end - start));
+      }
+      start = end + 1;
+    }
+  }
+  if (const char* v = std::getenv("CFVL_TEST_BASE_VERSION")) {
+    const std::string version = v;
+    host.base_version =
+        [version]() -> tl::expected<std::string, std::string> {
+      return version;
+    };
+  }
+#endif
+  return host;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  // A farm belongs to the user who runs cvd: cvd replaces bin/cvdalloc in it
+  // at every start, so it must be that user's, and root's would be of no
+  // use to anyone else.
+  if (getuid() == 0 || geteuid() == 0) {
+    return Fail("refusing to run as root: a farm belongs to the user who "
+                "runs cvd, who must be able to write its bin/. Fix: run it "
+                "as that user");
+  }
+  if (argc < 2) {
+    return Usage();
+  }
+  const std::string_view command = argv[1];
+  auto farms_dir = cuttlefish::farm::FarmsDirFromEnvironment();
+
+  if (command == "farms-dir") {
+    if (argc != 2) {
+      return Usage();
+    }
+    if (!farms_dir) {
+      return Fail(farms_dir.error());
+    }
+    std::printf("%s\n", farms_dir->c_str());
+    return 0;
+  }
+
+  if (command == "create") {
+    std::string host_package;
+    for (int i = 2; i < argc; ++i) {
+      const std::string_view arg = argv[i];
+      constexpr std::string_view kFlag = "--host-package";
+      if (arg == kFlag && i + 1 < argc) {
+        host_package = argv[++i];
+      } else if (arg.substr(0, kFlag.size() + 1) == "--host-package=") {
+        host_package = std::string(arg.substr(kFlag.size() + 1));
+      } else {
+        return Usage();
+      }
+    }
+    if (host_package.empty()) {
+      return Usage();
+    }
+    if (!farms_dir) {
+      return Fail(farms_dir.error());
+    }
+    auto created = cuttlefish::farm::CreateFarm(HostFromEnvironment(),
+                                                *farms_dir, host_package);
+    if (!created) {
+      return Fail(created.error());
+    }
+    std::printf("%s\n", created->path.c_str());
+    return 0;
+  }
+
+  if (command == "gc") {
+    if (argc != 2) {
+      return Usage();
+    }
+    if (!farms_dir) {
+      return Fail(farms_dir.error());
+    }
+    auto report =
+        cuttlefish::farm::CollectGarbage(HostFromEnvironment(), *farms_dir);
+    if (!report) {
+      return Fail(report.error());
+    }
+    if (report->busy) {
+      std::fprintf(stderr,
+                   "%s: gc skipped: a farm is being created (%s/%s is "
+                   "held)\n",
+                   kName, farms_dir->c_str(),
+                   cuttlefish::farm::kFarmsLockName);
+      return 3;
+    }
+    for (const std::string& name : report->removed) {
+      std::printf("removed %s\n", name.c_str());
+    }
+    for (const auto& [name, why] : report->kept) {
+      std::printf("kept %s: %s\n", name.c_str(), why.c_str());
+    }
+    return 0;
+  }
+  return Usage();
+}

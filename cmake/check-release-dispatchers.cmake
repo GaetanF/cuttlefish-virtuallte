@@ -1,5 +1,5 @@
-# Checks the release dispatchers and cuttlefish-virtuallte-sync
-# (docs/activation.md, "Build"):
+# Checks the release dispatchers, cuttlefish-virtuallte-sync and
+# cuttlefish-virtuallte-farm (docs/activation.md, "Build"; docs/farm.md):
 # - their only dynamic dependencies are glibc's (libc, libm, the dynamic
 #   loader): libstdc++ and libgcc are linked statically;
 # - they contain no CFVL_TEST_ string, so no test seam was compiled in. The
@@ -7,10 +7,13 @@
 #   check works; the package build (T10) runs this on its stripped files
 #   without it.
 #
-#   cmake -DMODEM=<path> -DWEBRTC=<path> -DSYNC=<path> [-DTEST_BINARY=<path>] \
-#     -P <this file>
+#   cmake -DMODEM=<path> -DWEBRTC=<path> -DSYNC=<path> -DFARM=<path> \
+#     [-DTEST_BINARY=<path>] -P <this file>
 
-foreach(binary IN ITEMS "${MODEM}" "${WEBRTC}" "${SYNC}")
+foreach(binary IN ITEMS "${MODEM}" "${WEBRTC}" "${SYNC}" "${FARM}")
+  if(binary STREQUAL "")
+    message(FATAL_ERROR "MODEM, WEBRTC, SYNC and FARM are all required")
+  endif()
   execute_process(COMMAND readelf -d "${binary}"
     OUTPUT_VARIABLE dynamic RESULT_VARIABLE result)
   if(NOT result EQUAL 0)

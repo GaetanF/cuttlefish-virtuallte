@@ -282,6 +282,28 @@ cfvl_dispatcher(dispatch-webrtc 1 webRTC
 cfvl_dispatcher(dispatch-sync sync cuttlefish-virtuallte-sync
   ${CMAKE_CURRENT_BINARY_DIR}/dispatch)
 
+# --- The farm generator (docs/farm.md): cuttlefish-virtuallte-farm, a user
+# tool, linked like the dispatchers.
+add_library(cfvl_farm STATIC
+  src/farm/farm_host.cpp
+  src/farm/gc.cpp
+  src/farm/generator.cpp)
+target_link_libraries(cfvl_farm PRIVATE cfvl_copts PUBLIC cfvl_dispatch)
+cfvl_warnings_strict(cfvl_farm)
+
+# cfvl_farm_tool(<target> <output dir> [definitions...])
+function(cfvl_farm_tool target dir)
+  add_executable(${target} src/farm/main.cpp)
+  target_compile_definitions(${target} PRIVATE ${ARGN})
+  set_target_properties(${target} PROPERTIES
+    OUTPUT_NAME cuttlefish-virtuallte-farm
+    RUNTIME_OUTPUT_DIRECTORY ${dir})
+  target_link_libraries(${target} PRIVATE cfvl_copts cfvl_farm)
+  target_link_options(${target} PRIVATE -static-libstdc++ -static-libgcc)
+  cfvl_warnings_strict(${target})
+endfunction()
+cfvl_farm_tool(farm-tool ${CMAKE_CURRENT_BINARY_DIR}/farm)
+
 # The compatibility manifest (docs/compatibility.md), generated from the
 # vendored run_cvd v1.57.15 sources.
 set(CFVL_RUN_CVD_LAUNCH
@@ -425,6 +447,9 @@ if(BUILD_TESTING)
   cfvl_dispatcher(test-dispatch-sync sync cuttlefish-virtuallte-sync
     ${CFVL_TEST_DISPATCH_DIR} CFVL_DISPATCH_TEST_SEAMS)
 
+  cfvl_farm_tool(test-farm-tool ${CFVL_TEST_DISPATCH_DIR}
+    CFVL_DISPATCH_TEST_SEAMS)
+
   # Stands for the official binaries and ours in the dispatcher tests: dumps
   # its argv, environment and descriptors.
   add_executable(dispatch_fake_program
@@ -480,6 +505,38 @@ if(BUILD_TESTING)
     CFVL_FAKE_PROGRAM="$<TARGET_FILE:dispatch_fake_program>"
     CFVL_COMPAT_MANIFEST="${CMAKE_CURRENT_BINARY_DIR}/compat/manifest.json")
 
+  # The farm generator, in process and as the command (test build), with
+  # the test dispatchers in a generated farm.
+  function(cfvl_farm_test name)
+    add_executable(${name} src/farm/unittest/${name}.cpp)
+    target_link_libraries(${name} PRIVATE
+      cfvl_copts cfvl_farm GTest::gtest GTest::gtest_main)
+    cfvl_warnings_vendored(${name})
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES
+      TIMEOUT 300
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+      ENVIRONMENT_MODIFICATION
+        "HOME=set:${CFVL_TEST_HOME};XDG_DATA_HOME=unset:;ANDROID_HOST_OUT=unset:;CUTTLEFISH_CONFIG_FILE=unset:;CUTTLEFISH_INSTANCE=unset:;USER=unset:;CFVL_MODEM_SANDBOX=unset:")
+  endfunction()
+
+  cfvl_farm_test(farm_test)
+  add_dependencies(farm_test test-farm-tool test-dispatch-modem
+    test-dispatch-webrtc dispatch_fake_program)
+  target_compile_definitions(farm_test PRIVATE
+    CFVL_TEST_FARM_TOOL="$<TARGET_FILE:test-farm-tool>"
+    CFVL_TEST_DISPATCH_MODEM="$<TARGET_FILE:test-dispatch-modem>"
+    CFVL_TEST_DISPATCH_WEBRTC="$<TARGET_FILE:test-dispatch-webrtc>"
+    CFVL_FAKE_PROGRAM="$<TARGET_FILE:dispatch_fake_program>")
+
+  # The farm generator refuses root: run as root, second pass.
+  cfvl_farm_test(farm_root_test)
+  add_dependencies(farm_root_test test-farm-tool farm-tool)
+  target_compile_definitions(farm_root_test PRIVATE
+    CFVL_TEST_FARM_TOOL="$<TARGET_FILE:test-farm-tool>"
+    CFVL_FARM_TOOL="$<TARGET_FILE:farm-tool>")
+  set_tests_properties(farm_root_test PROPERTIES LABELS root)
+
   # The release dispatchers: dynamic dependencies limited to glibc, and no
   # test seam compiled in.
   add_test(NAME dispatch_release_test
@@ -487,6 +544,7 @@ if(BUILD_TESTING)
       -DMODEM=$<TARGET_FILE:dispatch-modem>
       -DWEBRTC=$<TARGET_FILE:dispatch-webrtc>
       -DSYNC=$<TARGET_FILE:dispatch-sync>
+      -DFARM=$<TARGET_FILE:farm-tool>
       -DTEST_BINARY=$<TARGET_FILE:test-dispatch-modem>
       -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check-release-dispatchers.cmake)
 
