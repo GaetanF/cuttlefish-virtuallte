@@ -147,9 +147,7 @@ class DispatchExecTest : public ::testing::Test {
 
     Symlink(CFVL_TEST_DISPATCH_MODEM, Farm() + "/bin/modem_simulator");
     Symlink(CFVL_TEST_DISPATCH_WEBRTC, Farm() + "/bin/webRTC");
-    WriteFile(Farm() + "/.cfvl/farm.json",
-              R"({"schema": 1, "official_root": ")" + Official() +
-                  R"(", "fingerprint": "test-farm"})");
+    testing::WriteFarmMetadata(Farm(), Official());
 
     MakeDir(Etc(), 0755);
     MakeDir(root_ + "/run", 0755);
@@ -439,11 +437,45 @@ class DispatchExecTest : public ::testing::Test {
       "MODEM_MBIM_DEVICE", "MODEM_AUDIO_DEVICE", "MODEM_AUDIO_SOCKET",
       "MODEM_CALL_AUDIO_STATE_SOCKET", "CFVL_MODEM_SANDBOX"};
 
-  // Descriptors 0, 1, 2, 7 and 9 as started, plus the locks.
-  void ExpectFds(const Dump& dump, std::set<std::string> locks) {
-    std::set<std::string> found_locks;
+  std::string InUse() { return Farm() + "/.cfvl/inuse"; }
+
+  // Whether another open file description can lock the farm's in-use file
+  // exclusively now, as the farm's gc does.
+  bool FarmIsFree() {
+    const int fd = open(InUse().c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+      ADD_FAILURE() << "no in-use file";
+      return false;
+    }
+    const bool free = flock(fd, LOCK_EX | LOCK_NB) == 0;
+    close(fd);
+    return free;
+  }
+
+  // The descriptors but the farm's in-use file, which must be there exactly
+  // once, inherited.
+  static std::set<int> FdsButInUse(const Dump& dump,
+                                   const std::string& in_use) {
+    std::set<int> fds;
+    int in_use_count = 0;
     for (const auto& [fd, entry] : dump.fds) {
       EXPECT_EQ(entry.second, "inherit") << fd << " " << entry.first;
+      if (entry.first == in_use) {
+        ++in_use_count;
+      } else {
+        fds.insert(fd);
+      }
+    }
+    EXPECT_EQ(in_use_count, 1) << "the farm's in-use file";
+    return fds;
+  }
+
+  // Descriptors 0, 1, 2, 7 and 9 as started, plus the farm's in-use file and
+  // the locks.
+  void ExpectFds(const Dump& dump, std::set<std::string> locks) {
+    std::set<std::string> found_locks;
+    for (int fd : FdsButInUse(dump, InUse())) {
+      const auto& entry = dump.fds.at(fd);
       if (fd <= 2 || fd == 7 || fd == 9) {
         continue;
       }
@@ -507,12 +539,8 @@ TEST_F(DispatchExecTest, NativeModemIsTheOfficialBinaryUnchanged) {
   EXPECT_EQ(dump->exe, Official() + "/bin/modem_simulator");
   EXPECT_EQ(dump->argv, argv);
   EXPECT_EQ(dump->env, env);
-  std::set<int> fds;
-  for (const auto& [fd, entry] : dump->fds) {
-    fds.insert(fd);
-    EXPECT_EQ(entry.second, "inherit");
-  }
-  EXPECT_EQ(fds, (std::set<int>{0, 1, 2, 7, 9}));
+  // As started, plus the farm's in-use file (docs/farm.md, "In use").
+  EXPECT_EQ(FdsButInUse(*dump, InUse()), (std::set<int>{0, 1, 2, 7, 9}));
   EXPECT_FALSE(std::filesystem::exists(Run() + "/instance-1"));
   EXPECT_TRUE(std::filesystem::is_empty(Run() + "/locks"));
 }
@@ -529,7 +557,7 @@ TEST_F(DispatchExecTest, NativeWebRtcIsTheOfficialBinaryUnchanged) {
   EXPECT_EQ(dump->exe, Official() + "/bin/webRTC");
   EXPECT_EQ(dump->argv, argv);
   EXPECT_EQ(dump->env, env);
-  EXPECT_EQ(dump->fds.size(), 5u);
+  EXPECT_EQ(FdsButInUse(*dump, InUse()), (std::set<int>{0, 1, 2, 7, 9}));
 }
 
 TEST_F(DispatchExecTest, NativeNeedsTheFarmJson) {
@@ -936,6 +964,93 @@ TEST_F(DispatchExecTest, LocksAreHeldAcrossExecAndReleasedAtExit) {
   EXPECT_EQ(r.status, 0) << r.stderr_text;
   EXPECT_TRUE(LockIsFree("instance-1.modem"));
   EXPECT_TRUE(LockIsFree(MbimLock()));
+}
+
+// ------------------------------------------------------------ The farm
+
+TEST_F(DispatchExecTest, NativeHoldsTheFarmAcrossExec) {
+  ASSERT_TRUE(FarmIsFree());
+  Child child = Start(ModemArgv(), Env(1, "held"), /*keep_running=*/true);
+  auto dump = AwaitDump("held");
+  ASSERT_TRUE(dump);
+  EXPECT_EQ(dump->exe, Official() + "/bin/modem_simulator");
+  EXPECT_FALSE(FarmIsFree());
+  Result r = Wait(child);
+  EXPECT_EQ(r.status, 0) << r.stderr_text;
+  EXPECT_TRUE(FarmIsFree());
+}
+
+TEST_F(DispatchExecTest, ActivatedHoldsTheFarmAcrossExec) {
+  Activate(1, DeviceActivation());
+  Child child = Start(WebRtcArgv(), Env(1, "held"), /*keep_running=*/true);
+  auto dump = AwaitDump("held");
+  ASSERT_TRUE(dump);
+  EXPECT_EQ(dump->exe, Prefix() + "/bin/webRTC");
+  EXPECT_FALSE(FarmIsFree());
+  Result r = Wait(child);
+  EXPECT_EQ(r.status, 0) << r.stderr_text;
+  EXPECT_TRUE(FarmIsFree());
+}
+
+TEST_F(DispatchExecTest, FarmBeingRemovedIsAnError) {
+  // The farm's gc holds the in-use file exclusively while it removes it.
+  const int fd = open(InUse().c_str(), O_RDONLY | O_CLOEXEC);
+  ASSERT_GE(fd, 0);
+  ASSERT_EQ(flock(fd, LOCK_EX | LOCK_NB), 0);
+  ExpectError(Run(ModemArgv(), Env(1, "t")),
+              {"is being removed by cuttlefish-virtuallte-farm gc"}, "t");
+  Activate(1, SocketActivation());
+  ExpectError(Run(ModemArgv(), Env(1, "t")),
+              {"is being removed by cuttlefish-virtuallte-farm gc"}, "t");
+  // An activated refusal leaves no instance lock behind.
+  EXPECT_TRUE(LockIsFree("instance-1.modem"));
+  close(fd);
+}
+
+TEST_F(DispatchExecTest, FarmWithoutInUseFileIsAnError) {
+  std::filesystem::remove(InUse());
+  ExpectError(Run(ModemArgv(), Env(1, "t")), {"in-use file"}, "t");
+}
+
+TEST_F(DispatchExecTest, ReplacedOfficialBinaryIsAStaleFarm) {
+  // As dpkg installs a file: a new inode renamed over the old one.
+  for (const char* name : {"modem_simulator", "webRTC"}) {
+    const std::string path = Official() + "/bin/" + name;
+    Copy(CFVL_FAKE_PROGRAM, path + ".dpkg-new");
+    ASSERT_EQ(rename((path + ".dpkg-new").c_str(), path.c_str()), 0);
+  }
+  ExpectError(Run(ModemArgv(), Env(1, "t")),
+              {kStaleFarm, "the official modem_simulator", Farm()}, "t");
+  ExpectError(Run(WebRtcArgv(), Env(1, "t")),
+              {kStaleFarm, "the official webRTC"}, "t");
+  // Activated instances too: their modem must match the official build.
+  Activate(1, SocketActivation());
+  ExpectError(Run(ModemArgv(), Env(1, "t")), {kStaleFarm}, "t");
+  EXPECT_TRUE(FarmIsFree());
+}
+
+TEST_F(DispatchExecTest, RewrittenOfficialBinaryIsAStaleFarm) {
+  // Same inode, other contents.
+  const std::string path = Official() + "/bin/modem_simulator";
+  {
+    std::ofstream out(path, std::ios::binary | std::ios::app);
+    out << "more";
+  }
+  ExpectError(Run(ModemArgv(), Env(1, "t")), {kStaleFarm}, "t");
+}
+
+TEST_F(DispatchExecTest, FarmOfAnotherVersionIsRefused) {
+  std::string json = ReadFile(Farm() + "/.cfvl/farm.json");
+  const std::string version =
+      "\"virtuallte_version\": \"" + std::string(kVirtualLteVersion) + "\"";
+  ASSERT_NE(json.find(version), std::string::npos);
+  json.replace(json.find(version), version.size(),
+               "\"virtuallte_version\": \"0.0.1-old\"");
+  WriteFile(Farm() + "/.cfvl/farm.json", json);
+  ExpectError(Run(ModemArgv(), Env(1, "t")),
+              {"made by cuttlefish-virtuallte 0.0.1-old",
+               "farm built for another cuttlefish-virtuallte"},
+              "t");
 }
 
 TEST_F(DispatchExecTest, SameInstanceTwice) {

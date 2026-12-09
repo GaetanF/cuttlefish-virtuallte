@@ -1,5 +1,11 @@
 {
   "schema": 1,
   "official_root": "/usr/lib/cuttlefish-common",
-  "fingerprint": "cuttlefish-base=1.57.15;arch=arm64"
+  "fingerprint": "5d41402abc4b2a76b9719d911017c592ae2c7c1b38d9b2b07cfc7a2b4d2e6f3c",
+  "virtuallte_version": "0.1.0",
+  "cuttlefish_base_version": "1.57.15",
+  "official_binaries": {
+    "modem_simulator": {"path": "/usr/lib/cuttlefish-common/bin/modem_simulator", "dev": "2049", "ino": "1310807", "size": 2735232, "mtime_ns": 1764950400000000000},
+    "webRTC": {"path": "/usr/lib/cuttlefish-common/bin/webRTC", "dev": "2049", "ino": "1310845", "size": 39612416, "mtime_ns": 1764950400000000000}
+  }
 }

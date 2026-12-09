@@ -225,6 +225,11 @@ cfvl_warnings_strict(modem-mbim)
 # depends on no library version.
 set(CFVL_PREFIX "/usr/lib/cuttlefish-virtuallte" CACHE STRING
   "Installation directory of cuttlefish-virtuallte (bin/, dispatch/, compat/)")
+# The package version. A farm records the version that made it and the
+# dispatchers refuse another one (docs/farm.md): the package build must set
+# it to the Debian version.
+set(CFVL_VERSION "0.1.0~dev" CACHE STRING
+  "cuttlefish-virtuallte version (the Debian package version)")
 add_library(cfvl_dispatch STATIC
   src/dispatch/activation.cpp
   src/dispatch/alsa.cpp
@@ -242,7 +247,8 @@ target_include_directories(cfvl_dispatch
   PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_include_directories(cfvl_dispatch
   SYSTEM PUBLIC ${TL_EXPECTED_INCLUDE_DIR})
-target_compile_definitions(cfvl_dispatch PUBLIC CFVL_PREFIX="${CFVL_PREFIX}")
+target_compile_definitions(cfvl_dispatch PUBLIC CFVL_PREFIX="${CFVL_PREFIX}"
+  CFVL_VERSION="${CFVL_VERSION}")
 target_link_libraries(cfvl_dispatch
   PRIVATE cfvl_copts
   PUBLIC cfvl_instance_env)

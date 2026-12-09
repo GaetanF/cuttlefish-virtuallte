@@ -16,12 +16,15 @@
 
 #include "dispatch/farm.h"
 
+#include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -33,9 +36,147 @@ namespace cuttlefish::dispatch {
 namespace {
 
 constexpr char kFix[] =
-    ". Fix: regenerate the farm with the cuttlefish-virtuallte tools";
+    ". Fix: regenerate the farm with cuttlefish-virtuallte-farm, or "
+    "recreate the group";
+
+bool IsDecimal(const std::string& s) {
+  if (s.empty() || s.size() > 20) {
+    return false;
+  }
+  for (char c : s) {
+    if (c < '0' || c > '9') {
+      return false;
+    }
+  }
+  return true;
+}
+
+tl::expected<FileStamp, std::string> ParseStamp(const std::string& where,
+                                                const json::Value& value) {
+  if (!value.is_object()) {
+    return tl::unexpected(where + " must be an object");
+  }
+  FileStamp stamp;
+  bool has_path = false, has_dev = false, has_ino = false, has_size = false,
+       has_mtime = false;
+  for (const auto& [key, v] : value.members()) {
+    if (key == "path") {
+      if (!v.is_string() || v.as_string().empty() ||
+          v.as_string()[0] != '/') {
+        return tl::unexpected(where + ".path must be an absolute path");
+      }
+      stamp.path = v.as_string();
+      has_path = true;
+    } else if (key == "dev" || key == "ino") {
+      if (!v.is_string() || !IsDecimal(v.as_string())) {
+        return tl::unexpected(where + "." + key +
+                              " must be a decimal number in a string");
+      }
+      (key == "dev" ? stamp.dev : stamp.ino) = v.as_string();
+      (key == "dev" ? has_dev : has_ino) = true;
+    } else if (key == "size" || key == "mtime_ns") {
+      if (!v.is_integer() || v.as_integer() < 0) {
+        return tl::unexpected(where + "." + key +
+                              " must be a non-negative integer");
+      }
+      (key == "size" ? stamp.size : stamp.mtime_ns) = v.as_integer();
+      (key == "size" ? has_size : has_mtime) = true;
+    } else {
+      return tl::unexpected(where + ": unknown key \"" + key +
+                            "\" (known: path, dev, ino, size, mtime_ns)");
+    }
+  }
+  if (!has_path || !has_dev || !has_ino || !has_size || !has_mtime) {
+    return tl::unexpected(where +
+                          ": path, dev, ino, size and mtime_ns are all "
+                          "required");
+  }
+  return stamp;
+}
 
 }  // namespace
+
+std::string FileStamp::Describe() const {
+  return path + " (device " + dev + ", inode " + ino + ", " +
+         std::to_string(size) + " bytes, mtime " + std::to_string(mtime_ns) +
+         " ns)";
+}
+
+FileStamp StampFromStat(const std::string& resolved, const struct stat& st) {
+  FileStamp stamp;
+  stamp.path = resolved;
+  stamp.dev = std::to_string(static_cast<unsigned long long>(st.st_dev));
+  stamp.ino = std::to_string(static_cast<unsigned long long>(st.st_ino));
+  stamp.size = static_cast<int64_t>(st.st_size);
+  stamp.mtime_ns = static_cast<int64_t>(st.st_mtim.tv_sec) * 1000000000 +
+                   st.st_mtim.tv_nsec;
+  return stamp;
+}
+
+tl::expected<FileStamp, std::string> StampFile(const std::string& path) {
+  char resolved[PATH_MAX];
+  struct stat st {};
+  if (realpath(path.c_str(), resolved) == nullptr ||
+      stat(resolved, &st) != 0) {
+    return tl::unexpected(path + ": " + std::strerror(errno));
+  }
+  return StampFromStat(resolved, st);
+}
+
+std::string JsonQuote(std::string_view text) {
+  std::string out = "\"";
+  for (unsigned char c : text) {
+    switch (c) {
+      case '"':
+        out += "\\\"";
+        break;
+      case '\\':
+        out += "\\\\";
+        break;
+      case '\n':
+        out += "\\n";
+        break;
+      case '\t':
+        out += "\\t";
+        break;
+      case '\r':
+        out += "\\r";
+        break;
+      default:
+        if (c < 0x20) {
+          char buf[8];
+          std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+          out += buf;
+        } else {
+          out += static_cast<char>(c);
+        }
+    }
+  }
+  return out + "\"";
+}
+
+std::string FarmJson(const Farm& farm) {
+  std::string out = "{\n";
+  out += "  \"schema\": " + std::to_string(kFarmSchema) + ",\n";
+  out += "  \"official_root\": " + JsonQuote(farm.official_root) + ",\n";
+  out += "  \"fingerprint\": " + JsonQuote(farm.fingerprint) + ",\n";
+  out += "  \"virtuallte_version\": " + JsonQuote(farm.virtuallte_version) +
+         ",\n";
+  out += "  \"cuttlefish_base_version\": " +
+         JsonQuote(farm.cuttlefish_base_version) + ",\n";
+  out += "  \"official_binaries\": {";
+  bool first = true;
+  for (const auto& [name, s] : farm.official_binaries) {
+    out += first ? "\n" : ",\n";
+    first = false;
+    out += "    " + JsonQuote(name) + ": {\"path\": " + JsonQuote(s.path) +
+           ", \"dev\": " + JsonQuote(s.dev) + ", \"ino\": " +
+           JsonQuote(s.ino) + ", \"size\": " + std::to_string(s.size) +
+           ", \"mtime_ns\": " + std::to_string(s.mtime_ns) + "}";
+  }
+  out += "\n  }\n}\n";
+  return out;
+}
 
 tl::expected<Farm, std::string> ParseFarmJson(const std::string& path,
                                               std::string_view text) {
@@ -50,6 +191,18 @@ tl::expected<Farm, std::string> ParseFarmJson(const std::string& path,
   bool has_schema = false;
   bool has_root = false;
   bool has_fingerprint = false;
+  bool has_version = false;
+  bool has_base = false;
+  bool has_binaries = false;
+  auto non_empty = [&](const json::Value& value, const std::string& key,
+                       std::string& out) -> tl::expected<void, std::string> {
+    if (!value.is_string() || value.as_string().empty()) {
+      return tl::unexpected(path + ": " + key +
+                            " must be a non-empty string" + kFix);
+    }
+    out = value.as_string();
+    return {};
+  };
   for (const auto& [key, value] : doc->members()) {
     if (key == "schema") {
       if (!value.is_integer() || value.as_integer() != kFarmSchema) {
@@ -69,22 +222,62 @@ tl::expected<Farm, std::string> ParseFarmJson(const std::string& path,
       farm.official_root = value.as_string();
       has_root = true;
     } else if (key == "fingerprint") {
-      if (!value.is_string() || value.as_string().empty()) {
-        return tl::unexpected(path +
-                              ": fingerprint must be a non-empty string" +
+      if (auto ok = non_empty(value, key, farm.fingerprint); !ok) {
+        return tl::unexpected(ok.error());
+      }
+      has_fingerprint = true;
+    } else if (key == "virtuallte_version") {
+      if (auto ok = non_empty(value, key, farm.virtuallte_version); !ok) {
+        return tl::unexpected(ok.error());
+      }
+      has_version = true;
+    } else if (key == "cuttlefish_base_version") {
+      if (auto ok = non_empty(value, key, farm.cuttlefish_base_version);
+          !ok) {
+        return tl::unexpected(ok.error());
+      }
+      has_base = true;
+    } else if (key == "official_binaries") {
+      if (!value.is_object()) {
+        return tl::unexpected(path + ": official_binaries must be an object" +
                               kFix);
       }
-      farm.fingerprint = value.as_string();
-      has_fingerprint = true;
+      for (const auto& [name, stamp_value] : value.members()) {
+        bool known = false;
+        for (const char* program : kStampedPrograms) {
+          known = known || name == program;
+        }
+        if (!known) {
+          return tl::unexpected(path + ": official_binaries: unknown "
+                                "program \"" + name +
+                                "\" (known: modem_simulator, webRTC)" + kFix);
+        }
+        auto stamp =
+            ParseStamp("official_binaries." + name, stamp_value);
+        if (!stamp) {
+          return tl::unexpected(path + ": " + stamp.error() + kFix);
+        }
+        farm.official_binaries[name] = *stamp;
+      }
+      for (const char* program : kStampedPrograms) {
+        if (farm.official_binaries.count(program) == 0) {
+          return tl::unexpected(path + ": official_binaries." + program +
+                                " is required" + kFix);
+        }
+      }
+      has_binaries = true;
     } else {
       return tl::unexpected(path + ": unknown key \"" + key +
-                            "\" (known: schema, official_root, fingerprint)" +
-                            kFix);
+                            "\" (known: schema, official_root, fingerprint, "
+                            "virtuallte_version, cuttlefish_base_version, "
+                            "official_binaries)" + kFix);
     }
   }
-  if (!has_schema || !has_root || !has_fingerprint) {
+  if (!has_schema || !has_root || !has_fingerprint || !has_version ||
+      !has_base || !has_binaries) {
     return tl::unexpected(
-        path + ": schema, official_root and fingerprint are all required" +
+        path + ": schema, official_root, fingerprint, virtuallte_version, "
+        "cuttlefish_base_version and official_binaries are all required" +
         kFix);
   }
   return farm;
@@ -114,7 +307,7 @@ tl::expected<Farm, std::string> LocateFarm(const char* argv0) {
                           bin_dir + " is not a farm's bin/");
   }
   const std::string root = slash == 0 ? "/" : bin_dir.substr(0, slash);
-  const std::string path = root + "/.cfvl/farm.json";
+  const std::string path = root + "/" + kFarmJsonPath;
   auto text = ReadSmallFile(path, 64 * 1024);
   if (!text) {
     return tl::unexpected(path + ": " + text.error() +
@@ -126,6 +319,15 @@ tl::expected<Farm, std::string> LocateFarm(const char* argv0) {
     return tl::unexpected(farm.error());
   }
   farm->root = root;
+  // Our binaries and this dispatcher are those of the installed package;
+  // the farm's records are those of the package that made it.
+  if (farm->virtuallte_version != kVirtualLteVersion) {
+    return tl::unexpected(
+        "the farm " + root + " was made by cuttlefish-virtuallte " +
+        farm->virtuallte_version + ", but " + kVirtualLteVersion +
+        " is installed: farm built for another cuttlefish-virtuallte; "
+        "regenerate with cuttlefish-virtuallte-farm or recreate the group");
+  }
   if (realpath(farm->official_root.c_str(), resolved) == nullptr) {
     return tl::unexpected(path + ": official_root " + farm->official_root +
                           ": " + std::strerror(errno) + kFix);
@@ -137,7 +339,7 @@ tl::expected<Farm, std::string> LocateFarm(const char* argv0) {
   // Another farm's binaries would be dispatchers too: each would execute
   // the next, or itself again, forever.
   struct stat st {};
-  if (lstat((farm->official_root + "/.cfvl/farm.json").c_str(), &st) == 0) {
+  if (lstat((farm->official_root + "/" + kFarmJsonPath).c_str(), &st) == 0) {
     return tl::unexpected(path + ": official_root " + farm->official_root +
                           " is a farm (it has .cfvl/farm.json), not the "
                           "official host tools" + kFix);
@@ -170,7 +372,42 @@ tl::expected<std::string, std::string> OfficialBinary(const Farm& farm,
     return tl::unexpected("the official " + name + " (" + path +
                           ") is this dispatcher" + kFix);
   }
+  const auto recorded = farm.official_binaries.find(name);
+  if (recorded != farm.official_binaries.end()) {
+    const FileStamp found = StampFromStat(resolved, st);
+    if (!(found == recorded->second)) {
+      return tl::unexpected(
+          std::string(kStaleFarm) + ": the official " + name + " (" + path +
+          ") is now " + found.Describe() + ", but the farm " + farm.root +
+          " was made for " + recorded->second.Describe());
+    }
+  }
   return path;
+}
+
+tl::expected<int, std::string> HoldFarm(const Farm& farm) {
+  const std::string path = farm.root + "/" + kFarmInUsePath;
+  // No O_CLOEXEC: the program this dispatcher executes keeps the lock.
+  const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NOCTTY);
+  if (fd < 0) {
+    const int error = errno;
+    return tl::unexpected(path + ": " + std::strerror(error) +
+                          ". The farm's in-use file is missing" + kFix);
+  }
+  while (flock(fd, LOCK_SH | LOCK_NB) != 0) {
+    const int error = errno;
+    if (error == EINTR) {
+      continue;
+    }
+    close(fd);
+    if (error == EWOULDBLOCK) {
+      return tl::unexpected(
+          "the farm " + farm.root + " is being removed by "
+          "cuttlefish-virtuallte-farm gc (it holds " + path + ")" + kFix);
+    }
+    return tl::unexpected(path + ": flock: " + std::strerror(error) + kFix);
+  }
+  return fd;
 }
 
 }  // namespace cuttlefish::dispatch

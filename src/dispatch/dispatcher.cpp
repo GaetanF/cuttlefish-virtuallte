@@ -131,6 +131,8 @@ tl::expected<ExecPlan, std::string> PlanDispatch(Role role, const Host& host,
   if (!farm) {
     return tl::unexpected(farm.error());
   }
+  // Also the stale-farm check, in both modes: the stat the executable test
+  // makes is compared with the one farm.json recorded.
   auto official = OfficialBinary(*farm, program);
   if (!official) {
     return tl::unexpected(official.error());
@@ -144,6 +146,12 @@ tl::expected<ExecPlan, std::string> PlanDispatch(Role role, const Host& host,
   }
   ExecPlan plan;
   if (!loaded->has_value()) {
+    // The farm is in use for as long as the program executed lives.
+    auto farm_fd = HoldFarm(*farm);
+    if (!farm_fd) {
+      return tl::unexpected(farm_fd.error());
+    }
+    plan.farm_fd = *farm_fd;
     plan.native = true;
     plan.path = *official;
     return plan;
@@ -408,6 +416,12 @@ tl::expected<ExecPlan, std::string> PlanDispatch(Role role, const Host& host,
     }
   }
   plan.env.insert(plan.env.end(), injected.begin(), injected.end());
+  auto farm_fd = HoldFarm(*farm);
+  if (!farm_fd) {
+    release();
+    return tl::unexpected(farm_fd.error());
+  }
+  plan.farm_fd = *farm_fd;
   plan.path = ours;
   return plan;
 }

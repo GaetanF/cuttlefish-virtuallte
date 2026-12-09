@@ -24,6 +24,7 @@
 #include <sys/sysmacros.h>
 #include <unistd.h>
 
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -551,13 +552,59 @@ TEST_F(AlsaTest, ParsesTheDevice) {
 
 // ---------------------------------------------------------------- Farm
 
+// A valid farm.json, with `replace` applied (key -> raw JSON value, or
+// "" to drop the key).
+std::string FarmText(const std::map<std::string, std::string>& replace = {}) {
+  std::map<std::string, std::string> keys = {
+      {"schema", "1"},
+      {"official_root", "\"/usr/lib/cuttlefish-common\""},
+      {"fingerprint", "\"1.57.15-abc\""},
+      {"virtuallte_version", "\"1.0\""},
+      {"cuttlefish_base_version", "\"1.57.15\""},
+      {"official_binaries",
+       R"({"modem_simulator": {"path": "/a/m", "dev": "2049", "ino": "17",
+           "size": 10, "mtime_ns": 1700000000123456789},
+           "webRTC": {"path": "/a/w", "dev": "2049", "ino": "18",
+           "size": 20, "mtime_ns": 0}})"}};
+  for (const auto& [key, value] : replace) {
+    keys[key] = value;
+  }
+  std::string text = "{";
+  for (const auto& [key, value] : keys) {
+    if (value.empty()) {
+      continue;
+    }
+    text += std::string(text.size() > 1 ? ", " : "") + "\"" + key +
+            "\": " + value;
+  }
+  return text + "}";
+}
+
 TEST(Farm, ParsesFarmJson) {
-  auto farm = ParseFarmJson(
-      "f", R"({"schema": 1, "official_root": "/usr/lib/cuttlefish-common",
-              "fingerprint": "1.57.15-abc"})");
+  auto farm = ParseFarmJson("f", FarmText());
   ASSERT_TRUE(farm) << farm.error();
   EXPECT_EQ(farm->official_root, "/usr/lib/cuttlefish-common");
   EXPECT_EQ(farm->fingerprint, "1.57.15-abc");
+  EXPECT_EQ(farm->virtuallte_version, "1.0");
+  EXPECT_EQ(farm->cuttlefish_base_version, "1.57.15");
+  ASSERT_EQ(farm->official_binaries.size(), 2u);
+  const FileStamp& modem = farm->official_binaries.at("modem_simulator");
+  EXPECT_EQ(modem.path, "/a/m");
+  EXPECT_EQ(modem.dev, "2049");
+  EXPECT_EQ(modem.ino, "17");
+  EXPECT_EQ(modem.size, 10);
+  EXPECT_EQ(modem.mtime_ns, 1700000000123456789);
+}
+
+TEST(Farm, WritesWhatItParses) {
+  auto farm = ParseFarmJson("f", FarmText({{"official_root",
+                                            "\"/a \\\"b\\\"\\n\""}}));
+  ASSERT_TRUE(farm) << farm.error();
+  auto again = ParseFarmJson("f", FarmJson(*farm));
+  ASSERT_TRUE(again) << again.error();
+  EXPECT_EQ(again->official_root, "/a \"b\"\n");
+  EXPECT_EQ(again->official_binaries, farm->official_binaries);
+  EXPECT_EQ(FarmJson(*again), FarmJson(*farm));
 }
 
 TEST(Farm, ParsesTheFixture) {
@@ -568,14 +615,51 @@ TEST(Farm, ParsesTheFixture) {
 }
 
 TEST(Farm, RefusesInvalidFarmJson) {
-  for (const char* text :
-       {"", "[]", R"({"official_root": "/a", "fingerprint": "x"})",
-        R"({"schema": 2, "official_root": "/a", "fingerprint": "x"})",
-        R"({"schema": 1, "official_root": "a", "fingerprint": "x"})",
-        R"({"schema": 1, "official_root": "/a", "fingerprint": ""})",
-        R"({"schema": 1, "official_root": "/a"})",
-        R"({"schema": 1, "official_root": "/a", "fingerprint": "x", "y": 1})",
-        R"({"schema": "1", "official_root": "/a", "fingerprint": "x"})"}) {
+  const std::string ok_stamp =
+      R"({"path": "/a", "dev": "1", "ino": "2", "size": 3, "mtime_ns": 4})";
+  auto binaries = [&](const std::string& modem) {
+    return R"({"modem_simulator": )" + modem + R"(, "webRTC": )" + ok_stamp +
+           "}";
+  };
+  std::vector<std::string> texts = {
+      "", "[]",
+      FarmText({{"schema", ""}}),
+      FarmText({{"schema", "2"}}),
+      FarmText({{"schema", "\"1\""}}),
+      FarmText({{"official_root", "\"a\""}}),
+      FarmText({{"official_root", ""}}),
+      FarmText({{"fingerprint", "\"\""}}),
+      FarmText({{"fingerprint", ""}}),
+      FarmText({{"virtuallte_version", ""}}),
+      FarmText({{"virtuallte_version", "1"}}),
+      FarmText({{"cuttlefish_base_version", ""}}),
+      FarmText({{"official_binaries", ""}}),
+      FarmText({{"official_binaries", "[]"}}),
+      FarmText({{"official_binaries", R"({"webRTC": )" + ok_stamp + "}"}}),
+      FarmText({{"official_binaries",
+                 binaries(ok_stamp).substr(0, binaries(ok_stamp).size() - 1) +
+                     R"(, "run_cvd": )" + ok_stamp + "}"}}),
+      FarmText({{"official_binaries",
+                 binaries(R"({"path": "a", "dev": "1", "ino": "2",
+                              "size": 3, "mtime_ns": 4})")}}),
+      FarmText({{"official_binaries",
+                 binaries(R"({"path": "/a", "dev": 1, "ino": "2",
+                              "size": 3, "mtime_ns": 4})")}}),
+      FarmText({{"official_binaries",
+                 binaries(R"({"path": "/a", "dev": "1", "ino": "x",
+                              "size": 3, "mtime_ns": 4})")}}),
+      FarmText({{"official_binaries",
+                 binaries(R"({"path": "/a", "dev": "1", "ino": "2",
+                              "size": -3, "mtime_ns": 4})")}}),
+      FarmText({{"official_binaries",
+                 binaries(R"({"path": "/a", "dev": "1", "ino": "2",
+                              "size": 3})")}}),
+      FarmText({{"official_binaries",
+                 binaries(R"({"path": "/a", "dev": "1", "ino": "2",
+                              "size": 3, "mtime_ns": 4, "x": 5})")}}),
+      FarmText({{"y", "1"}}),
+  };
+  for (const std::string& text : texts) {
     auto farm = ParseFarmJson("farm.json", text);
     ASSERT_FALSE(farm) << text;
     EXPECT_EQ(farm.error().find("farm.json"), 0u);
@@ -588,9 +672,7 @@ class LocateFarmTest : public ::testing::Test {
   LocateFarmTest() {
     WriteFile(Official() + "/bin/modem_simulator", "#!/bin/true\n", 0755);
     Symlink("/bin/true", Farm() + "/bin/modem_simulator");
-    WriteFile(Farm() + "/.cfvl/farm.json",
-              R"({"schema": 1, "official_root": ")" + Official() +
-                  R"(", "fingerprint": "fp"})");
+    testing::WriteFarmMetadata(Farm(), Official());
   }
   std::string Farm() { return dir_.path() + "/farm"; }
   std::string Official() { return dir_.path() + "/official"; }
@@ -627,9 +709,7 @@ TEST_F(LocateFarmTest, Errors) {
 }
 
 TEST_F(LocateFarmTest, OfficialRootMustNotBeTheFarm) {
-  WriteFile(Farm() + "/.cfvl/farm.json",
-            R"({"schema": 1, "official_root": ")" + Farm() +
-                R"(", "fingerprint": "fp"})");
+  WriteFile(Farm() + "/.cfvl/farm.json", testing::FarmJsonFor(Farm()));
   EXPECT_FALSE(LocateFarm((Farm() + "/bin/modem_simulator").c_str()));
 }
 
@@ -655,6 +735,86 @@ TEST_F(LocateFarmTest, OfficialBinaryErrorsSayWhy) {
   EXPECT_NE(r.error().find("is not a regular file"), std::string::npos)
       << r.error();
   EXPECT_EQ(r.error().find("Success"), std::string::npos) << r.error();
+}
+
+TEST_F(LocateFarmTest, OfficialBinaryMustBeTheRecordedFile) {
+  auto farm = LocateFarm((Farm() + "/bin/modem_simulator").c_str());
+  ASSERT_TRUE(farm) << farm.error();
+  ASSERT_TRUE(OfficialBinary(*farm, "modem_simulator"));
+  // A new file in its place, with the same contents (a reinstall).
+  const std::string path = Official() + "/bin/modem_simulator";
+  WriteFile(path + ".new", "#!/bin/true\n", 0755);
+  ASSERT_EQ(rename((path + ".new").c_str(), path.c_str()), 0);
+  auto r = OfficialBinary(*farm, "modem_simulator");
+  ASSERT_FALSE(r);
+  EXPECT_EQ(r.error().find(kStaleFarm), 0u) << r.error();
+  EXPECT_NE(r.error().find(Farm()), std::string::npos) << r.error();
+  // A program the farm records nothing of is not compared.
+  WriteFile(Official() + "/bin/run_cvd", "#!/bin/true\n", 0755);
+  EXPECT_TRUE(OfficialBinary(*farm, "run_cvd"));
+}
+
+TEST_F(LocateFarmTest, OfficialBinaryThroughALinkIsStampedResolved) {
+  WriteFile(dir_.path() + "/real/modem", "#!/bin/true\n", 0755);
+  std::filesystem::remove(Official() + "/bin/modem_simulator");
+  Symlink(dir_.path() + "/real/modem", Official() + "/bin/modem_simulator");
+  testing::WriteFarmMetadata(Farm(), Official());
+  auto farm = LocateFarm((Farm() + "/bin/modem_simulator").c_str());
+  ASSERT_TRUE(farm) << farm.error();
+  EXPECT_EQ(farm->official_binaries.at("modem_simulator").path,
+            dir_.path() + "/real/modem");
+  EXPECT_TRUE(OfficialBinary(*farm, "modem_simulator"));
+  // The link retargeted to another file.
+  WriteFile(dir_.path() + "/real/other", "#!/bin/true\n", 0755);
+  std::filesystem::remove(Official() + "/bin/modem_simulator");
+  Symlink(dir_.path() + "/real/other", Official() + "/bin/modem_simulator");
+  auto r = OfficialBinary(*farm, "modem_simulator");
+  ASSERT_FALSE(r);
+  EXPECT_EQ(r.error().find(kStaleFarm), 0u) << r.error();
+}
+
+TEST_F(LocateFarmTest, FarmOfAnotherVersionIsRefused) {
+  cuttlefish::dispatch::Farm record =
+      *ParseFarmJson("f", testing::FarmJsonFor(Official()));
+  record.virtuallte_version = "0.0.1";
+  WriteFile(Farm() + "/.cfvl/farm.json", FarmJson(record));
+  auto farm = LocateFarm((Farm() + "/bin/modem_simulator").c_str());
+  ASSERT_FALSE(farm);
+  EXPECT_NE(farm.error().find("farm built for another cuttlefish-virtuallte"),
+            std::string::npos)
+      << farm.error();
+}
+
+TEST_F(LocateFarmTest, HoldFarmTakesASharedLockKeptAcrossExec) {
+  auto farm = LocateFarm((Farm() + "/bin/modem_simulator").c_str());
+  ASSERT_TRUE(farm) << farm.error();
+  auto fd = HoldFarm(*farm);
+  ASSERT_TRUE(fd) << fd.error();
+  EXPECT_EQ(fcntl(*fd, F_GETFD) & FD_CLOEXEC, 0);
+  EXPECT_EQ(fcntl(*fd, F_GETFL) & O_ACCMODE, O_RDONLY);
+  // Another dispatcher shares it; gc cannot take it.
+  auto other = HoldFarm(*farm);
+  ASSERT_TRUE(other) << other.error();
+  const int gc = open((Farm() + "/.cfvl/inuse").c_str(), O_RDONLY | O_CLOEXEC);
+  ASSERT_GE(gc, 0);
+  EXPECT_NE(flock(gc, LOCK_EX | LOCK_NB), 0);
+  close(*fd);
+  close(*other);
+  EXPECT_EQ(flock(gc, LOCK_EX | LOCK_NB), 0);
+  // While gc holds it, a dispatcher is refused.
+  auto refused = HoldFarm(*farm);
+  ASSERT_FALSE(refused);
+  EXPECT_NE(refused.error().find("being removed"), std::string::npos);
+  close(gc);
+}
+
+TEST_F(LocateFarmTest, HoldFarmDoesNotFollowALink) {
+  auto farm = LocateFarm((Farm() + "/bin/modem_simulator").c_str());
+  ASSERT_TRUE(farm) << farm.error();
+  std::filesystem::remove(Farm() + "/.cfvl/inuse");
+  WriteFile(dir_.path() + "/elsewhere", "");
+  Symlink(dir_.path() + "/elsewhere", Farm() + "/.cfvl/inuse");
+  EXPECT_FALSE(HoldFarm(*farm));
 }
 
 // ---------------------------------------------------------------- Compat

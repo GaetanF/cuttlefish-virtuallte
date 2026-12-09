@@ -25,6 +25,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "dispatch/farm.h"
+
 // Helpers of the dispatcher tests. They run unprivileged, in a fresh
 // directory under /tmp, whose ancestors (/ and /tmp) are root's, as the call
 // state socket's directory rules require.
@@ -40,7 +42,18 @@ class TempDir {
     path_ = templ;
   }
   ~TempDir() {
+    // Farms have read-only directories: make every directory writable
+    // first (links are not followed).
     std::error_code ec;
+    for (auto it = std::filesystem::recursive_directory_iterator(path_, ec);
+         !ec && it != std::filesystem::recursive_directory_iterator();
+         it.increment(ec)) {
+      if (it->is_directory(ec) && !it->is_symlink(ec)) {
+        chmod(it->path().c_str(), 0700);
+      }
+    }
+    chmod(path_.c_str(), 0700);
+    ec.clear();
     std::filesystem::remove_all(path_, ec);
   }
   TempDir(const TempDir&) = delete;
@@ -85,6 +98,32 @@ inline void Symlink(const std::string& target, const std::string& link) {
   std::filesystem::create_directories(
       std::filesystem::path(link).parent_path());
   std::filesystem::create_symlink(target, link);
+}
+
+// farm.json for a farm mirroring `official_root`, as the generator writes
+// it: the official binaries' current stamps (a placeholder for a missing
+// one) and this build's version.
+inline std::string FarmJsonFor(const std::string& official_root,
+                               const std::string& fingerprint = "test-farm") {
+  Farm farm;
+  farm.official_root = official_root;
+  farm.fingerprint = fingerprint;
+  farm.virtuallte_version = kVirtualLteVersion;
+  farm.cuttlefish_base_version = "1.57.15";
+  for (const char* program : kStampedPrograms) {
+    auto stamp = StampFile(official_root + "/bin/" + program);
+    farm.official_binaries[program] =
+        stamp ? *stamp : FileStamp{"/nonexistent", "0", "0", 0, 0};
+  }
+  return FarmJson(farm);
+}
+
+// A hand-made farm's metadata: farm.json and the in-use file.
+inline void WriteFarmMetadata(const std::string& farm,
+                              const std::string& official_root) {
+  WriteFile(farm + "/.cfvl/farm.json", FarmJsonFor(official_root));
+  std::filesystem::remove(farm + "/.cfvl/inuse");
+  WriteFile(farm + "/.cfvl/inuse", "", 0400);
 }
 
 // A complete instance configuration for instance `n`, as assemble_cvd

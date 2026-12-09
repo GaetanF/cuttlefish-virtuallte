@@ -56,6 +56,9 @@ struct ExecPlan {
   std::vector<std::string> env;
   // Activated: the lock descriptors, open across the exec.
   std::vector<int> lock_fds;
+  // Both modes: the shared lock on the farm's in-use file, open across the
+  // exec (docs/farm.md, "In use").
+  int farm_fd = -1;
   // At most one line, for stderr.
   std::string warning;
 };
