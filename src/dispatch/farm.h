@@ -63,9 +63,9 @@ inline constexpr char kStaleFarm[] =
 // a running group must not mix versions.
 inline constexpr char kRefreshGroupFix[] =
     ". Fix: stop the whole group (cvd-virtuallte stop <N>, or cvd "
-    "--group_name=<group> stop), then run cvd-virtuallte refresh <N>, or "
-    "cvd-virtuallte start <N>, which refreshes the farm of a stopped group "
-    "first; the group keeps its data";
+    "--group_name=<group> stop), then run cvd-virtuallte refresh <N>, "
+    "which rebuilds its farm in place (cvd-virtuallte start <N> also "
+    "refreshes a farm made for other versions); the group keeps its data";
 
 // What makes cvd relink a farm's bin/ entries to cuttlefish-common, which a
 // VirtualLTE group must never use.

@@ -859,9 +859,9 @@ tl::expected<VirtualLteGroup, std::string> FindGroup(const CliHost& host,
 std::string RefreshFix(int instance) {
   const std::string n = std::to_string(instance);
   return ". Fix: stop the whole group (cvd-virtuallte stop " + n +
-         "), then cvd-virtuallte refresh " + n + ", or cvd-virtuallte start " +
-         n + ", which refreshes the farm of a stopped group first; the group "
-         "keeps its data";
+         "), then cvd-virtuallte refresh " + n + ", which rebuilds its farm "
+         "in place (cvd-virtuallte start " + n + " also refreshes a farm "
+         "made for other versions); the group keeps its data";
 }
 
 bool AllStopped(const FleetGroup& group) {
