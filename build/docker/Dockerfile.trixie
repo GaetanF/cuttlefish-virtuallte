@@ -1,6 +1,10 @@
 # Build and test environment for modem-mbim on Debian 13 (trixie).
 # googletest (libgtest-dev) is for the unit tests (scripts/test.sh).
 # libseccomp-dev: the modem's seccomp filter (docs/sandbox.md).
+# build-essential, debhelper, lintian: the Debian package (scripts/package.sh,
+# docs/packaging.md).
+# libasound2-dev, libopus-dev: they bring the run-time libraries the prebuilt
+# webRTC needs, so that dpkg-shlibdeps can name them in the package's Depends.
 # clang 19, the compiler version of the upstream Cuttlefish toolchain.
 # Abseil is not installed: the build uses the pinned tarball in the repository.
 # Base image pinned by its multi-arch index digest (debian:trixie on 2026-12-08).
@@ -11,9 +15,12 @@ FROM debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a4
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       clang-19 \
+      build-essential \
       cmake \
+      debhelper \
       dpkg-dev \
       g++ \
+      libasound2-dev \
       libexpected-dev \
       libfmt-dev \
       libgflags-dev \
@@ -21,8 +28,10 @@ RUN apt-get update \
       libgtest-dev \
       libjsoncpp-dev \
       libmbim-glib-dev \
+      libopus-dev \
       libseccomp-dev \
       libtinyxml2-dev \
+      lintian \
       ninja-build \
       pkg-config \
  && rm -rf /var/lib/apt/lists/*
