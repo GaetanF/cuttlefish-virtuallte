@@ -168,3 +168,158 @@ package tests `cfvl-pkg-it-*`, `cfvl-lc-*`, `cfvl-coexist-*`,
 images). A rebuilt image replaces the old one, which
 `build-webrtc.sh` removes by ID. Nothing is pruned; to free the space, remove
 these by name.
+
+## Step by step on a dedicated Debian build VM
+
+This is the exact sequence for a fresh VM. Nothing here runs on the
+Android VM: that VM only installs the resulting packages
+(`docs/redeploy.md`).
+
+### 1. The VM
+
+- Debian 13 (trixie) amd64, minimal install with SSH. Debian 12 works too,
+  but needs Docker's own `docker-ce` packages (see step 2).
+- 8 vCPU or more, 16 GB RAM or more (32 GB recommended), 80 GB disk. That
+  covers about 40 GB for Docker, the clones and `out/`.
+- Hardware virtualisation is not needed. The build runs no VM, and KVM is
+  not used.
+- Outgoing network access to the hosts listed in "Host prerequisites", plus:
+  - `us-apt.pkg.dev`, the official Cuttlefish apt repository, used by the
+    package tests and the 1.59.3 compatibility check;
+  - `archive.ubuntu.com`, used only by the optional libmbim 1.31.2 image.
+
+### 2. Host packages (as root)
+
+```
+apt-get update
+apt-get install -y docker.io docker-buildx git ca-certificates python3 dpkg-dev binutils
+usermod -aG docker <builder>      # then log out and back in
+cat /sys/kernel/security/lsm      # must contain "landlock"
+```
+
+On Debian 12, `docker.io` is too old for `docker build --platform`
+without BuildKit. Install `docker-ce`, `docker-ce-cli`, `containerd.io` and
+`docker-buildx-plugin` from Docker's repository instead.
+
+`python3` is used by `make-upgrade-deb.sh`, `dpkg-deb` checks the
+VirtualLTE package's architecture, and `binutils` gives the `strings` check
+below. Do not install `cuttlefish-base` on this VM.
+
+### 3. Inputs (as the builder user)
+
+1. **This repository.** It has no shared remote, so carry it as a Git
+   bundle.
+   - On the source machine:
+
+     ```
+     git bundle create cfvl.bundle feat/split
+     sha256sum cfvl.bundle
+     ```
+
+   - On the VM:
+
+     ```
+     git clone -b feat/split cfvl.bundle cuttlefish-virtuallte
+     git -C cuttlefish-virtuallte log -1 --format=%H    # the expected commit
+     git config --global user.name  "<name>"
+     git config --global user.email "<email>"
+     ```
+
+   The identity is needed for the commit that `make-upgrade-deb.sh` makes
+   in its scratch clone, and for step 6.
+
+2. **VirtualLTE's amd64 package.** Use
+   `virtuallte_<version>_amd64.deb`, the same version as the arm64 release
+   (`MANIFEST.md`). Check its SHA-256 against the lab package's
+   `SHA256SUMS`.
+
+3. **The upstream clone**, for the compatibility check, with the tag
+   `v1.59.3` and the pinned v1.57.15 commit that `build-webrtc.sh` names:
+
+   ```
+   git clone https://github.com/google/android-cuttlefish
+   ```
+
+### 4. Dry run, then the run
+
+```
+cd cuttlefish-virtuallte
+scripts/build-all-native.sh --dry-run ../virtuallte_<version>_amd64.deb ../android-cuttlefish
+scripts/build-all-native.sh ../virtuallte_<version>_amd64.deb ../android-cuttlefish 2>&1 | tee ../native-run-1.log
+```
+
+Run it inside `tmux` or `screen`: the first run builds the images and fills
+the Bazel cache, which takes from tens of minutes to a few hours depending
+on the network.
+
+### 5. The first run ends nonzero: expected
+
+No amd64 licence reference exists yet, so step 2 reports **NEW-ARCH
+INVENTORY — review before release**. The other steps still run.
+
+Review the result:
+- `out/native-amd64/summary.md`;
+- `out/native-amd64/logs/licences.log`, the difference with arm64;
+- `out/webrtc/amd64/licenses/reference/`.
+
+Then run the two NVIDIA checks from "Running it" above. Both must print 0.
+
+### 6. Record the amd64 reference, then run again
+
+```
+scripts/webrtc-licenses.sh amd64 --update
+git status                        # review build/webrtc/ (reference/amd64/, texts)
+# Also add or remove repositories in build/webrtc/licenses.txt and
+# debian/copyright if the graph differs (see above).
+git add build/webrtc debian/copyright
+git commit -m "webrtc: record the amd64 licence reference"
+scripts/build-all-native.sh ../virtuallte_<version>_amd64.deb ../android-cuttlefish 2>&1 | tee ../native-run-2.log
+```
+
+The second run reuses the images and the Bazel cache. It must exit 0: every
+line of `summary.md` must say pass. If Bazel asks for a lockfile update, see
+**Lockfile** above. The arm64 packages must then be rebuilt from the same
+commit.
+
+Any other failure is a qualification failure to report, not to work around.
+In particular, a sandbox test failing with SIGSYS means the x86_64 seccomp
+allow-list lacks a system call.
+
+### 7. Bring the artefacts back
+
+```
+cd cuttlefish-virtuallte
+tar -czf ../cfvl-amd64-$(git rev-parse --short HEAD).tar.gz \
+  out/native-amd64 out/webrtc/amd64 out/deb/bookworm-amd64 out/deb/trixie-amd64 \
+  out/test-bookworm-amd64 out/test-trixie-amd64
+git bundle create ../cfvl-amd64.bundle <commit of the arm64 release>..feat/split
+sha256sum ../cfvl-amd64-*.tar.gz ../cfvl-amd64.bundle
+```
+
+Copy both files back with `scp`. Then check the release:
+
+```
+tar -xzf cfvl-amd64-<commit>.tar.gz
+cd out
+sha256sum -c native-amd64/SHA256SUMS
+```
+
+On the source machine, fetch the reference commit with
+`git fetch cfvl-amd64.bundle feat/split` and fast-forward. Nothing is
+pushed anywhere.
+
+The release is `out/deb/<release>-amd64/` (the `.deb`, the `-dbgsym`, the
+`.buildinfo`, the `.changes` and the `.spdx.json`) and
+`native-amd64/SHA256SUMS`.
+
+### 8. Clean up the VM, optional
+
+Remove only what the scripts made (see "Docker resources"). For example:
+
+```
+docker image rm cfvl-build:bookworm cfvl-build:trixie cfvl-webrtc-build:bookworm
+docker volume rm cfvl-webrtc-bazel-cache
+```
+
+Keep them if the VM will build again: the cache makes later runs much
+faster.
