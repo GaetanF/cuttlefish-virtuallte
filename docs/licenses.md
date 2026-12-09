@@ -130,8 +130,8 @@ and checks it like the texts (`--update` copies it).
 
 ## Notes
 
-- NVIDIA: no NVIDIA proprietary component is in webRTC's dependency graph
-  or in the package. Upstream v1.57.15 compiles the NVENC path against
+- NVIDIA: no NVIDIA proprietary component is compiled in or shipped; no
+  legal review was made. Upstream v1.57.15 compiles the NVENC path against
   `cuda.h` of NVIDIA's CUDA runtime redistributable (`rules_cuda`, under the
   CUDA Toolkit EULA); the compatibility patch `patches/webrtc-compat/0001`
   takes the same declarations from nv-codec-headers' `dynlink_cuda.h`

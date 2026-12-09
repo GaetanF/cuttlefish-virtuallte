@@ -212,9 +212,9 @@ with `dlsym`, by name, into its own table of function pointers
 `CUDA_MEMCPY2D`, and the values `CUDA_SUCCESS`, `CU_MEMORYTYPE_HOST` and
 `CU_MEMORYTYPE_DEVICE`. nv-codec-headers (FFmpeg's `ffnvcodec`, n12.1.14.0),
 already in the graph for `nvEncodeAPI.h`, declares all of them in
-`dynlink_cuda.h`, under the MIT (Expat) licence. With the patch, no file
-under an NVIDIA proprietary licence is in webRTC's build graph or in the
-package (`docs/licenses.md`).
+`dynlink_cuda.h`, under the MIT (Expat) licence. With the patch, no NVIDIA
+proprietary component is compiled in or shipped (see `docs/licenses.md`);
+no legal review was made.
 
 What does not change:
 
