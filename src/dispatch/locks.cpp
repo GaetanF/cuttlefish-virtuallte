@@ -20,6 +20,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -39,6 +40,10 @@ namespace {
 constexpr size_t kMaxKeyLength = 160;
 // Attempts at a lock file the sync tool keeps replacing.
 constexpr int kLockAttempts = 8;
+// How long a lock the sync tool holds (it holds each briefly) is waited for,
+// and how often it is tried meanwhile.
+constexpr int kSyncWaitMs = 2000;
+constexpr int kSyncPollMs = 50;
 // An instance lock holds a SHA-256 in hex and a newline.
 constexpr size_t kMaxLockContent = 128;
 
@@ -48,12 +53,19 @@ std::string SyncFix() {
   return std::string("run ") + kSyncToolName + " as root";
 }
 
-std::string Holder(const Host& host, const struct stat& st) {
-  const auto pid = LockHolder(host, st.st_dev, st.st_ino);
-  if (pid && *pid > 0) {
-    return " by process " + std::to_string(*pid);
+// Whether process `pid` is cuttlefish-virtuallte-sync: the base name of its
+// argv[0], from the /proc beside host.proc_locks.
+bool IsSyncTool(const Host& host, long pid) {
+  const size_t slash = host.proc_locks.rfind('/');
+  const std::string proc =
+      slash == std::string::npos ? "/proc" : host.proc_locks.substr(0, slash);
+  auto cmdline =
+      ReadSmallFile(proc + "/" + std::to_string(pid) + "/cmdline", 64 * 1024);
+  if (!cmdline) {
+    return false;
   }
-  return "";
+  const std::string argv0 = cmdline->substr(0, cmdline->find('\0'));
+  return argv0.substr(argv0.rfind('/') + 1) == kSyncToolName;
 }
 
 }  // namespace
@@ -198,6 +210,7 @@ tl::expected<HeldLock, std::string> AcquireLock(const Host& host,
                                                 const std::string& what,
                                                 const std::string& activation) {
   const std::string path = locks_dir + "/" + name;
+  int waited_ms = 0;
   for (int attempt = 0; attempt < kLockAttempts; ++attempt) {
     const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NOCTTY);
     if (fd < 0) {
@@ -237,11 +250,29 @@ tl::expected<HeldLock, std::string> AcquireLock(const Host& host,
     if (locked != 0) {
       close(fd);
       if (lock_error == EWOULDBLOCK) {
+        const auto pid = LockHolder(host, st.st_dev, st.st_ino);
+        if (pid && *pid > 0 && IsSyncTool(host, *pid)) {
+          // The sync holds each lock file briefly, while it checks it.
+          if (waited_ms < kSyncWaitMs) {
+            const struct timespec pause = {0, kSyncPollMs * 1000 * 1000};
+            nanosleep(&pause, nullptr);
+            waited_ms += kSyncPollMs;
+            --attempt;
+            continue;
+          }
+          return tl::unexpected(
+              "the lock " + path + " for " + what + " has been held by " +
+              kSyncToolName + " (process " + std::to_string(*pid) +
+              ") for " + std::to_string(kSyncWaitMs / 1000) + " s. Fix: wait "
+              "for it to finish, then start the instance again");
+        }
         return tl::unexpected(
-            what + " is already in use" + Holder(host, st) + " (lock " +
-            path + ", " + activation + "). Fix: stop the instance that uses "
-            "it, or give this instance its own in its activation file, then " +
-            SyncFix());
+            what + " is already in use" +
+            (pid && *pid > 0 ? " by process " + std::to_string(*pid)
+                             : std::string()) +
+            " (lock " + path + ", " + activation + "). Fix: stop the "
+            "instance that uses it, or give this instance its own in its "
+            "activation file, then " + SyncFix());
       }
       return tl::unexpected("cannot lock " + path + " for " + what + ": " +
                             Errno(lock_error) + ". Fix: " + SyncFix() +

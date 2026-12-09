@@ -955,6 +955,46 @@ TEST_F(DispatchExecTest, SameInstanceTwice) {
   EXPECT_EQ(again.status, 0) << again.stderr_text;
 }
 
+// flock(1), started under the sync tool's name, holding the lock file at
+// `path` for `seconds`, in a process group of its own.
+pid_t HoldAsTheSync(const std::string& path, const char* seconds) {
+  const pid_t pid = fork();
+  if (pid == 0) {
+    setpgid(0, 0);  // flock and its sleep, killed together
+    execl("/usr/bin/flock", "cuttlefish-virtuallte-sync", "-x", path.c_str(),
+          "sleep", seconds, static_cast<char*>(nullptr));
+    _exit(127);
+  }
+  return pid;
+}
+
+TEST_F(DispatchExecTest, LockBrieflyHeldByTheSyncIsWaitedFor) {
+  Activate(1, SocketActivation());
+  const pid_t sync = HoldAsTheSync(Run() + "/locks/instance-1.modem", "0.5");
+  for (int i = 0; i < 200 && LockIsFree("instance-1.modem"); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_FALSE(LockIsFree("instance-1.modem"));
+  Result r = Run(ModemArgv(), Env(1, "m"));
+  EXPECT_EQ(r.status, 0) << r.stderr_text;
+  waitpid(sync, nullptr, 0);
+}
+
+TEST_F(DispatchExecTest, LockHeldByTheSyncTooLongNamesTheSync) {
+  Activate(1, SocketActivation());
+  const pid_t sync = HoldAsTheSync(Run() + "/locks/instance-1.modem", "10");
+  for (int i = 0; i < 200 && LockIsFree("instance-1.modem"); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ExpectError(Run(ModemArgv(), Env(1, "t")),
+              {"has been held by cuttlefish-virtuallte-sync (process " +
+                   std::to_string(sync) + ")",
+               "wait for it to finish"},
+              "t");
+  kill(-sync, SIGKILL);
+  waitpid(sync, nullptr, 0);
+}
+
 TEST_F(DispatchExecTest, SameWebRtcInstanceTwiceCoversTheStateSocket) {
   Activate(1, DeviceActivation());
   Child first = Start(WebRtcArgv(), Env(1, "first"), true);
