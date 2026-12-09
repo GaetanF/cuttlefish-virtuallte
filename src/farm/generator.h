@@ -40,6 +40,11 @@
 namespace cuttlefish::farm {
 
 inline constexpr char kMarkerPath[] = "etc/debian_substitution_marker";
+// In a farm: the text its fingerprint hashes, one input per line, so that
+// verify can name what changed.
+inline constexpr char kFarmInputsPath[] = ".cfvl/inputs";
+// The largest farm.json or inputs file read back.
+inline constexpr size_t kMaxMetadataSize = 64 * 1024 * 1024;
 // In the farms directory: create holds it shared, gc exclusively.
 inline constexpr char kFarmsLockName[] = ".lock";
 
@@ -89,6 +94,16 @@ struct Created {
 tl::expected<Created, std::string> CreateFarm(const FarmHost& host,
                                               const std::string& farms_dir,
                                               const std::string& host_package);
+
+// Checks an existing farm, as a group would run from it now
+// (cuttlefish-virtuallte-farm verify): made by this version, named after
+// its fingerprint, the official modem_simulator and webRTC still the files
+// it was made for, both dispatcher entries intact and no substitution
+// marker, every input of its fingerprint unchanged (the host package and
+// cuttlefish-common re-read), and every entry as it was made. Reads only.
+// The error names the first difference and the fix.
+tl::expected<void, std::string> VerifyExistingFarm(const FarmHost& host,
+                                                   const std::string& farm);
 
 // Makes `farms_dir` (and its parent, the cuttlefish-virtuallte directory)
 // when missing, mode 0700, and checks both are real directories of this

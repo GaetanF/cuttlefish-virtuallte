@@ -218,8 +218,16 @@ tl::expected<int, std::string> LockFarmExclusive(int farms_fd,
     if (errno == EINTR) {
       continue;
     }
-    const bool busy = errno == EWOULDBLOCK;
-    const std::string error = Errno(name + "/" + dispatch::kFarmInUsePath);
+    const int error_number = errno;
+    const bool busy = error_number == EWOULDBLOCK;
+    std::string error = Errno(name + "/" + dispatch::kFarmInUsePath);
+    // NFS emulates flock with POSIX locks: an exclusive one needs a file
+    // open for writing, which the read-only in-use file never is. Whether
+    // a program holds the farm cannot be told there, so it is kept.
+    if (error_number == EBADF) {
+      error += " (its file system cannot lock it exclusively, as NFS: "
+               "farms there are never removed)";
+    }
     close(fd);
     return tl::unexpected(busy ? std::string("a running program holds it")
                                : error);

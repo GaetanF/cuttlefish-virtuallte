@@ -126,6 +126,8 @@ class Planner {
   Plan& plan_;
   std::map<std::string, std::string> hashes_;  // canonical path -> SHA-256
   std::string host_lines_;
+  // The walk met etc/debian_substitution_marker (any type).
+  bool marker_entry_ = false;
 };
 
 tl::expected<std::string, std::string> Planner::Hash(const std::string& path) {
@@ -170,8 +172,9 @@ tl::expected<void, std::string> Planner::WalkHostPackage(
       return tl::unexpected("cannot read the host package: " + Errno(path));
     }
     if (rel == kMarkerPath) {
-      // Its presence alone decides (substitute.cc reads no content).
-      plan_.marker = true;
+      // Never part of a farm. Whether it counts is decided as cvd decides
+      // it (Run).
+      marker_entry_ = true;
       host_lines_ += "host " + JsonQuote(rel) + " marker\n";
       continue;
     }
@@ -343,6 +346,18 @@ tl::expected<void, std::string> Planner::Run(const std::string& host_package) {
 
   if (auto ok = WalkHostPackage(*hp, "", 0); !ok) {
     return ok;
+  }
+  // substitute.cc decides with FileExists(<host>/etc/debian_substitution_
+  // marker): stat, links followed, contents not read. A dangling marker
+  // link is no marker. A marker reached through a linked directory would
+  // be one, but the farm, which never follows a link out of the package,
+  // would then have to write through that link: refused.
+  plan_.marker = stat(Join(*hp, kMarkerPath).c_str(), &st) == 0;
+  if (plan_.marker && !marker_entry_) {
+    return tl::unexpected(
+        Join(*hp, kMarkerPath) + " is reached through a link to a "
+        "directory, which a host package cvd fetch made does not have. "
+        "Fix: give the directory cvd fetch put the host tools in");
   }
   // HostPackageSubstitution: bin/cvdalloc always, then "all" when the
   // marker is there. The development-only paths (--host_substitutions,
@@ -519,6 +534,10 @@ tl::expected<void, std::string> Build(const Plan& plan,
   if (auto ok = WriteNew(Join(path, dispatch::kFarmInUsePath), ""); !ok) {
     return ok;
   }
+  if (auto ok = WriteNew(Join(path, kFarmInputsPath), plan.fingerprint_input);
+      !ok) {
+    return ok;
+  }
   for (const auto& [rel, entry] : plan.entries) {
     if (entry.kind == Entry::Kind::kDir) {
       const std::string p = Join(path, rel);
@@ -608,7 +627,7 @@ tl::expected<void, std::string> VerifyTree(
           return tl::unexpected(path + " is not a file of mode " +
                                 std::to_string(want.mode));
         }
-        auto text = dispatch::ReadSmallFile(path, 1024 * 1024);
+        auto text = dispatch::ReadSmallFile(path, kMaxMetadataSize);
         if (!text || *text != want.value) {
           return tl::unexpected(path + " does not have the expected contents");
         }
@@ -709,6 +728,8 @@ tl::expected<void, std::string> VerifyFarm(const Plan& plan,
   expected[dispatch::kFarmJsonPath] = {Expected::Kind::kFile, plan.farm_json,
                                        0400};
   expected[dispatch::kFarmInUsePath] = {Expected::Kind::kFile, "", 0400};
+  expected[kFarmInputsPath] = {Expected::Kind::kFile, plan.fingerprint_input,
+                               0400};
   struct stat st {};
   if (lstat(path.c_str(), &st) != 0) {
     return tl::unexpected(Errno(path));
@@ -785,6 +806,89 @@ tl::expected<std::string, std::string> PrepareFarmsDir(
     }
   }
   return Canonical(farms_dir);
+}
+
+namespace {
+
+std::vector<std::string> Lines(const std::string& text) {
+  std::vector<std::string> lines;
+  size_t start = 0;
+  while (start < text.size()) {
+    size_t end = text.find('\n', start);
+    if (end == std::string::npos) {
+      end = text.size();
+    }
+    lines.push_back(text.substr(start, end - start));
+    start = end + 1;
+  }
+  return lines;
+}
+
+// The first input that differs, for a message.
+std::string FirstDifference(const std::string& was, const std::string& now) {
+  const auto a = Lines(was);
+  const auto b = Lines(now);
+  for (size_t i = 0; i < std::max(a.size(), b.size()); ++i) {
+    const std::string old_line = i < a.size() ? a[i] : "(nothing)";
+    const std::string new_line = i < b.size() ? b[i] : "(nothing)";
+    if (old_line != new_line) {
+      return "it was made with [" + old_line + "], which is now [" +
+             new_line + "]";
+    }
+  }
+  return "its fingerprint differs";
+}
+
+}  // namespace
+
+tl::expected<void, std::string> VerifyExistingFarm(const FarmHost& host,
+                                                   const std::string& farm) {
+  auto root = Canonical(farm);
+  if (!root) {
+    return tl::unexpected("the farm " + root.error());
+  }
+  const std::string fix = dispatch::kRecreateGroupFix;
+  // As a dispatcher sees it: version, name, official binaries, links.
+  auto located = dispatch::LocateFarm(Join(*root, "bin/modem_simulator").c_str());
+  if (!located) {
+    return tl::unexpected(located.error());
+  }
+  for (const char* program : dispatch::kStampedPrograms) {
+    auto official = dispatch::OfficialBinary(*located, program);
+    if (!official) {
+      return tl::unexpected(official.error());
+    }
+  }
+  for (const char* program : dispatch::kDispatchedPrograms) {
+    const std::string entry = Join(*root, std::string("bin/") + program);
+    if (auto ok = dispatch::CheckFarmLinks(*located, host.prefix, program,
+                                           entry.c_str());
+        !ok) {
+      return tl::unexpected(ok.error());
+    }
+  }
+  // What it is made of, read again.
+  auto plan = PlanFarm(host, located->host_package);
+  if (!plan) {
+    return tl::unexpected("the farm " + *root + " was made from the host "
+                          "package " + located->host_package +
+                          ", which cannot be planned again: " + plan.error() +
+                          fix);
+  }
+  if (plan->farm.fingerprint != located->fingerprint) {
+    auto was = dispatch::ReadSmallFile(Join(*root, kFarmInputsPath),
+                                       kMaxMetadataSize);
+    return tl::unexpected(
+        "the farm " + *root + " no longer matches what it was made from: " +
+        (was ? FirstDifference(*was, plan->fingerprint_input)
+             : Join(*root, kFarmInputsPath) + ": " + was.error()) +
+        fix);
+  }
+  if (auto ok = VerifyFarm(*plan, *root); !ok) {
+    return tl::unexpected("the farm " + *root + " was changed: " +
+                          ok.error() + fix);
+  }
+  return {};
 }
 
 tl::expected<Created, std::string> CreateFarm(

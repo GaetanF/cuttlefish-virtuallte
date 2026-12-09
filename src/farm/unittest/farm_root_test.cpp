@@ -96,8 +96,10 @@ TEST(FarmRootTest, RefusesRoot) {
     for (const std::vector<std::string>& args :
          std::vector<std::vector<std::string>>{
              {"create", "--host-package", dir.path() + "/package"},
+             {"verify", dir.path() + "/package"},
              {"gc"},
              {"farms-dir"},
+             {"detect-native", "1"},
              {}}) {
       std::vector<std::string> argv = {tool};
       argv.insert(argv.end(), args.begin(), args.end());

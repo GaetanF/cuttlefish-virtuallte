@@ -392,12 +392,114 @@ TEST_F(FarmTest, ModesOwnerAndInUseFile) {
   EXPECT_EQ(Mode(created.path + "/.cfvl"), 0500u);
   EXPECT_EQ(Mode(created.path + "/.cfvl/farm.json"), 0400u);
   EXPECT_EQ(Mode(created.path + "/.cfvl/inuse"), 0400u);
+  EXPECT_EQ(Mode(created.path + "/.cfvl/inputs"), 0400u);
   EXPECT_EQ(ReadFile(created.path + "/.cfvl/inuse"), "");
   EXPECT_EQ(Mode(Farms()), 0700u);
   EXPECT_EQ(Mode(fs::path(Farms()).parent_path().string()), 0700u);
   // Nothing but bin/ can take a new entry.
   EXPECT_NE(mkdir((created.path + "/etc/new").c_str(), 0700), 0);
   EXPECT_NE(symlink("x", (created.path + "/new").c_str()), 0);
+}
+
+TEST_F(FarmTest, DanglingMarkerLinkIsNoMarker) {
+  // cvd's FileExists() follows the link: no "all" substitution.
+  fs::remove(Package() + "/etc/debian_substitution_marker");
+  Symlink("nowhere", Package() + "/etc/debian_substitution_marker");
+  auto plan = PlanFarm(Host(), Package());
+  ASSERT_TRUE(plan) << plan.error();
+  EXPECT_FALSE(plan->marker);
+  EXPECT_EQ(plan->farm.official_root, Package());
+  EXPECT_EQ(plan->entries.count(kMarkerPath), 0u);
+  const Created created = Create();
+  ExpectParity(created.path);
+}
+
+TEST_F(FarmTest, MarkerThroughALinkedDirectoryIsRefused) {
+  // cvd would substitute "all" through the link, writing outside the farm.
+  fs::rename(Package() + "/etc", root_ + "/real-etc");
+  Symlink(root_ + "/real-etc", Package() + "/etc");
+  auto plan = PlanFarm(Host(), Package());
+  ASSERT_FALSE(plan);
+  EXPECT_NE(plan.error().find("through a link to a directory"),
+            std::string::npos)
+      << plan.error();
+}
+
+// ---------------------------------------------------------------- Verify
+
+TEST_F(FarmTest, VerifyPassesOnAFarmCvdStarted) {
+  const Created created = Create();
+  auto ok = VerifyExistingFarm(Host(), created.path);
+  EXPECT_TRUE(ok) << ok.error();
+  const std::string tmp = created.path + "/bin/cvdalloc.tmp_12_34";
+  ASSERT_EQ(symlink((Common() + "/bin/cvdalloc").c_str(), tmp.c_str()), 0);
+  ASSERT_EQ(rename(tmp.c_str(), (created.path + "/bin/cvdalloc").c_str()), 0);
+  ok = VerifyExistingFarm(Host(), created.path);
+  EXPECT_TRUE(ok) << ok.error();
+}
+
+TEST_F(FarmTest, VerifyNamesARelinkedDispatcher) {
+  const Created created = Create();
+  // cvd start --host_substitutions=bin/webRTC.
+  const std::string tmp = created.path + "/bin/webRTC.tmp_1_2";
+  ASSERT_EQ(symlink((Common() + "/bin/webRTC").c_str(), tmp.c_str()), 0);
+  ASSERT_EQ(rename(tmp.c_str(), (created.path + "/bin/webRTC").c_str()), 0);
+  auto r = VerifyExistingFarm(Host(), created.path);
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find(created.path + "/bin/webRTC leads to " + Common() +
+                           "/bin/webRTC"),
+            std::string::npos)
+      << r.error();
+  EXPECT_NE(r.error().find("--host_substitutions"), std::string::npos);
+}
+
+TEST_F(FarmTest, VerifyNamesAMarker) {
+  const Created created = Create();
+  ASSERT_EQ(chmod((created.path + "/etc").c_str(), 0700), 0);
+  WriteFile(created.path + "/etc/debian_substitution_marker", "");
+  auto r = VerifyExistingFarm(Host(), created.path);
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("debian_substitution_marker exists"),
+            std::string::npos)
+      << r.error();
+}
+
+TEST_F(FarmTest, VerifyNamesAStaleOfficialBinary) {
+  const Created created = Create();
+  Reinstall(Common() + "/bin/webRTC");
+  auto r = VerifyExistingFarm(Host(), created.path);
+  ASSERT_FALSE(r);
+  EXPECT_EQ(r.error().find(dispatch::kStaleFarm), 0u) << r.error();
+  EXPECT_NE(r.error().find(dispatch::kRecreateGroupFix), std::string::npos);
+}
+
+TEST_F(FarmTest, VerifyNamesAChangedInput) {
+  const Created created = Create();
+  WriteFile(Package() + "/etc/only_android.txt", "android 2");
+  auto r = VerifyExistingFarm(Host(), created.path);
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("no longer matches what it was made from"),
+            std::string::npos)
+      << r.error();
+  EXPECT_NE(r.error().find("etc/only_android.txt"), std::string::npos)
+      << r.error();
+}
+
+TEST_F(FarmTest, VerifyNamesAChangedEntry) {
+  const Created created = Create();
+  // Any other link of bin/ replaced: it leads elsewhere than at creation.
+  ASSERT_EQ(unlink((created.path + "/bin/run_cvd").c_str()), 0);
+  ASSERT_EQ(symlink("/bin/true", (created.path + "/bin/run_cvd").c_str()), 0);
+  auto r = VerifyExistingFarm(Host(), created.path);
+  ASSERT_FALSE(r);
+  EXPECT_NE(r.error().find("was changed"), std::string::npos) << r.error();
+  EXPECT_NE(r.error().find("bin/run_cvd is not a link to"), std::string::npos)
+      << r.error();
+}
+
+TEST_F(FarmTest, VerifyRefusesWhatIsNotAFarm) {
+  EXPECT_FALSE(VerifyExistingFarm(Host(), Package()));
+  EXPECT_FALSE(VerifyExistingFarm(Host(), root_ + "/missing"));
 }
 
 // ------------------------------------------------------------ Creation
@@ -924,6 +1026,54 @@ TEST_F(FarmCommandTest, UsageAndErrors) {
   EXPECT_EQ(missing.err.find("cuttlefish-virtuallte-farm: ERROR: "), 0u)
       << missing.err;
   EXPECT_EQ(missing.out, "");
+}
+
+TEST_F(FarmCommandTest, VerifyCommand) {
+  const Ran created = Tool({"create", "--host-package", Package()});
+  ASSERT_EQ(created.status, 0) << created.err;
+  const std::string farm = created.out.substr(0, created.out.size() - 1);
+  const Ran ok = Tool({"verify", farm});
+  EXPECT_EQ(ok.status, 0) << ok.err;
+  EXPECT_EQ(ok.out, farm + ": verified\n");
+  ASSERT_EQ(unlink((farm + "/bin/modem_simulator").c_str()), 0);
+  ASSERT_EQ(symlink((Common() + "/bin/modem_simulator").c_str(),
+                    (farm + "/bin/modem_simulator").c_str()),
+            0);
+  const Ran bad = Tool({"verify", farm});
+  EXPECT_EQ(bad.status, 1);
+  EXPECT_NE(bad.err.find("LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE"),
+            std::string::npos)
+      << bad.err;
+  EXPECT_EQ(Tool({"verify"}).status, 2);
+  EXPECT_EQ(Tool({"verify", farm, "x"}).status, 2);
+}
+
+TEST_F(FarmCommandTest, DetectNativeCommand) {
+  // A fake /proc: the official modem of instance 1 runs.
+  const std::string proc = root_ + "/proc";
+  Symlink(Common() + "/bin/modem_simulator", proc + "/4321/exe");
+  WriteFile(proc + "/4321/environ", std::string("CUTTLEFISH_INSTANCE=1") +
+                                        std::string(1, '\0'));
+  WriteFile(root_ + "/proc-locks", "");
+  MakeDir(root_ + "/etc", 0755);
+  std::vector<std::string> env = ToolEnv();
+  for (std::string e : {"CFVL_TEST_ETC_DIR=" + root_ + "/etc",
+                        "CFVL_TEST_RUN_DIR=" + root_ + "/run",
+                        "CFVL_TEST_PROC_DIR=" + proc,
+                        "CFVL_TEST_PROC_LOCKS=" + root_ + "/proc-locks"}) {
+    env.push_back(e);
+  }
+  std::vector<std::string> argv = {CFVL_TEST_FARM_TOOL, "detect-native", "1"};
+  const Ran native_by_design = RunCommand(argv, env);
+  EXPECT_EQ(native_by_design.status, 0) << native_by_design.err;
+  EXPECT_NE(native_by_design.out.find("no activation"), std::string::npos);
+  WriteFile(root_ + "/etc/instance-1.conf", "user=u\n");
+  const Ran found = RunCommand(argv, env);
+  EXPECT_EQ(found.status, 4) << found.err;
+  EXPECT_NE(found.err.find("activated"), std::string::npos) << found.err;
+  EXPECT_NE(found.err.find("running native"), std::string::npos) << found.err;
+  EXPECT_EQ(RunCommand({CFVL_TEST_FARM_TOOL, "detect-native", "x"}, env).status,
+            2);
 }
 
 TEST_F(FarmCommandTest, GcBusyExitsThree) {

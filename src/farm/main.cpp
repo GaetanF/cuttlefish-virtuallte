@@ -19,11 +19,16 @@
 //
 //   cuttlefish-virtuallte-farm create --host-package <dir>
 //       prints the farm's path: the --host_path of cvd create
+//   cuttlefish-virtuallte-farm verify <farm>
+//       checks the farm as a group would run from it now
 //   cuttlefish-virtuallte-farm gc
 //   cuttlefish-virtuallte-farm farms-dir
+//   cuttlefish-virtuallte-farm detect-native <instance>
+//       whether an activated instance runs the official programs
 //
-// Exit status: 0 done, 1 error, 2 usage, 3 gc did nothing because a farm
-// is being created.
+// Exit status: 0 done (farm verified, nothing detected), 1 error (farm not
+// as made), 2 usage, 3 gc did nothing because a farm is being created,
+// 4 an activated instance runs native.
 
 #include <unistd.h>
 
@@ -33,9 +38,15 @@
 #include <string>
 #include <string_view>
 
+#include "dispatch/host.h"
+#include "dispatch/native_detect.h"
 #include "farm/farm_host.h"
 #include "farm/gc.h"
 #include "farm/generator.h"
+
+#ifdef CFVL_DISPATCH_TEST_SEAMS
+#include "dispatch/test_host.h"
+#endif
 
 namespace {
 
@@ -46,9 +57,11 @@ constexpr char kName[] = "cuttlefish-virtuallte-farm";
 int Usage() {
   std::fprintf(stderr,
                "usage: %s create --host-package <dir>\n"
+               "       %s verify <farm>\n"
                "       %s gc\n"
-               "       %s farms-dir\n",
-               kName, kName, kName);
+               "       %s farms-dir\n"
+               "       %s detect-native <instance>\n",
+               kName, kName, kName, kName, kName);
   return 2;
 }
 
@@ -89,6 +102,14 @@ FarmHost HostFromEnvironment() {
   }
 #endif
   return host;
+}
+
+cuttlefish::dispatch::Host DispatchHostFromEnvironment() {
+#ifdef CFVL_DISPATCH_TEST_SEAMS
+  return cuttlefish::dispatch::TestHostFromEnvironment();
+#else
+  return cuttlefish::dispatch::ReleaseHost();
+#endif
 }
 
 }  // namespace
@@ -144,6 +165,42 @@ int main(int argc, char** argv) {
       return Fail(created.error());
     }
     std::printf("%s\n", created->path.c_str());
+    return 0;
+  }
+
+  if (command == "verify") {
+    if (argc != 3) {
+      return Usage();
+    }
+    auto ok = cuttlefish::farm::VerifyExistingFarm(HostFromEnvironment(),
+                                                   argv[2]);
+    if (!ok) {
+      return Fail(ok.error());
+    }
+    std::printf("%s: verified\n", argv[2]);
+    return 0;
+  }
+
+  if (command == "detect-native") {
+    if (argc != 3) {
+      return Usage();
+    }
+    char* end = nullptr;
+    const long instance = std::strtol(argv[2], &end, 10);
+    if (*argv[2] == '\0' || *end != '\0' || instance <= 0 ||
+        instance > 99999) {
+      return Usage();
+    }
+    auto found = cuttlefish::dispatch::DetectNativeUnderActivation(
+        DispatchHostFromEnvironment(), static_cast<int>(instance));
+    if (!found) {
+      return Fail(found.error());
+    }
+    if (found->native) {
+      std::fprintf(stderr, "%s: ERROR: %s\n", kName, found->message.c_str());
+      return 4;
+    }
+    std::printf("%s\n", found->message.c_str());
     return 0;
   }
 
