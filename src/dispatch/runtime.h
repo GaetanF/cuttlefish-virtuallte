@@ -41,7 +41,8 @@ tl::expected<std::string, std::string> EnsureInstanceDir(const Host& host,
                                                          int instance);
 
 // Removes `name` under the directory `dir_fd` (`path` names it in errors):
-// a file or link is unlinked, a directory emptied first, depth first. No
+// a file or link is unlinked, a directory emptied first, at any depth
+// (iteratively, with two descriptors open at most). No
 // symbolic link is followed (fstatat with AT_SYMLINK_NOFOLLOW, openat with
 // O_NOFOLLOW, unlinkat under the already opened parent). Absent: done.
 tl::expected<void, std::string> RemoveTreeAt(int dir_fd, const std::string& name,

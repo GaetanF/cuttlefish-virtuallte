@@ -828,6 +828,43 @@ TEST_F(StaleInstanceDirTest, RemovedWhenTheInstanceIsStopped) {
   EXPECT_TRUE(std::filesystem::exists(Locks()));
 }
 
+// The former user decides how deep the tree is: any depth is removed.
+TEST_F(StaleInstanceDirTest, ADeepTreeIsRemoved) {
+  std::string deep = InstanceDir();
+  for (int i = 0; i < 40; ++i) {
+    deep += "/d";
+    MakeDir(deep, 0700);
+    WriteFile(deep + "/f", "x");
+  }
+  Symlink(dir_.path() + "/outside", deep + "/link");
+  Activate(1, "A", Socket("a"));
+  SyncResult r = Sync();
+  ASSERT_TRUE(r.problems.empty()) << r.problems.front();
+  EXPECT_FALSE(std::filesystem::exists(InstanceDir()));
+  EXPECT_EQ(ReadFile(dir_.path() + "/outside"), "keep\n");
+}
+
+// A directory that cannot be removed concerns its instance only: a
+// warning; the sync still writes every lock file.
+TEST_F(StaleInstanceDirTest, ARemovalFailureIsAWarningOnly) {
+  if (geteuid() == 0) {
+    GTEST_SKIP() << "root removes it whatever its mode";
+  }
+  MakeDir(InstanceDir() + "/locked", 0700);
+  WriteFile(InstanceDir() + "/locked/f", "x");
+  chmod((InstanceDir() + "/locked").c_str(), 0500);
+  Activate(1, "A", Socket("a"));
+  Activate(2, "B", Socket("b"));
+  SyncResult r = Sync();
+  chmod((InstanceDir() + "/locked").c_str(), 0700);
+  EXPECT_TRUE(r.problems.empty()) << r.problems.front();
+  EXPECT_EQ(r.status, SyncStatus::kDone);
+  EXPECT_TRUE(Contains(r.warnings, {InstanceDir(), "could not be removed",
+                                    "instance 1 cannot start"}));
+  EXPECT_TRUE(std::filesystem::exists(Locks() + "/instance-1.modem"));
+  EXPECT_TRUE(std::filesystem::exists(Locks() + "/instance-2.modem"));
+}
+
 TEST_F(StaleInstanceDirTest, ALinkInItsPlaceIsRemovedNotFollowed) {
   std::filesystem::remove_all(InstanceDir());
   Symlink(dir_.path() + "/sockets", InstanceDir());
