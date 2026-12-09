@@ -29,6 +29,8 @@
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -1302,6 +1304,25 @@ const std::pair<const char*, const char*> kAscending[] = {
     {"1.59.0~git1", "1.60.0~git202612090655.952871f4"},
     {"1.0-1~bpo1", "1.0-1"},
     {"1.0-1", "1.0-1.1"},
+    // Leading zeros are not significant.
+    {"1.0007", "1.8"},
+    {"1.0-007", "1.0-8"},
+    {"007:1.0", "8:0.1"},
+    // The longest epoch the parser takes: 9 digits.
+    {"8:1.0", "999999999:0"},
+    // Digit runs longer than any integer type: compared as digit strings.
+    {"1.99999999999999999999", "1.100000000000000000000"},
+    {"1.00000000000000000000000000001", "1.2"},
+    {"1.123456789012345678901234567890", "1.123456789012345678901234567891"},
+};
+
+// Equal for dpkg, though written differently.
+const std::pair<const char*, const char*> kEqual[] = {
+    {"0:1.0", "1.0"},
+    {"1.001", "1.1"},
+    {"1.0-0", "1.0"},
+    {"0001:1.0", "1:1.0"},
+    {"1.000000000000000000000000000000000000001", "1.1"},
 };
 
 TEST(DebianVersion, OrdersAsDpkg) {
@@ -1310,10 +1331,10 @@ TEST(DebianVersion, OrdersAsDpkg) {
     EXPECT_EQ(CompareDebianVersions(b, a), 1) << b << " > " << a;
     EXPECT_EQ(CompareDebianVersions(a, a), 0) << a;
   }
-  // Equal though written differently.
-  EXPECT_EQ(CompareDebianVersions("0:1.0", "1.0"), 0);
-  EXPECT_EQ(CompareDebianVersions("1.001", "1.1"), 0);
-  EXPECT_EQ(CompareDebianVersions("1.0-0", "1.0"), 0);
+  for (const auto& [a, b] : kEqual) {
+    EXPECT_EQ(CompareDebianVersions(a, b), 0) << a << " == " << b;
+    EXPECT_EQ(CompareDebianVersions(b, a), 0) << b << " == " << a;
+  }
   // The upstream version takes the hyphens but the last one.
   EXPECT_EQ(CompareDebianVersions("1.0-2-1", "1.0-10-1"), -1);
 }
@@ -1324,6 +1345,28 @@ TEST(DebianVersion, InvalidVersionsAreErrors) {
     EXPECT_FALSE(CompareDebianVersions(bad, "1.0")) << '"' << bad << '"';
     EXPECT_FALSE(CompareDebianVersions("1.0", bad)) << '"' << bad << '"';
   }
+  // A 10-digit epoch: refused (dpkg takes up to INT_MAX; no Cuttlefish
+  // package has an epoch, so the stricter parse refuses nothing real).
+  EXPECT_FALSE(CompareDebianVersions("1000000000:1.0", "1.0"));
+  EXPECT_FALSE(CompareDebianVersions("0000000001:1.0", "1.0"));
+}
+
+// An embedded NUL is not a version character, wherever it is (strchr()
+// would match it as the terminator).
+TEST(DebianVersion, AnEmbeddedNulIsAnError) {
+  using namespace std::string_view_literals;
+  for (std::string_view bad : {"1.0\0"sv, "1.0\0001"sv, "1\0.0"sv,
+                               "1.0-1\0"sv, "1.0-1\0002"sv, "1:1.0\0"sv,
+                               "1.57.15\0~"sv}) {
+    auto r = CompareDebianVersions(bad, "1.0");
+    EXPECT_FALSE(r) << '"' << bad << '"';
+    if (!r) {
+      EXPECT_NE(r.error().find("character"), std::string::npos) << r.error();
+    }
+    EXPECT_FALSE(CompareDebianVersions("1.0", bad)) << '"' << bad << '"';
+  }
+  // The same characters without the NUL are a version.
+  EXPECT_TRUE(CompareDebianVersions("1.01", "1.0"));
 }
 
 // The same pairs through dpkg itself, where the build host has it.
@@ -1334,6 +1377,12 @@ TEST(DebianVersion, AgreesWithDpkg) {
   for (const auto& [a, b] : kAscending) {
     const std::string command =
         std::string("/usr/bin/dpkg --compare-versions '") + a + "' lt '" + b +
+        "'";
+    EXPECT_EQ(std::system(command.c_str()), 0) << command;
+  }
+  for (const auto& [a, b] : kEqual) {
+    const std::string command =
+        std::string("/usr/bin/dpkg --compare-versions '") + a + "' eq '" + b +
         "'";
     EXPECT_EQ(std::system(command.c_str()), 0) << command;
   }

@@ -124,14 +124,18 @@ tl::expected<Version, std::string> Parse(std::string_view text) {
                           " is not a Debian version (the upstream version "
                           "must start with a digit)");
   }
+  // strchr() also finds the terminating NUL: an embedded NUL is refused
+  // explicitly, as dpkg refuses it.
   for (char c : v.upstream) {
-    if (!IsDigit(c) && !IsAlpha(c) && std::strchr(".+~-:", c) == nullptr) {
+    if (!IsDigit(c) && !IsAlpha(c) &&
+        (c == '\0' || std::strchr(".+~-:", c) == nullptr)) {
       return tl::unexpected(quoted + " is not a Debian version (character '" +
                             std::string(1, c) + "')");
     }
   }
   for (char c : v.revision) {
-    if (!IsDigit(c) && !IsAlpha(c) && std::strchr(".+~", c) == nullptr) {
+    if (!IsDigit(c) && !IsAlpha(c) &&
+        (c == '\0' || std::strchr(".+~", c) == nullptr)) {
       return tl::unexpected(quoted + " is not a Debian version (character '" +
                             std::string(1, c) + "')");
     }
