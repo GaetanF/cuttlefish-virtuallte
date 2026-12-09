@@ -1,7 +1,8 @@
 # Building amd64 natively
 
 The modem builds and tests for amd64 under emulation on an arm64 host, but
-two things need a native amd64 host:
+two things need a native amd64 host, and so does the amd64 Debian package,
+which contains webRTC:
 
 - **webRTC.** Its Bazel build (`scripts/build-webrtc.sh`) does not complete
   under emulation; the script refuses to try.
@@ -48,7 +49,19 @@ Cuttlefish host. Then:
 3. `scripts/build-webrtc.sh amd64`: the patched webRTC and the tests of its
    Bazel package, `out/webrtc/amd64/` (see `docs/webrtc-patch.md`). It is
    built on bookworm whatever `<distro>` is, as upstream builds
-   `cuttlefish-base`; the binary runs on bookworm and trixie.
+   `cuttlefish-base`; the binary runs on bookworm and trixie;
+4. `scripts/package.sh <distro> amd64`: the Debian package with that
+   webRTC, `out/deb/<distro>-amd64/` (`docs/packaging.md`). It builds and
+   runs the unit tests again inside the package build. The checkout must
+   be committed: `package.sh` refuses uncommitted changes.
+
+To get both releases' packages, run the script for `bookworm`, then
+`scripts/package.sh trixie amd64` (webRTC is the same for both; running the
+whole script for `trixie` also works, and rebuilds webRTC).
+
+Then, with network access for apt, the install test of each package:
+`scripts/package-install-test.sh <distro> amd64 <virtuallte_*_amd64.deb>`
+(`docs/packaging.md`, "Install test").
 
 Any failure stops the script with a non-zero status. Options after the
 distribution go to `build-webrtc.sh`, for example
@@ -70,13 +83,18 @@ lockfile (`docs/webrtc-patch.md`).
 - `out/<distro>-amd64/modem_simulator` with `ldd.txt` and `packages.txt`;
 - `out/test-<distro>-amd64/ctest.log` and `gtest/`;
 - `out/webrtc/amd64/webRTC`, `SHA256SUMS`, `build-info.txt`, `test.log`,
-  `testlogs/`, `ldd.txt`.
+  `testlogs/`, `ldd.txt`;
+- `out/deb/<distro>-amd64/`: the `.deb`, the `-dbgsym` `.deb`,
+  `.buildinfo`, `.changes`, `SHA256SUMS` and the logs (`build.log`,
+  `check.log`, `lintian.txt`); `out/pkg-it-<distro>-amd64/` if the install
+  test ran.
 
 ## Docker resources
 
 The scripts create only `cfvl-*` resources: the images `cfvl-build:<distro>`
 and `cfvl-webrtc-build:bookworm`, the volume `cfvl-webrtc-bazel-cache`, and
-`--rm` containers named `cfvl-build-*`, `cfvl-test-*` and
-`cfvl-webrtc-build-*`. A rebuilt image replaces the old one, which
+`--rm` containers named `cfvl-build-*`, `cfvl-test-*`,
+`cfvl-webrtc-build-*`, `cfvl-pkg-*` and `cfvl-pkg-it-*` (the install test,
+from the official `debian:<distro>` image). A rebuilt image replaces the old one, which
 `build-webrtc.sh` removes by ID. Nothing is pruned; to free the space, remove
 these by name.

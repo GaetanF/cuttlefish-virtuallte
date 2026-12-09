@@ -10,7 +10,10 @@
 #      kernel lacks Landlock or seccomp;
 #   3. the patched webRTC and its tests (scripts/build-webrtc.sh). webRTC is
 #      built on bookworm whatever <distro> is, as upstream builds
-#      cuttlefish-base; the binary runs on bookworm and trixie.
+#      cuttlefish-base; the binary runs on bookworm and trixie;
+#   4. the Debian package for <distro> (scripts/package.sh), with that
+#      webRTC; it runs the unit tests again, as the package build does.
+#      The tree must be committed (package.sh refuses uncommitted changes).
 #
 # The architecture is the host's. Extra arguments after <distro> go to
 # scripts/build-webrtc.sh (for example --upstream <path>).
@@ -75,7 +78,11 @@ step "modem: tests ($distro, $arch, sandbox tests required)"
 step "webRTC: build and tests ($arch)"
 "$repo/scripts/build-webrtc.sh" "$arch" "$@"
 
+step "package ($distro, $arch)"
+"$repo/scripts/package.sh" "$distro" "$arch"
+
 step "done"
-echo "modem:  $repo/out/$distro-$arch/modem_simulator"
-echo "tests:  $repo/out/test-$distro-$arch/ctest.log"
-echo "webRTC: $repo/out/webrtc/$arch/webRTC"
+echo "modem:   $repo/out/$distro-$arch/modem_simulator"
+echo "tests:   $repo/out/test-$distro-$arch/ctest.log"
+echo "webRTC:  $repo/out/webrtc/$arch/webRTC"
+echo "package: $repo/out/deb/$distro-$arch/"
