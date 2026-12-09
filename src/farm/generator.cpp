@@ -1036,8 +1036,6 @@ namespace {
 
 constexpr int kInUseRetries = 30;
 constexpr auto kInUseRetryDelay = std::chrono::milliseconds(100);
-// LockFarmExclusive's error when a program holds the farm.
-constexpr const char* kHeldByAProgram = "a running program holds it";
 
 int Exchange(const FarmHost& host, int dir_fd, const char* a, const char* b) {
   if (host.exchange) {
@@ -1157,11 +1155,11 @@ tl::expected<Refreshed, std::string> RefreshFarm(const FarmHost& host,
     return tl::unexpected("cannot refresh the farm " + *root + ": " +
                           probed.error() + "; the farm was not changed");
   }
-  // The group was just stopped: its programs may still be exiting. Wait
-  // for them a short, bounded time; refuse, unchanged, after it.
+  // The group's programs may still be exiting (it was stopped just now).
+  // Wait for them a short, bounded time; refuse, unchanged, after it.
   auto in_use = LockFarmExclusive(farms_fd, name);
   for (int i = 0; i < kInUseRetries && !in_use &&
-                  in_use.error() == kHeldByAProgram;
+                  in_use.error() == kFarmHeldByAProgram;
        ++i) {
     std::this_thread::sleep_for(kInUseRetryDelay);
     in_use = LockFarmExclusive(farms_fd, name);
@@ -1192,7 +1190,7 @@ tl::expected<Refreshed, std::string> RefreshFarm(const FarmHost& host,
   if (hook) hook("exchanged");
   refreshed.changed = true;
   // The exchange itself, durable before "refreshed" is said.
-  fsync(farms_fd);
+  const int synced = fsync(farms_fd) == 0 ? 0 : errno;
   // The old copy now has the temporary name: out of the way, then removed.
   const std::string trash_name = TempName(".trash-", name);
   std::string old_name = tmp_name;
@@ -1205,8 +1203,21 @@ tl::expected<Refreshed, std::string> RefreshFarm(const FarmHost& host,
                          "; cuttlefish-virtuallte-farm gc removes it)";
   }
   if (auto ok = VerifyFarm(*plan, *root); !ok) {
-    return tl::unexpected("the refreshed farm " + *root +
-                          " is not what was made: " + ok.error());
+    return tl::unexpected(
+        "the farm " + *root + " was refreshed, but is not what was planned "
+        "(were the host tools upgraded meanwhile?): " + ok.error() +
+        ". It is complete, and its programs refuse it until it matches. "
+        "Fix: refresh it again");
+  }
+  if (synced != 0) {
+    return tl::unexpected(
+        "the farm " + *root + " was refreshed, but " + *farms +
+        " could not be synced (" + std::strerror(synced) + "): after a "
+        "crash it may be the old farm again" +
+        (refreshed.leftover.empty()
+             ? std::string()
+             : "; an old copy was left: " + refreshed.leftover) +
+        ". Fix: correct the cause, then refresh it again");
   }
   return refreshed;
 }

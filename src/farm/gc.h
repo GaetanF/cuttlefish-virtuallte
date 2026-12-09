@@ -36,6 +36,10 @@ namespace cuttlefish::farm {
 tl::expected<std::set<std::string>, std::string> GroupHostPaths(
     const FarmHost& host);
 
+// LockFarmExclusive's error, exactly, when a program holds the farm: the
+// one a refresh waits on.
+inline constexpr char kFarmHeldByAProgram[] = "a running program holds it";
+
 // Takes the farm `name` (under the farms directory `farms_fd`) out of use:
 // an exclusive flock on its .cfvl/inuse, without waiting, opened without
 // following any link. The descriptor, -1 when the farm has no in-use file

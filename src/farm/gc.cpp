@@ -229,8 +229,7 @@ tl::expected<int, std::string> LockFarmExclusive(int farms_fd,
                "farms there are never removed)";
     }
     close(fd);
-    return tl::unexpected(busy ? std::string("a running program holds it")
-                               : error);
+    return tl::unexpected(busy ? std::string(kFarmHeldByAProgram) : error);
   }
   return fd;
 }
