@@ -36,10 +36,22 @@ struct Manifest;
 tl::expected<int, std::string> CompareDebianVersions(std::string_view a,
                                                      std::string_view b);
 
+// How DpkgBaseVersion runs dpkg-query: the program, how long it may take
+// and how much it may write. Past either bound it is killed and the version
+// is not known (an error naming the bound): the dispatchers then refuse.
+struct DpkgQuery {
+  std::string program = "/usr/bin/dpkg-query";
+  int timeout_ms = 5000;
+  size_t max_output = 4096;
+};
+
 // The installed cuttlefish-base version, or why it is not known: what
 // dpkg-query -W -f='${db:Status-Status} ${Version}' cuttlefish-base says,
-// "installed <version>" only.
+// "installed <version>" only. RunDpkgQuery(DpkgQuery()).
 tl::expected<std::string, std::string> DpkgBaseVersion();
+
+// The same with `query`'s program and bounds (the tests run stand-ins).
+tl::expected<std::string, std::string> RunDpkgQuery(const DpkgQuery& query);
 
 // The version range of the manifest's Cuttlefish line, as text:
 // ">= 1.57.15~, << 1.58~".

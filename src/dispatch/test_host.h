@@ -28,6 +28,7 @@
 #include <optional>
 #include <string>
 
+#include "dispatch/debversion.h"
 #include "dispatch/host.h"
 
 namespace cuttlefish::dispatch {
@@ -76,6 +77,16 @@ inline Host TestHostFromEnvironment() {
     host.base_version = [why]() -> tl::expected<std::string, std::string> {
       return tl::unexpected(why);
     };
+  }
+  // Or ask a stand-in for dpkg-query, as the release build asks dpkg-query,
+  // with CFVL_TEST_DPKG_QUERY_TIMEOUT_MS as its time bound.
+  if (const char* v = get("CFVL_TEST_DPKG_QUERY")) {
+    DpkgQuery query;
+    query.program = v;
+    if (const char* t = get("CFVL_TEST_DPKG_QUERY_TIMEOUT_MS")) {
+      query.timeout_ms = std::atoi(t);
+    }
+    host.base_version = [query]() { return RunDpkgQuery(query); };
   }
   return host;
 }

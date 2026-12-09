@@ -758,6 +758,47 @@ TEST_F(DispatchExecTest, AnUnknownBaseVersionIsRefused) {
               "w");
 }
 
+// Env() where the version comes from `program`, a stand-in for
+// dpkg-query, bounded to 300 ms.
+std::vector<std::string> WithDpkgQuery(std::vector<std::string> env,
+                                       const std::string& program) {
+  for (std::string& e : env) {
+    if (e.rfind("CFVL_TEST_BASE_VERSION=", 0) == 0) {
+      e = "CFVL_TEST_DPKG_QUERY=" + program;
+    }
+  }
+  env.push_back("CFVL_TEST_DPKG_QUERY_TIMEOUT_MS=300");
+  return env;
+}
+
+// dpkg-query is bounded in time and output: past either, the version is
+// not known and the activated instance is refused, naming the bound.
+TEST_F(DispatchExecTest, ADpkgQueryPastItsBoundsIsRefused) {
+  Activate(1, SocketActivation());
+  TempDir dir;
+  const std::string slow = dir.path() + "/slow";
+  WriteFile(slow, "#!/bin/sh\nexec sleep 30\n", 0755);
+  const std::string flood = dir.path() + "/flood";
+  WriteFile(flood, "#!/bin/sh\nprintf 'installed 1.57.15'\nexec cat /dev/zero\n",
+            0755);
+  const std::string fine = dir.path() + "/fine";
+  WriteFile(fine, "#!/bin/sh\nprintf 'installed 1.57.15'\n", 0755);
+  ExpectError(Run(ModemArgv(), WithDpkgQuery(Env(1, "m"), slow)),
+              {"version cannot be determined",
+               slow + " did not answer within 300 ms (killed)",
+               "allow_unqualified_host does not apply"},
+              "m");
+  ExpectError(Run(WebRtcArgv(), WithDpkgQuery(Env(1, "w"), flood)),
+              {"version cannot be determined",
+               flood + " wrote more than 4096 bytes (killed)",
+               "allow_unqualified_host does not apply"},
+              "w");
+  // The same seam with an answer: the instance runs.
+  Result r = Run(ModemArgv(), WithDpkgQuery(Env(1, "m"), fine));
+  EXPECT_EQ(r.status, 0) << r.stderr_text;
+  EXPECT_TRUE(ReadDump(DumpPath("m")));
+}
+
 TEST_F(DispatchExecTest, VersionsWithinTheLineRun) {
   Activate(1, SocketActivation());
   for (const std::string& version :

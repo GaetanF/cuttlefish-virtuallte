@@ -18,11 +18,15 @@
 #include "dispatch/debversion.h"
 
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 
 #include "dispatch/compat.h"
@@ -160,6 +164,17 @@ tl::expected<int, std::string> CompareDebianVersions(std::string_view a,
 }
 
 tl::expected<std::string, std::string> DpkgBaseVersion() {
+  return RunDpkgQuery(DpkgQuery());
+}
+
+tl::expected<std::string, std::string> RunDpkgQuery(const DpkgQuery& query) {
+  using Clock = std::chrono::steady_clock;
+  const auto deadline =
+      Clock::now() + std::chrono::milliseconds(std::max(query.timeout_ms, 0));
+  const std::string bound =
+      query.timeout_ms % 1000 == 0
+          ? std::to_string(query.timeout_ms / 1000) + " s"
+          : std::to_string(query.timeout_ms) + " ms";
   int out[2];
   if (pipe2(out, O_CLOEXEC) != 0) {
     return tl::unexpected(std::string("pipe: ") + std::strerror(errno));
@@ -177,30 +192,111 @@ tl::expected<std::string, std::string> DpkgBaseVersion() {
   char env1[] = "LC_ALL=C";
   char* envp[] = {env0, env1, nullptr};
   pid_t pid = -1;
-  const int spawned = posix_spawn(&pid, "/usr/bin/dpkg-query", &actions,
+  const int spawned = posix_spawn(&pid, query.program.c_str(), &actions,
                                   nullptr, argv, envp);
   posix_spawn_file_actions_destroy(&actions);
   close(out[1]);
   if (spawned != 0) {
     close(out[0]);
-    return tl::unexpected(std::string("cannot run /usr/bin/dpkg-query: ") +
+    return tl::unexpected("cannot run " + query.program + ": " +
                           std::strerror(spawned));
   }
+  auto left_ms = [&deadline]() {
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+        deadline - Clock::now());
+    return static_cast<int>(std::max<long long>(left.count(), 0));
+  };
+  // Read its answer within the deadline and the size bound. Hitting either
+  // stops the reading; the program is then killed below.
   std::string text;
-  char buf[256];
-  ssize_t n;
-  while ((n = read(out[0], buf, sizeof(buf))) != 0) {
-    if (n < 0 && errno == EINTR) {
+  bool timed_out = false;
+  bool too_long = false;
+  int read_error = 0;
+  char buf[512];
+  for (;;) {
+    const int wait_ms = left_ms();
+    if (wait_ms == 0) {
+      timed_out = true;
+      break;
+    }
+    struct pollfd p = {out[0], POLLIN, 0};
+    const int ready = poll(&p, 1, wait_ms);
+    if (ready < 0 && errno == EINTR) {
+      continue;
+    }
+    if (ready < 0) {
+      read_error = errno;
+      break;
+    }
+    if (ready == 0) {
+      timed_out = true;
+      break;
+    }
+    const ssize_t n = read(out[0], buf, sizeof(buf));
+    if (n < 0 && (errno == EINTR || errno == EAGAIN)) {
       continue;
     }
     if (n < 0) {
+      read_error = errno;
+      break;
+    }
+    if (n == 0) {
+      break;
+    }
+    if (text.size() + static_cast<size_t>(n) > query.max_output) {
+      too_long = true;
       break;
     }
     text.append(buf, static_cast<size_t>(n));
   }
   close(out[0]);
+  // Its exit, within what is left of the deadline: a program that closed
+  // its output but goes on running is killed as well.
   int status = 0;
-  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  bool reaped = false;
+  if (!timed_out && !too_long && read_error == 0) {
+    for (;;) {
+      const pid_t done = waitpid(pid, &status, WNOHANG);
+      if (done == pid) {
+        reaped = true;
+        break;
+      }
+      if (done < 0 && errno == ECHILD) {
+        // Already reaped for us (SIGCHLD ignored by whoever started this
+        // process): its exit status is lost, as it was before these
+        // bounds; its answer is still checked below.
+        reaped = true;
+        status = 0;
+        break;
+      }
+      if (done < 0 && errno != EINTR) {
+        read_error = errno;
+        break;
+      }
+      if (left_ms() == 0) {
+        timed_out = true;
+        break;
+      }
+      usleep(2000);
+    }
+  }
+  if (!reaped) {
+    kill(pid, SIGKILL);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+  }
+  if (timed_out) {
+    return tl::unexpected(query.program + " did not answer within " + bound +
+                          " (killed)");
+  }
+  if (too_long) {
+    return tl::unexpected(query.program + " wrote more than " +
+                          std::to_string(query.max_output) +
+                          " bytes (killed)");
+  }
+  if (read_error != 0) {
+    return tl::unexpected("cannot read the answer of " + query.program +
+                          ": " + std::strerror(read_error));
   }
   constexpr char kInstalled[] = "installed ";
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 ||

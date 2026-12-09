@@ -110,7 +110,9 @@ programs check it again at run time, with dpkg's version order:
 
 The version is the one `dpkg-query -W cuttlefish-base` reports as
 installed. Outside the range, or when it cannot be read (not installed,
-half-installed, dpkg-query missing or failing), they refuse; the message
+half-installed, dpkg-query missing or failing, or dpkg-query giving no
+complete answer within 5 s or writing more than 4 KiB, in which case it is
+killed and the message names that bound), they refuse; the message
 names the installed version and the range. `allow_unqualified_host` does
 not apply: it accepts a host build that is not in `qualified_hosts` within
 this line, never another line. A native instance is not checked: it runs

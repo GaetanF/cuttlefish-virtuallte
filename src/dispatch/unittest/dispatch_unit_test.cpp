@@ -24,6 +24,7 @@
 #include <sys/sysmacros.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -1432,6 +1433,102 @@ TEST(DebianVersion, AnUnknownVersionIsOutsideTheLine) {
   r = CheckBaseLine(*m, std::string("not a version"));
   ASSERT_FALSE(r);
   EXPECT_NE(r.error().find("cannot be compared"), std::string::npos);
+}
+
+// RunDpkgQuery, with stand-ins for dpkg-query.
+std::string StandIn(const TempDir& dir, const std::string& name,
+                    const std::string& body) {
+  const std::string path = dir.path() + "/" + name;
+  WriteFile(path, "#!/bin/sh\n" + body + "\n", 0755);
+  return path;
+}
+
+TEST(DpkgQuery, TheBoundsAre5SecondsAnd4KiB) {
+  const DpkgQuery query;
+  EXPECT_EQ(query.program, "/usr/bin/dpkg-query");
+  EXPECT_EQ(query.timeout_ms, 5000);
+  EXPECT_EQ(query.max_output, 4096u);
+}
+
+TEST(DpkgQuery, AnAnswerWithinTheBoundsIsTheVersion) {
+  TempDir dir;
+  DpkgQuery query;
+  query.program = StandIn(dir, "ok", "printf 'installed 1.57.15'");
+  auto v = RunDpkgQuery(query);
+  ASSERT_TRUE(v) << v.error();
+  EXPECT_EQ(*v, "1.57.15");
+  // Exactly max_output bytes are taken.
+  query.program = StandIn(dir, "full",
+                          "printf 'installed '; head -c 4086 /dev/zero | "
+                          "tr '\\0' 1");
+  v = RunDpkgQuery(query);
+  ASSERT_TRUE(v) << v.error();
+  EXPECT_EQ(v->size(), 4086u);
+}
+
+TEST(DpkgQuery, NoAnswerWithinTheTimeIsRefused) {
+  TempDir dir;
+  DpkgQuery query;
+  query.timeout_ms = 300;
+  for (const char* body :
+       {"exec sleep 30",
+        // A complete answer, but it does not exit.
+        "printf 'installed 1.57.15'; exec sleep 30",
+        // Its output closed, but it does not exit.
+        "printf 'installed 1.57.15'; exec >&-; exec sleep 30"}) {
+    query.program = StandIn(dir, "slow", body);
+    const auto start = std::chrono::steady_clock::now();
+    auto v = RunDpkgQuery(query);
+    const auto took = std::chrono::steady_clock::now() - start;
+    ASSERT_FALSE(v) << body;
+    EXPECT_NE(v.error().find(query.program + " did not answer within 300 ms "
+                             "(killed)"),
+              std::string::npos)
+        << v.error();
+    EXPECT_LT(took, std::chrono::seconds(5)) << body;
+  }
+  query.timeout_ms = 1000;
+  query.program = StandIn(dir, "slow", "exec sleep 30");
+  auto v = RunDpkgQuery(query);
+  ASSERT_FALSE(v);
+  EXPECT_NE(v.error().find("did not answer within 1 s"), std::string::npos)
+      << v.error();
+}
+
+TEST(DpkgQuery, MoreThanTheOutputBoundIsRefused) {
+  TempDir dir;
+  DpkgQuery query;
+  for (const char* body :
+       {"printf 'installed '; head -c 4087 /dev/zero | tr '\\0' 1",
+        "printf 'installed 1.57.15'; exec cat /dev/zero"}) {
+    query.program = StandIn(dir, "long", body);
+    const auto start = std::chrono::steady_clock::now();
+    auto v = RunDpkgQuery(query);
+    const auto took = std::chrono::steady_clock::now() - start;
+    ASSERT_FALSE(v) << body;
+    EXPECT_NE(v.error().find(query.program +
+                             " wrote more than 4096 bytes (killed)"),
+              std::string::npos)
+        << v.error();
+    EXPECT_LT(took, std::chrono::seconds(5)) << body;
+  }
+}
+
+TEST(DpkgQuery, AnUnknownPackageOrProgramIsAnError) {
+  TempDir dir;
+  DpkgQuery query;
+  query.program = StandIn(dir, "absent",
+                          "echo 'no packages found' >&2; exit 1");
+  auto v = RunDpkgQuery(query);
+  ASSERT_FALSE(v);
+  EXPECT_NE(v.error().find("cuttlefish-base is not installed"),
+            std::string::npos)
+      << v.error();
+  query.program = dir.path() + "/missing";
+  v = RunDpkgQuery(query);
+  ASSERT_FALSE(v);
+  EXPECT_NE(v.error().find("cannot run " + query.program), std::string::npos)
+      << v.error();
 }
 
 TEST(Compat, FingerprintsTheFourOfficialBinaries) {
