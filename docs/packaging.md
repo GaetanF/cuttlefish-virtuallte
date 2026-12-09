@@ -15,9 +15,15 @@ uses no `Replaces:`, `Conflicts:`, `Breaks:` or `dpkg-divert`.
 
 `0.1.0` is ours, `cf1.57.15` the Cuttlefish build it is made for, and
 `+deb12u1`/`+deb13u1` the release; the bookworm version sorts below the
-trixie one, so a release upgrade upgrades the package. `debian/changelog`
-carries bookworm's entry; `scripts/container-package.sh` adds trixie's on
-top when it builds for trixie. The version is compiled in (`CFVL_VERSION`):
+trixie one, so a release upgrade upgrades the package. The version has
+one source, `debian/changelog`, whose top entry is bookworm's
+(`<version>+deb12u<n>`); `scripts/container-package.sh` names no version:
+for trixie it adds an entry on top with the same `<version>` and `<n>` and
+`+deb13u<n>`, dated one minute after bookworm's. A package whose `Version`
+is not the built tree's changelog version fails the build. To release,
+add a bookworm entry with `dch` (dated before the build: every file of the
+package gets that date, so the same source and webRTC give the same
+`.deb`). The version is compiled in (`CFVL_VERSION`):
 farms record it and the dispatchers compare it ([farm.md](farm.md)).
 
 ## Building
@@ -108,7 +114,7 @@ amd64 is built on the native amd64 build host, after its webRTC
 | `/usr/lib/tmpfiles.d/cuttlefish-virtuallte.conf` | `/run/cuttlefish-virtuallte` (`root:cuttlefish-virtuallte 1770`) and its `locks/` (`root:root 0755`) |
 | `/usr/lib/udev/rules.d/72-cuttlefish-virtuallte.rules` | the VirtualLTE modem's device ([operations.md](operations.md), "The modem's device") |
 | `/etc/cuttlefish-virtuallte/` | the activation files' directory (`root:root 0755`), with a README; the activation files are not the package's |
-| `/usr/share/doc/cuttlefish-virtuallte/` | these documents, uncompressed (the units name `operations.md`), `build-info.txt` (version, source commit) and `webrtc-build-info.txt` (webRTC's upstream commit, build id, SHA-256 before stripping and its full `build-info.txt`) |
+| `/usr/share/doc/cuttlefish-virtuallte/` | these documents, uncompressed (the units name `operations.md`), `build-info.txt` (version, source commit), `webrtc-build-info.txt` (webRTC's upstream commit, build id, SHA-256 before stripping and its full `build-info.txt`), and `webrtc-licenses/` (the licence texts of what webRTC links statically, with the inventory: [licenses.md](licenses.md)) |
 | `/usr/share/man/man1`, `man8` | `cvd-virtuallte(1)`, `cuttlefish-virtuallte-farm(1)`, `cuttlefish-virtuallte-sync(8)` |
 
 ## Dependencies
@@ -117,11 +123,18 @@ amd64 is built on the native amd64 build host, after its webRTC
   for `cuttlefish-user`: the build is for the 1.57 line only (the `~` lets
   `1.57.15~git…` builds in and keeps `1.58~git…` out). Installing the
   package therefore holds both on the 1.57 line until a package for the
-  next line exists.
+  next line exists. `apt upgrade` keeps them there; `apt full-upgrade`
+  (or `dist-upgrade`) may instead remove `cuttlefish-virtuallte` to reach
+  Cuttlefish 1.58. To prevent that, hold the official packages:
+  `apt-mark hold cuttlefish-base cuttlefish-user`.
 - `virtuallte (>= 0.3.0~)`: the UE and its `virtuallte` group.
 - `adduser` (the group), `systemd` (the boot unit and tmpfiles.d: without
   them activated instances never start after a boot), `init-system-helpers`
   (`deb-systemd-helper`, `deb-systemd-invoke`).
+- At build time, on trixie, `clang-19`: the trixie package is compiled
+  with clang 19, as the tested builds (the build profile
+  `pkg.cuttlefish-virtuallte.clang`, which `scripts/container-package.sh`
+  sets); bookworm's with gcc 12.
 - What `dpkg-shlibdeps` finds in the binaries: glibc, libstdc++ and the
   modem's libraries (libmbim-glib, GLib, libseccomp, gflags, ...), and for
   webRTC libopus and ALSA (`libasound2` on bookworm, `libasound2t64` on
@@ -130,8 +143,9 @@ amd64 is built on the native amd64 build host, after its webRTC
 
 ## Maintainer scripts
 
-All are `set -e`, idempotent, and run no action on another root
-(`DPKG_ROOT`). None touches a user's farm or a running instance.
+All are `set -e` and idempotent. On another root (`DPKG_ROOT`) they only
+record the unit's enablement: no group, directory, udev, unit start or
+sync. None touches a user's farm or a running instance.
 
 **postinst `configure`**, in this order:
 
@@ -140,12 +154,15 @@ All are `set -e`, idempotent, and run no action on another root
 2. `systemd-tmpfiles --create cuttlefish-virtuallte.conf`: the runtime
    directories, which need the group;
 3. where udev runs: `udevadm control --reload`, then `udevadm trigger
-   --action=add` for `cdc-wdm*` devices and VirtualLTE's USB devices only;
+   --action=change` for `cdc-wdm*` devices and VirtualLTE's USB devices
+   only (a change event: the rule applies, other rules' add actions do not
+   run again);
 4. the sync unit enabled (`deb-systemd-helper`; an administrator's
    `systemctl disable` is kept on upgrades);
 5. the sync run once: under systemd through the unit
    (`deb-systemd-invoke start`), else (a container, a chroot) the program
-   itself.
+   itself. When the unit is disabled or `policy-rc.d` denies the start,
+   the sync does not run and a NOTE says to run `cvd-virtuallte sync`.
 
 **The sync at installation.** Its status never fails the installation;
 each one but 0 prints a WARNING with what to do:
@@ -171,13 +188,15 @@ shows the sync's messages.
 **prerm `remove`**: stops the sync unit, nothing else. When a VirtualLTE
 program holds a lock file, a NOTE says that VirtualLTE instances run.
 
-**postrm `remove`**: `systemctl daemon-reload` and `udevadm control
---reload`; the unit's enablement is kept for a reinstallation.
+**postrm `remove`**: `systemctl daemon-reload`, `udevadm control
+--reload`, and the unit masked (`deb-systemd-helper mask`, as debhelper
+does: a removed package's unit must not start). Its enablement is kept: a
+reinstallation unmasks it and keeps the administrator's choice.
 
 **postrm `purge`**: deletes `/etc/cuttlefish-virtuallte` (the activation
 files) and `/run/cuttlefish-virtuallte`, but only when no program holds a
 lock file in `/run/cuttlefish-virtuallte/locks` (checked with `flock
---nonblock`): when one does, a VirtualLTE instance still runs, both stay,
+--nonblock` on each lock file opened read-only, so that none is created): when one does, a VirtualLTE instance still runs, both stay,
 and a WARNING says to delete them once it has stopped. The system group
 `cuttlefish-virtuallte` stays, as Debian packages leave their groups
 (files and users may still name it). Users' farms are never deleted.
