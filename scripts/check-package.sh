@@ -172,6 +172,8 @@ check "debian/copyright has a stanza, with its licence, for every webRTC compone
   test -z "$missing"
 check "webrtc-build-info.txt records the upstream commit and the build id" \
   bash -c "grep -q '^upstream commit: [0-9a-f]\{40\}' '$doc/webrtc-build-info.txt' && grep -q '^artefact build_id: [0-9a-f]\{40\}' '$doc/webrtc-build-info.txt'"
+check "webrtc-build-info.txt records the official upstream URL" \
+  grep -qx 'upstream: https://github.com/google/android-cuttlefish' "$doc/webrtc-build-info.txt"
 
 # --- The compatibility manifest: filled from the pinned upstream, no host
 # qualified.
