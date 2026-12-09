@@ -15,8 +15,16 @@ if [[ "${1:-}" == root ]]; then
   fi
   export GTEST_OUTPUT=xml:/out/gtest/
   cd /out/build
-  ctest --output-on-failure -L root 2>&1 | tee /out/ctest-root.log
-  exit "${PIPESTATUS[0]}"
+  set +e
+  ctest --output-on-failure --no-tests=error -L root 2>&1 \
+    | tee /out/ctest-root.log
+  status=${PIPESTATUS[0]}
+  set -e
+  # Root wrote into /out: give it back to the caller of scripts/test.sh.
+  if [[ -n "${CFVL_OUT_OWNER:-}" ]]; then
+    chown -R "$CFVL_OUT_OWNER" /out
+  fi
+  exit "$status"
 fi
 
 # The release build flags (scripts/container-build.sh): the tests check the
@@ -47,6 +55,6 @@ dpkg-query -W > /out/packages.txt
 rm -rf /out/gtest
 export GTEST_OUTPUT=xml:/out/gtest/
 cd /out/build
-ctest --output-on-failure -LE root -j "${CFVL_TEST_JOBS:-$(nproc)}" 2>&1 \
+ctest --output-on-failure --no-tests=error -LE root -j "${CFVL_TEST_JOBS:-$(nproc)}" 2>&1 \
   | tee /out/ctest.log
 exit "${PIPESTATUS[0]}"

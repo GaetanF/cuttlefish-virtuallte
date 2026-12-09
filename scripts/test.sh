@@ -72,8 +72,10 @@ docker run --rm --name "cfvl-test-$distro-$arch" \
   -w /src "$image" /src/scripts/container-test.sh
 
 # The tests that need root's real owners (ctest label "root":
-# dispatch_root_test), in the same build tree.
+# dispatch_root_test), in the same build tree; out/ is given back to the
+# caller afterwards, whatever the result.
 docker run --rm --name "cfvl-test-$distro-$arch-root" \
   --platform "linux/$arch" --network none \
+  -e CFVL_OUT_OWNER="$(id -u):$(id -g)" \
   -v "$repo:/src:ro" -v "$out:/out" \
   -w /src "$image" /src/scripts/container-test.sh root

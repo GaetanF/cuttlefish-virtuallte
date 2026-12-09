@@ -41,7 +41,9 @@ runs them with `ctest`, in a throw-away container (`--rm`, named
 `cfvl-test-<release>-<arch>`) with no network, as the calling user. A second
 container (`cfvl-test-<release>-<arch>-root`) then runs, as root, the tests
 labelled `root` in the same build tree (`dispatch_root_test`: the lock files
-with root's real owners); the first pass excludes them. `bookworm` and `trixie` use
+with root's real owners), then gives `out/` back to the caller's uid and
+gid; the first pass excludes them. Both passes fail when they find no test
+(`ctest --no-tests=error`). `bookworm` and `trixie` use
 the `cfvl-build:<release>` image. `mbim131` uses `cfvl-test-mbim131`
 (`build/docker/Dockerfile.test-mbim131`): the trixie environment with
 libmbim 1.31.2 in place of 1.32.0. Debian never shipped 1.31.2, so that image
