@@ -246,8 +246,9 @@ Evidence (study T12a, and this build):
   compile time against `dynlink_cuda.h`: every `CudaFunctions` member has
   the type of the header's prototype for the name `cuda_loader.cpp`
   loads, the handle and scalar types, the size, underlying type and used
-  values of both enumerations, each `CUDA_MEMCPY2D` offset, its size and
-  alignment. It runs with the other tests of
+  values of both enumerations, the tags C++ mangling carries
+  (`cudaError_enum`, `CUmemorytype_enum`, `CUDA_MEMCPY2D_st`, the handle
+  structs), each `CUDA_MEMCPY2D` offset, its size and alignment. It runs with the other tests of
   `//cuttlefish/host/frontend/webrtc/...`, on every architecture the recipe
   builds; a header that differs fails the build.
 - The same assertions compiled against both headers, for
@@ -285,8 +286,12 @@ before `patches/webrtc/`):
   or stop and decide.
 - `dynlink_cuda.h` declares nothing if `CUDA_VERSION` is already defined:
   a translation unit that includes a real `cuda.h` first fails to compile
-  as well, and `cuda_driver_abi_test` checks that `dynlink_cuda.h` provided
-  the declarations.
+  as well (redefinitions, or `@cuda` missing from the module graph).
+  `cuda_driver_abi_test` includes `dynlink_cuda.h` itself, first, so its
+  `FFNV_DYNLINK_CUDA_H` guard only catches a `CUDA_VERSION` predefined on
+  the command line, not a `cuda.h` brought back into `cuda_loader.h`: that
+  case fails the build, but with the compiler's diagnostic, not the
+  test's.
 - If the test fails, the ABI moved: stop; do not adjust the expected values
   without new evidence that the driver's ABI is what they say.
 - Run `scripts/webrtc-licenses.sh <arch>`: no NVIDIA-licensed repository

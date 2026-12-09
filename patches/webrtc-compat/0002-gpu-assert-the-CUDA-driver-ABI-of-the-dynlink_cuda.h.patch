@@ -13,8 +13,8 @@ CUmemorytype, and the layout of CUDA_MEMCPY2D, with the values cuda.h
 gives on LP64 Linux. A header that differs fails the build.
 ---
  .../frontend/webrtc/libcommon/BUILD.bazel     |  16 ++-
- .../webrtc/libcommon/cuda_driver_abi_test.cpp | 109 ++++++++++++++++++
- 2 files changed, 124 insertions(+), 1 deletion(-)
+ .../webrtc/libcommon/cuda_driver_abi_test.cpp | 114 ++++++++++++++++++
+ 2 files changed, 129 insertions(+), 1 deletion(-)
  create mode 100644 base/cvd/cuttlefish/host/frontend/webrtc/libcommon/cuda_driver_abi_test.cpp
 
 diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/BUILD.bazel b/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/BUILD.bazel
@@ -50,10 +50,10 @@ index f7e1967..c4e01a0 100644
  # =============================================================================
 diff --git a/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/cuda_driver_abi_test.cpp b/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/cuda_driver_abi_test.cpp
 new file mode 100644
-index 0000000..37c3f0d
+index 0000000..a57bb34
 --- /dev/null
 +++ b/base/cvd/cuttlefish/host/frontend/webrtc/libcommon/cuda_driver_abi_test.cpp
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,114 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -130,6 +130,11 @@ index 0000000..37c3f0d
 +static_assert(
 +    std::is_same_v<std::underlying_type_t<CUmemorytype>, unsigned int>);
 +static_assert(CU_MEMORYTYPE_HOST == 1 && CU_MEMORYTYPE_DEVICE == 2);
++
++// The tags, which C++ name mangling carries (cuda.h's are the same).
++static_assert(std::is_same_v<CUresult, enum cudaError_enum>);
++static_assert(std::is_same_v<CUmemorytype, enum CUmemorytype_enum>);
++static_assert(std::is_same_v<CUDA_MEMCPY2D, struct CUDA_MEMCPY2D_st>);
 +
 +// CUDA_MEMCPY2D, which nvenc_video_encoder.cpp fills for cuMemcpy2DAsync.
 +#define CFVL_OFFSET(field, offset)                        \
