@@ -43,7 +43,7 @@ runs them with `ctest`, in a throw-away container (`--rm`, named
 `cfvl-test-<release>-<arch>`) with no network, as the calling user. A second
 container (`cfvl-test-<release>-<arch>-root`) then runs, as root, the tests
 labelled `root` in the same build tree (`dispatch_root_test`: the lock files
-with root's real owners), then gives `out/` back to the caller's uid and
+with root's real owners; `farm_root_test`; `cli_root_test`), then gives `out/` back to the caller's uid and
 gid (a failure is reported, and fails the run; a ctest failure stays the
 exit status); the first pass excludes them. Both passes fail when they find no test
 (`ctest --no-tests=error`). `bookworm` and `trixie` use
@@ -162,6 +162,9 @@ CMake targets:
   ([farm.md](farm.md)). `CFVL_VERSION` (cache variable, default
   `0.1.0~dev`) is the version farms and dispatchers compare: the package
   build sets it to the Debian version;
+- `cfvl_cli`, `cli-tool`: the management CLI's library and binary, file
+  `cli/cvd-virtuallte`, linked as the dispatchers
+  ([operations.md](operations.md)); the test build adds `test-cli-tool`;
 - `compat-manifest`: `compat/manifest.json`, generated from the vendored
   run_cvd sources ([compatibility.md](compatibility.md));
 - one target per test binary, named after its source file (`service_test`,
@@ -185,11 +188,11 @@ conflict with the official file. The dispatcher runs it by that path.
 
 | Release | Arch | libmbim | Built | Tested | Qualified |
 |---|---|---|---|---|---|
-| bookworm | arm64 | 1.28.2 | yes | unit tests (33 ctest tests: 32 gtest binaries with 729 cases, sandbox tests included and required, none skipped, and the release dispatcher check; 203 of the cases are the dispatchers', 6 of them in the root pass, and 41 the farm generator's, 2 of them in the root pass), start-up smoke test (run before the sandbox, not re-run since; `sandbox_modem_test` starts and stops the sandboxed binary) ; farm integration test with the official cuttlefish-base and cuttlefish-user 1.57.15 (`scripts/farm-integration.sh`, [farm.md](farm.md)) | no |
+| bookworm | arm64 | 1.28.2 | yes | unit tests (35 ctest tests: 34 gtest binaries with 770 cases, sandbox tests included and required, none skipped, and the release dispatcher check; 203 of the cases are the dispatchers', 6 of them in the root pass, 41 the farm generator's, 2 of them in the root pass, and 41 the management CLI's, 3 of them in the root pass), start-up smoke test (run before the sandbox, not re-run since; `sandbox_modem_test` starts and stops the sandboxed binary) ; farm integration test with the official cuttlefish-base and cuttlefish-user 1.57.15 (`scripts/farm-integration.sh`, [farm.md](farm.md)); CLI integration test with the official cuttlefish-base and cuttlefish-user 1.57.15 (`scripts/cli-integration.sh`, [operations.md](operations.md)) | no |
 | bookworm | amd64 | 1.28.2 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time; run before the call audio state socket tests were added, not re-run since), start-up smoke test. amd64 sandbox: verified on native amd64 only — pending. | no |
-| trixie | arm64 | 1.32.0 | yes | unit tests (33 ctest tests: 32 gtest binaries with 729 cases, sandbox tests included and required, none skipped, and the release dispatcher check; 203 of the cases are the dispatchers', 6 of them in the root pass, and 41 the farm generator's, 2 of them in the root pass), start-up smoke test (run before the sandbox, not re-run since; `sandbox_modem_test` starts and stops the sandboxed binary) | no |
+| trixie | arm64 | 1.32.0 | yes | unit tests (35 ctest tests: 34 gtest binaries with 770 cases, sandbox tests included and required, none skipped, and the release dispatcher check; 203 of the cases are the dispatchers', 6 of them in the root pass, 41 the farm generator's, 2 of them in the root pass, and 41 the management CLI's, 3 of them in the root pass), start-up smoke test (run before the sandbox, not re-run since; `sandbox_modem_test` starts and stops the sandboxed binary); CLI integration test with the official cuttlefish-base and cuttlefish-user 1.57.15 (`scripts/cli-integration.sh`, [operations.md](operations.md)) | no |
 | trixie | amd64 | 1.32.0 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time; run before the call audio state socket tests were added, not re-run since), start-up smoke test. amd64 sandbox: verified on native amd64 only — pending. | no |
-| trixie + libmbim 1.31.2 (Ubuntu build) | arm64 | 1.31.2 | yes | unit tests (33 ctest tests: 32 gtest binaries with 729 cases, sandbox tests included and required, none skipped, and the release dispatcher check; 203 of the cases are the dispatchers', 6 of them in the root pass, and 41 the farm generator's, 2 of them in the root pass) | no |
+| trixie + libmbim 1.31.2 (Ubuntu build) | arm64 | 1.31.2 | yes | unit tests (35 ctest tests: 34 gtest binaries with 770 cases, sandbox tests included and required, none skipped, and the release dispatcher check; 203 of the cases are the dispatchers', 6 of them in the root pass, 41 the farm generator's, 2 of them in the root pass, and 41 the management CLI's, 3 of them in the root pass) | no |
 
 The patched webRTC (`docs/webrtc-patch.md`), built with Bazel on bookworm
 and run on bookworm and trixie:

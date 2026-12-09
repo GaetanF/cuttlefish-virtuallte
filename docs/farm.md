@@ -332,7 +332,7 @@ enough.
 
 **Race with group creation.** A farm that has just been created or reused
 is linked by no group until `cvd create` has made the group directory. The
-management CLI therefore holds `farms/.lock` **shared** from before
+management CLI (`cvd-virtuallte`, [operations.md](operations.md)) therefore holds `farms/.lock` **shared** from before
 `cuttlefish-virtuallte-farm create` until `cvd create` returns. In the
 meantime gc exits 3 and removes nothing. See "Contract for the CLI and the
 package".
@@ -786,8 +786,8 @@ What the management CLI and the package must do.
   print its message, and tell the user to stop the group, remove it (its
   data is lost) and create it again on a new farm. After the cvd command
   returns, run `verify` again and `detect-native <N> --farm <farm>` for
-  every activated instance of the group; on a failure or exit 4, stop the
-  group (`cvd stop`) and report. Exit 0 with "starting or failing",
+  every activated instance of the group; on exit 4, stop the group (`cvd
+  stop`) and report; a `verify` failure is reported, without stopping. Exit 0 with "starting or failing",
   "unknown origin" or "undetermined" is not a reason to stop.
 - **The CLI, `status`**: `detect-native <N> --farm <farm>` for every
   activated instance of a running group: exit 4 reported as an error with

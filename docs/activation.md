@@ -33,7 +33,7 @@ Sources: `src/dispatch/`. Format of the compatibility manifest:
 | `/usr/lib/cuttlefish-virtuallte/bin/modem_simulator`, `.../bin/webRTC` | our binaries; must be regular files (not links) |
 | `/usr/lib/cuttlefish-virtuallte/dispatch/cuttlefish-virtuallte-sync` | the root-only tool that makes the lock files match the activation files ("Locks") |
 | `/usr/lib/cuttlefish-virtuallte/compat/manifest.json` | the compatibility manifest |
-| `/etc/cuttlefish-virtuallte/instance-<N>.conf` | activation files, written by root (the administrator or the management CLI) |
+| `/etc/cuttlefish-virtuallte/instance-<N>.conf` | activation files, written by root (the administrator or the management CLI (`cvd-virtuallte`, [operations.md](operations.md))) |
 | `/run/cuttlefish-virtuallte/` | runtime root: `root:cuttlefish-virtuallte`, mode 1770 (tmpfiles.d) |
 | `/run/cuttlefish-virtuallte/locks/` | lock files: `root:root`, mode 0755 (tmpfiles.d); the files `root:cuttlefish-virtuallte`, mode 0640, made by `cuttlefish-virtuallte-sync` |
 
