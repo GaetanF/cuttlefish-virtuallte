@@ -248,8 +248,12 @@ key; a key longer than 160 bytes is `sha256-<SHA-256 of the value>`.
 ### Who makes them: cuttlefish-virtuallte-sync
 
 Lock files are **root's**. `cuttlefish-virtuallte-sync` (root only, no
-arguments; `SyncLocks()` in `src/dispatch/sync.h`, which the management CLI
-and the package's postinst call) makes them match the activation files:
+arguments; `SyncLocks()` in `src/dispatch/sync.h`) makes them match the
+activation files. The management CLI runs it after every change, the
+package's postinst after installation, and a boot-time unit after
+tmpfiles.d has recreated `/run/cuttlefish-virtuallte/locks` (`/run` starts
+empty: until the sync has run, activated instances fail with "run
+cuttlefish-virtuallte-sync"). It:
 
 1. It checks every activation file with `ValidateActivations()` (below).
    Any problem: it changes nothing and exits 1.
@@ -258,9 +262,12 @@ and the package's postinst call) makes them match the activation files:
    lock files, as `root:cuttlefish-virtuallte`, mode 0640. A lock file that
    is not so (owner, group, mode, a link, more than one name) is replaced.
 3. An instance whose activation was added, changed or removed since the last
-   sync gets its instance lock files rewritten or removed, **unless one of
-   them is held**: the instance runs, which is reported (exit 1) and nothing
-   of that instance changes.
+   sync gets its instance lock files rewritten or removed. If one of them
+   **is held**, the instance runs: that is reported (exit 1) and **nothing
+   at all is changed**, for any instance. The running instance's new
+   activation is not applied, so the sync could not check the others
+   against what it actually runs (a new activation naming another name of
+   its device would pass).
 4. A lock file no activation names is removed, unless it is held (it is
    then kept, and reported).
 
@@ -329,8 +336,8 @@ changed in between would leave one native and the other activated.
 What enforces or reveals it:
 
 - `cuttlefish-virtuallte-sync` refuses to apply an added, changed or removed
-  activation while the instance's lock files are held, and reports it on
-  every run until the instance stops. The management CLI writes activations
+  activation while the instance's lock files are held (and then changes
+  nothing at all), and reports it on every run until the instance stops. The management CLI writes activations
   through it.
 - A file changed in `/etc` without a sync is refused by the activated
   dispatchers (the instance lock records another SHA-256), and a file

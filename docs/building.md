@@ -15,7 +15,8 @@ repository is mounted read-only. The build tree and the results go to
 - `modem_simulator`: the binary of the `modem-mbim` target, with debug
   information (not stripped);
 - `ldd.txt`: the shared libraries it needs at run time;
-- `dispatch/modem_simulator`, `dispatch/webRTC`: the dispatchers, and
+- `dispatch/modem_simulator`, `dispatch/webRTC`: the dispatchers;
+  `dispatch/cuttlefish-virtuallte-sync`: the root-only lock file tool; and
   `dispatch/ldd.txt`;
 - `compat/manifest.json`: the compatibility manifest;
 - `packages.txt`: the Debian packages of the image, with their versions;
@@ -37,14 +38,17 @@ scripts/test.sh <bookworm|trixie|mbim131> <arm64|amd64>
 
 The script builds the modem and its unit tests with the release flags, then
 runs them with `ctest`, in a throw-away container (`--rm`, named
-`cfvl-test-<release>-<arch>`) with no network. `bookworm` and `trixie` use
+`cfvl-test-<release>-<arch>`) with no network, as the calling user. A second
+container (`cfvl-test-<release>-<arch>-root`) then runs, as root, the tests
+labelled `root` in the same build tree (`dispatch_root_test`: the lock files
+with root's real owners); the first pass excludes them. `bookworm` and `trixie` use
 the `cfvl-build:<release>` image. `mbim131` uses `cfvl-test-mbim131`
 (`build/docker/Dockerfile.test-mbim131`): the trixie environment with
 libmbim 1.31.2 in place of 1.32.0. Debian never shipped 1.31.2, so that image
 installs Ubuntu 24.04's build of it (`1.31.2-0ubuntu3.1`), pinned by SHA256.
 Results go to `out/test-<release>-<arch>/` (git-ignored):
 
-- `ctest.log`: the ctest output;
+- `ctest.log`, `ctest-root.log`: the ctest output of each pass;
 - `gtest/<binary>.xml`: one gtest report per test binary, with its test cases;
 - `versions.txt`: the libmbim, tinyxml2, fmt, googletest, jsoncpp and GLib
   versions and the compiler the tests ran with;
@@ -143,10 +147,11 @@ CMake targets:
 - `modem-mbim`: the binary. Its file is named `modem_simulator`;
 - `cfvl_instance_env`: the instance number and config path rules, shared by
   `cfvl_config` and the dispatchers (standard library only);
-- `cfvl_dispatch`, `dispatch-modem`, `dispatch-webrtc`: the dispatchers'
-  library and binaries, files `dispatch/modem_simulator` and
-  `dispatch/webRTC`, with libstdc++ and libgcc linked statically and only
-  glibc dynamic ([activation.md](activation.md));
+- `cfvl_dispatch`, `dispatch-modem`, `dispatch-webrtc`, `dispatch-sync`: the
+  dispatchers' library and binaries, files `dispatch/modem_simulator`,
+  `dispatch/webRTC` and `dispatch/cuttlefish-virtuallte-sync`, with libstdc++
+  and libgcc linked statically and only glibc dynamic
+  ([activation.md](activation.md));
 - `compat-manifest`: `compat/manifest.json`, generated from the vendored
   run_cvd sources ([compatibility.md](compatibility.md));
 - one target per test binary, named after its source file (`service_test`,
@@ -170,11 +175,11 @@ conflict with the official file. The dispatcher runs it by that path.
 
 | Release | Arch | libmbim | Built | Tested | Qualified |
 |---|---|---|---|---|---|
-| bookworm | arm64 | 1.28.2 | yes | unit tests (29 ctest tests: 28 gtest binaries with 603 cases, sandbox tests included and required, none skipped, and the release dispatcher check; 118 of the cases are the dispatchers'), start-up smoke test (run before the sandbox, not re-run since; `sandbox_modem_test` starts and stops the sandboxed binary) | no |
+| bookworm | arm64 | 1.28.2 | yes | unit tests (31 ctest tests: 30 gtest binaries with 642 cases, sandbox tests included and required, none skipped, and the release dispatcher check; 157 of the cases are the dispatchers', 5 of them in the root pass), start-up smoke test (run before the sandbox, not re-run since; `sandbox_modem_test` starts and stops the sandboxed binary) | no |
 | bookworm | amd64 | 1.28.2 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time; run before the call audio state socket tests were added, not re-run since), start-up smoke test. amd64 sandbox: verified on native amd64 only — pending. | no |
-| trixie | arm64 | 1.32.0 | yes | unit tests (29 ctest tests: 28 gtest binaries with 603 cases, sandbox tests included and required, none skipped, and the release dispatcher check; 118 of the cases are the dispatchers'), start-up smoke test (run before the sandbox, not re-run since; `sandbox_modem_test` starts and stops the sandboxed binary) | no |
+| trixie | arm64 | 1.32.0 | yes | unit tests (31 ctest tests: 30 gtest binaries with 642 cases, sandbox tests included and required, none skipped, and the release dispatcher check; 157 of the cases are the dispatchers', 5 of them in the root pass), start-up smoke test (run before the sandbox, not re-run since; `sandbox_modem_test` starts and stops the sandboxed binary) | no |
 | trixie | amd64 | 1.32.0 | yes (emulated) | unit tests (20 binaries, 376 cases, emulated, one binary at a time; run before the call audio state socket tests were added, not re-run since), start-up smoke test. amd64 sandbox: verified on native amd64 only — pending. | no |
-| trixie + libmbim 1.31.2 (Ubuntu build) | arm64 | 1.31.2 | yes | unit tests (29 ctest tests: 28 gtest binaries with 603 cases, sandbox tests included and required, none skipped, and the release dispatcher check; 118 of the cases are the dispatchers') | no |
+| trixie + libmbim 1.31.2 (Ubuntu build) | arm64 | 1.31.2 | yes | unit tests (31 ctest tests: 30 gtest binaries with 642 cases, sandbox tests included and required, none skipped, and the release dispatcher check; 157 of the cases are the dispatchers', 5 of them in the root pass) | no |
 
 The patched webRTC (`docs/webrtc-patch.md`), built with Bazel on bookworm
 and run on bookworm and trixie:
