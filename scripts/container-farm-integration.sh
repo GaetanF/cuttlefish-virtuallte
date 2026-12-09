@@ -72,7 +72,9 @@ check "the listing has cvdalloc's file capabilities" \
 # --- Our files, as the package installs them: the release dispatchers, our
 # programs (stand-ins: the generator only hashes them), the generator.
 prefix=/usr/lib/cuttlefish-virtuallte
-install -d -m 0755 "$prefix/dispatch" "$prefix/bin" /etc/cuttlefish-virtuallte
+install -d -m 0755 "$prefix/dispatch" "$prefix/bin" "$prefix/compat" \
+  /etc/cuttlefish-virtuallte
+install -m 0644 /build/compat/manifest.json "$prefix/compat/"
 install -m 0755 /build/dispatch/modem_simulator /build/dispatch/webRTC \
   "$prefix/dispatch/"
 for p in modem_simulator webRTC; do

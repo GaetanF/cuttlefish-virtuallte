@@ -29,6 +29,8 @@ case "$arch" in arm64|amd64) ;; *) usage ;; esac
 repo=$(cd "$(dirname "$0")/.." && pwd)
 build=${3:-$repo/out/test-$release-$arch/build}
 build=$(cd "$build" && pwd)
+[[ -f "$build/compat/manifest.json" ]] \
+  || { echo "$0: $build/compat/manifest.json is missing" >&2; exit 1; }
 for f in farm/cuttlefish-virtuallte-farm dispatch/modem_simulator \
          dispatch/webRTC; do
   [[ -x "$build/$f" ]] || { echo "$0: $build/$f is missing" >&2; exit 1; }
