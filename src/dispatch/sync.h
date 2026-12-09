@@ -42,9 +42,9 @@ struct SyncResult {
 //   recording the file's SHA-256, mbim-<key> and audio-<key> are created,
 //   as root:cuttlefish-virtuallte 0640 (replaced when not so);
 // - an instance whose activation was added, changed or removed since the
-//   last sync gets its instance lock files rewritten or removed, unless one
-//   of them is held (the instance runs): that is a problem, and nothing of
-//   that instance changes;
+//   last sync gets its instance lock files rewritten or removed; if one of
+//   them is held (the instance runs), that is a problem and nothing at all
+//   is changed;
 // - a lock file no activation names is removed unless it is held.
 // Files are written whole and renamed into place; a lock file is replaced
 // or removed only while this process holds its lock. One sync runs at a

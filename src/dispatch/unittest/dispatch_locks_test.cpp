@@ -301,6 +301,9 @@ TEST_F(LocksTest, ActivationOfARunningInstanceIsNotChanged) {
                         "was changed", "stop instance 1"}));
   EXPECT_EQ(ReadFile(Lock("instance-1.modem")), recorded);
   EXPECT_EQ(ReadFile(Lock("instance-1.webrtc")), recorded);
+  // The device lock of what it runs stays, free as it is.
+  EXPECT_EQ(LockFiles().count("mbim-cuttlefish-virtuallte_2fA"), 1u);
+  EXPECT_EQ(LockFiles().count("mbim-cuttlefish-virtuallte_2fB"), 0u);
 
   // Removed while running: refused too.
   std::filesystem::remove(ActivationPath(host_, 1));
@@ -313,6 +316,25 @@ TEST_F(LocksTest, ActivationOfARunningInstanceIsNotChanged) {
   EXPECT_TRUE(r.problems.empty());
   EXPECT_TRUE(LockFiles().empty()) << ::testing::PrintToString(LockFiles());
   EXPECT_TRUE(Contains(r.changes, {"instance 1", "removed its lock files"}));
+}
+
+TEST_F(LocksTest, PendingChangeOfARunningInstanceChangesNothingAtAll) {
+  Activate(1, "A", "audio_device=hw:2,0");
+  ASSERT_TRUE(Sync().problems.empty());
+  const std::set<std::string> before = LockFiles();
+  const int held = Hold("instance-1.modem");  // instance 1 runs on A
+  // Instance 1 moves to B (not applied while it runs), and instance 2 names
+  // an alias of A: the validator, which sees B, finds no duplicate.
+  Activate(1, "B", "audio_device=hw:2,0");
+  Activate(2, "A2", Socket("two"));
+  SyncResult r = Sync();
+  EXPECT_TRUE(Contains(r.problems, {"instance 1 runs", "was changed"}));
+  EXPECT_TRUE(Contains(r.problems, {"no lock file was changed"}));
+  EXPECT_TRUE(r.changes.empty()) << ::testing::PrintToString(r.changes);
+  // Instance 2 got no lock files, and instance 1's device lock stays.
+  EXPECT_EQ(LockFiles(), before);
+  EXPECT_EQ(LockFiles().count("mbim-cuttlefish-virtuallte_2fA"), 1u);
+  close(held);
 }
 
 TEST_F(LocksTest, AddedActivationOverStaleHeldLocksIsRefused) {

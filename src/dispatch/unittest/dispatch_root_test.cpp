@@ -212,7 +212,8 @@ TEST_F(RootTest, SyncLeavesARunningMembersInstanceAlone) {
             "user=tester\nmbim_device=" + host_.dev_dir +
                 "/cuttlefish-virtuallte/A\naudio_socket=/run/vl/b.sock\n");
   SyncResult r = SyncLocks(host_);
-  ASSERT_EQ(r.problems.size(), 1u) << ::testing::PrintToString(r.problems);
+  ASSERT_EQ(r.problems.size(), 2u) << ::testing::PrintToString(r.problems);
+  EXPECT_NE(r.problems[1].find("no lock file was changed"), std::string::npos);
   EXPECT_NE(r.problems[0].find("instance 1 runs (process " +
                                std::to_string(pid)),
             std::string::npos)

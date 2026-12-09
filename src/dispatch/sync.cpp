@@ -297,72 +297,93 @@ SyncResult SyncLocks(const Host& host) {
       instances.insert(instance);
     }
   }
+  // First every instance's state: a pending change of a running instance
+  // stops the whole sync, as an invalid activation does. Its new activation
+  // is not applied, so the files of the other instances and the resources
+  // cannot be checked against what it actually runs.
+  struct Pending {
+    int instance = 0;
+    std::optional<std::string> want;
+    std::optional<Opened> opened[2];
+  };
+  std::vector<Pending> pending;
   std::set<std::string> keep;  // existing files not to remove as stale
+  bool refused = false;
   for (int instance : instances) {
     const auto it = activations.find(instance);
-    const std::optional<std::string> want =
-        it == activations.end() ? std::nullopt
-                                : std::optional(it->second.sha256 + "\n");
-    const std::string names[2] = {InstanceLockName(instance, true),
-                                  InstanceLockName(instance, false)};
-    std::optional<Opened> opened[2] = {dir.Open(names[0]),
-                                       dir.Open(names[1])};
+    Pending p;
+    p.instance = instance;
+    if (it != activations.end()) {
+      p.want = it->second.sha256 + "\n";
+    }
+    p.opened[0] = dir.Open(InstanceLockName(instance, true));
+    p.opened[1] = dir.Open(InstanceLockName(instance, false));
     bool current = true;
-    for (const auto& o : opened) {
-      current = current && (want ? o && o->valid && o->content == *want
-                                 : !o.has_value());
+    for (const auto& o : p.opened) {
+      current = current && (p.want ? o && o->valid && o->content == *p.want
+                                   : !o.has_value());
     }
     if (current) {
-      for (auto& o : opened) {
+      for (auto& o : p.opened) {
         LockDir::Close(o);
       }
-      for (const auto& name : names) {
-        keep.insert(name);
-      }
+      keep.insert(InstanceLockName(instance, true));
+      keep.insert(InstanceLockName(instance, false));
       continue;
     }
     const Opened* held = nullptr;
-    for (const auto& o : opened) {
+    for (const auto& o : p.opened) {
       if (o && !o->locked) {
         held = &*o;
       }
     }
-    const std::string path = ActivationPath(host, instance);
     if (held != nullptr) {
-      const char* change = !want ? "removed"
-                           : opened[0] || opened[1] ? "changed"
-                                                    : "added";
+      const char* change = !p.want ? "removed"
+                           : p.opened[0] || p.opened[1] ? "changed"
+                                                        : "added";
       result.problems.push_back(
           "instance " + std::to_string(instance) + " runs (" + Who(*held) +
-          " holds its lock): " + path + " was " + change + " since the last "
-          "sync, and is not applied while the instance runs. Fix: stop "
-          "instance " + std::to_string(instance) + ", then run " +
-          kSyncToolName + " again");
-      for (const auto& name : names) {
-        keep.insert(name);
-      }
-    } else if (want) {
-      bool ok = true;
-      for (const auto& name : names) {
-        ok = dir.Write(name, *want) && ok;
-        keep.insert(name);
-      }
-      if (ok) {
-        result.changes.push_back("instance " + std::to_string(instance) +
-                                 ": recorded " + path + " (SHA-256 " +
-                                 it->second.sha256 + ")");
-      }
-    } else {
-      bool ok = true;
-      for (const auto& name : names) {
-        ok = dir.Remove(name) && ok;
-      }
-      if (ok) {
-        result.changes.push_back("instance " + std::to_string(instance) +
-                                 ": removed its lock files (no activation)");
+          " holds its lock): " + ActivationPath(host, instance) + " was " +
+          change + " since the last sync, and cannot be applied while the "
+          "instance runs. Fix: stop instance " + std::to_string(instance) +
+          ", then run " + kSyncToolName + " again");
+      refused = true;
+    }
+    pending.push_back(std::move(p));
+  }
+  if (refused) {
+    for (auto& p : pending) {
+      for (auto& o : p.opened) {
+        LockDir::Close(o);
       }
     }
-    for (auto& o : opened) {
+    result.problems.push_back("no lock file was changed. Fix: stop the "
+                              "instances above, then run " +
+                              std::string(kSyncToolName) + " again");
+    close(dir_fd);
+    return result;
+  }
+  // No instance with a pending change runs: apply them, each while its
+  // existing instance lock files are held here.
+  for (auto& p : pending) {
+    const std::string names[2] = {InstanceLockName(p.instance, true),
+                                  InstanceLockName(p.instance, false)};
+    const std::string path = ActivationPath(host, p.instance);
+    bool ok = true;
+    for (const auto& name : names) {
+      ok = (p.want ? dir.Write(name, *p.want) : dir.Remove(name)) && ok;
+      if (p.want) {
+        keep.insert(name);
+      }
+    }
+    if (ok) {
+      result.changes.push_back(
+          "instance " + std::to_string(p.instance) +
+          (p.want ? ": recorded " + path + " (SHA-256 " +
+                        p.want->substr(0, p.want->size() - 1) + ")"
+                  : std::string(": removed its lock files (no activation)")));
+    }
+    for (auto& o : p.opened) {
       LockDir::Close(o);
     }
   }
