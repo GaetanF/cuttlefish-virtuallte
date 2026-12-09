@@ -55,7 +55,7 @@ cuttlefish-virtuallte-farm create --host-package <dir>   # prints the farm's pat
 cuttlefish-virtuallte-farm verify <farm>                 # checks a farm as a group would run from it now
 cuttlefish-virtuallte-farm gc                            # removes unused farms
 cuttlefish-virtuallte-farm farms-dir                     # prints the farms directory
-cuttlefish-virtuallte-farm detect-native <instance>      # an activated instance running native?
+cuttlefish-virtuallte-farm detect-native <instance> [--farm <farm>]   # an activated instance running native?
 ```
 
 - `create` prints exactly one line, the farm's absolute path, which is the
@@ -522,24 +522,44 @@ starts, and every group on that farm shares it. Three checks find it.
    and `powerwash` it issues. It costs one `create`'s hashing.
 3. **The run-time detector** (`DetectNativeUnderActivation`,
    `src/dispatch/native_detect.h`; `cuttlefish-virtuallte-farm
-   detect-native <N>`). For instance N, without side effects:
+   detect-native <N> [--farm <farm>]`). For instance N, without side
+   effects:
    - whether `/etc/cuttlefish-virtuallte/instance-<N>.conf` exists;
    - every process whose `/proc/<pid>/exe` is named `run_cvd`,
      `modem_simulator` or `webRTC` and whose environment has
-     `CUTTLEFISH_INSTANCE=<N>` (1 when unset, as upstream): unreadable
-     processes, another user's, are skipped;
+     `CUTTLEFISH_INSTANCE=<N>` (1 when unset, as upstream). Each is
+     classified by its executable:
+
+     | Executable | Kind | Native? |
+     |---|---|---|
+     | `<official root>/bin/<program>` | official | yes, when the instance is activated |
+     | `<prefix>/dispatch/<program>` | a dispatcher in flight: before its `execve`, or in its 2 s error delay | no: "starting or failing" |
+     | `<prefix>/bin/<program>` | ours | no |
+     | any other file of that name | unknown origin | no, reported |
+     | `run_cvd` | the group | no |
+
+     The official root is the farm's `official_root` (`--farm`), else
+     `/usr/lib/cuttlefish-common`;
+   - processes whose `exe` cannot be read (another user's, or gone) are
+     skipped. Watched processes whose environment cannot be read (gone
+     meanwhile, or another user's under root) are counted as
+     **undetermined**: "undetermined (K processes unreadable)" in the
+     message, never a reason to report native. A native instance hidden
+     there is missed: a false negative only;
    - whether `/run/cuttlefish-virtuallte/locks/instance-<N>.modem` and
-     `.webrtc` have a holder in `/proc/locks`. It never probes them with
-     `flock`: a dispatcher starting at that moment takes them with
+     `.webrtc` have a holder in `/proc/locks`, for `status`. It never probes
+     them with `flock`: a dispatcher starting at that moment takes them with
      `LOCK_NB` and would fail.
 
-   Activated, and a `modem_simulator` or `webRTC` of the instance runs that
-   is not `<prefix>/bin/<program>`, or runs while its instance lock has no
-   holder: "activated but running native", exit 4. `run_cvd` alone (a group
-   starting) is not reported. This is the only check that catches a relink
-   of both entries whatever caused it (a knob, a manual `cvd`, `cvd load`),
-   once the programs run. The management CLI runs it in `status` and after
-   `start`, and stops the group when it reports.
+   Activated, and an official `modem_simulator` or `webRTC` of the instance
+   runs: "activated but running native", exit 4. Nothing else is: a
+   dispatcher still in flight right after `cvd start` does not stop a
+   healthy group. This is the only check that catches a relink of both
+   entries whatever caused it (a knob, a manual `cvd`, `cvd load`), once the
+   programs run. The management CLI runs it in `status` and after `start`,
+   and stops the group when it reports native; it shows "starting or
+   failing", "unknown origin" and "undetermined" in `status` without
+   stopping anything.
 
 ## Writes through the farm
 
@@ -717,7 +737,7 @@ package; trixie and amd64.
   - `verify`: a started farm passes; a relinked dispatcher, a marker, a
     stale official binary, a changed input (named) and a changed entry
     fail; the command's output and exit statuses;
-  - `detect-native` on a fake `/proc`.
+  - `detect-native` on a fake `/proc`, with and without `--farm`.
 - `farm_root_test` (label `root`, second pass) checks that the release and
   test builds refuse root for every command and create nothing.
 - `dispatch_unit_test` and `dispatch_exec_test` cover:
@@ -734,8 +754,10 @@ package; trixie and amd64.
     sibling refused in both modes;
   - the 2 s wait before an error exit (shortened by a test seam);
   - `DetectNativeUnderActivation` on a fake `/proc` and `/proc/locks`:
-    official programs, our programs with and without their locks, other
-    instances, the default instance, deleted binaries, a starting group.
+    official programs (from cuttlefish-common and from a farm's
+    `official_root`), dispatchers in flight, our programs with and without
+    their locks, unknown origin, unreadable environments, other instances,
+    the default instance, deleted binaries, a starting group.
 
 ## Contract for the CLI and the package
 
@@ -763,11 +785,15 @@ What the management CLI and the package must do.
   where the group's `artifacts/host_tools` leads). On failure, refuse,
   print its message, and tell the user to stop the group, remove it (its
   data is lost) and create it again on a new farm. After the cvd command
-  returns, run `verify` again and `detect-native <N>` for every activated
-  instance of the group; on a failure or exit 4, stop the group (`cvd stop`)
-  and report.
-- **The CLI, `status`**: `detect-native <N>` for every activated instance
-  of a running group, reported as an error with its message.
+  returns, run `verify` again and `detect-native <N> --farm <farm>` for
+  every activated instance of the group; on a failure or exit 4, stop the
+  group (`cvd stop`) and report. Exit 0 with "starting or failing",
+  "unknown origin" or "undetermined" is not a reason to stop.
+- **The CLI, `status`**: `detect-native <N> --farm <farm>` for every
+  activated instance of a running group: exit 4 reported as an error with
+  its message; otherwise its message as is, which shows dispatchers still
+  in flight, programs of unknown origin, undetermined processes and the
+  instance locks.
 - **The CLI, gc**: run `cuttlefish-virtuallte-farm gc` as the user:
   - after `cvd rm` of a VirtualLTE group;
   - after recreating groups following an upgrade;
