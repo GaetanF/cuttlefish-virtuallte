@@ -22,12 +22,13 @@ the lab:
 |---|---|---|---|---|---|
 | 12 (bookworm) | arm64 | 1.57.15 | yes | in containers: install, reinstall, upgrade, rollback, remove, purge, under systemd; piuparts; a native and a VirtualLTE group side by side; no KVM, no guest, no modem | no |
 | 13 (trixie) | arm64 | 1.57.15 | yes | the same | no |
-| 12, 13 | amd64 | 1.57.15 | no: needs the native amd64 build host ([building-amd64-native.md](building-amd64-native.md)) | no | no |
+| 12, 13 | amd64 | 1.57.15 | no: needs the native amd64 build host (`docs/building-amd64-native.md` in the source repository) | no | no |
 | any | any | 1.58, 1.59 or later | no | refused by the package's Depends; 1.59.3 differs ([compatibility.md](compatibility.md), "1.59.3") | no |
 
 **amd64.** No amd64 package exists yet. It is built on a dedicated native
 amd64 Debian host, never on the Cuttlefish host
-([building-amd64-native.md](building-amd64-native.md)); then this procedure
+(`docs/building-amd64-native.md` in the source repository, which this
+package does not ship); then this procedure
 applies unchanged with `amd64` in the file names.
 
 **Distribution.** The patched webRTC is compiled with NVIDIA's CUDA
@@ -67,8 +68,12 @@ apt-cache madison cuttlefish-base     # 1.57.15 must be listed
 ```
 
 `android-cuttlefish` is the stable channel. Do not add the `-unstable` or
-`-nightly` channels: their builds are versioned `1.57~git…`, `1.59~git…`,
-which the add-on refuses (its Depends is `>= 1.57.15~, << 1.58~`).
+`-nightly` channels: their builds carry versions such as
+`1.57~git202611170015.de4c8b97` and `1.59~git202612032038.b9bcd432`
+(unstable) or `1.60.0~git202612090655.952871f4` (nightly), all outside the
+add-on's line `>= 1.57.15~, << 1.58~`. Its Depends refuses them, and its
+dispatchers and `cuttlefish-virtuallte-farm create` refuse them as well if
+one is forced in.
 
 Install 1.57.15 exactly, and hold it there:
 
@@ -100,7 +105,7 @@ release and architecture (`deb12` for bookworm, `deb13` for trixie):
 ```
 apt-get install -y \
   ./virtuallte_<version>_<arch>.deb \
-  ./cuttlefish-virtuallte_<version>+deb12u<n>_<arch>.deb
+  ./cuttlefish-virtuallte_<version>+deb<12|13>u<n>_<arch>.deb
 ```
 
 Use `./` (or an absolute path): apt then installs the files and fetches
@@ -269,6 +274,11 @@ upgrade, removal and purge with instances running", has every case.
   installation".
 - An instance refuses to start: the message ends with `Fix: …`;
   [operations.md](operations.md), "Troubleshooting".
+- "cuttlefish-base <version> is installed, outside the Cuttlefish line":
+  the installed cuttlefish-base is not 1.57.x (from 1.57.15), or dpkg
+  cannot tell its version. `allow_unqualified_host` does not change this;
+  install 1.57.15 again (step 2). `cvd-virtuallte check` shows the same
+  ([compatibility.md](compatibility.md), "The Cuttlefish line").
 - "not a flag that run_cvd v1.57.15 passes": the host's Cuttlefish is not
   1.57.15 ([compatibility.md](compatibility.md)).
 - The modem exits with SIGSYS: [sandbox.md](sandbox.md), or
@@ -287,4 +297,8 @@ package"): install, reinstall, upgrade, rollback, remove and purge under
 systemd as PID 1, with a reboot; the same with a VirtualLTE modem process
 running; piuparts; a native and a VirtualLTE group side by side with the
 real `cvd`. Not tested: a real KVM boot of an Android guest, a real
-VirtualLTE modem or sound card, the udev rule on a device, amd64.
+VirtualLTE modem or sound card, the udev rule on a device, amd64; an
+upgrade of `cuttlefish-base` within the line (the stable channel has no
+1.57 version newer than 1.57.15), so the stale farms it should cause; the
+whole of step 8's sequence (stop, remove, create, gc) after an upgrade of
+the add-on: the tests check `cuttlefish-virtuallte-farm verify` only.
