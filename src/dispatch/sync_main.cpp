@@ -23,8 +23,10 @@
 
 #include <sys/resource.h>
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <string_view>
 
@@ -55,6 +57,40 @@ int Usage() {
   return kUsage;
 }
 
+// Raises the soft RLIMIT_NOFILE to the hard limit, or to fs.nr_open when
+// the hard limit is above it (setrlimit refuses more). A failure is
+// reported, and the sync goes on with the limit it has.
+void RaiseDescriptorLimit() {
+  struct rlimit limit {};
+  if (getrlimit(RLIMIT_NOFILE, &limit) != 0 ||
+      limit.rlim_cur == limit.rlim_max) {
+    return;
+  }
+  rlim_t want = limit.rlim_max;
+  if (FILE* f = std::fopen("/proc/sys/fs/nr_open", "re")) {
+    unsigned long long nr_open = 0;
+    if (std::fscanf(f, "%llu", &nr_open) == 1 && nr_open < want) {
+      want = static_cast<rlim_t>(nr_open);
+    }
+    std::fclose(f);
+  }
+  if (want <= limit.rlim_cur) {
+    return;
+  }
+  const rlim_t had = limit.rlim_cur;
+  limit.rlim_cur = want;
+  if (setrlimit(RLIMIT_NOFILE, &limit) != 0) {
+    const int error = errno;
+    std::fprintf(stderr,
+                 "%s: WARNING: cannot raise the open-file limit from %llu to "
+                 "%llu: %s; a host with many instances may run out of file "
+                 "descriptors (status 3, nothing changed)\n",
+                 cuttlefish::dispatch::kSyncToolName,
+                 static_cast<unsigned long long>(had),
+                 static_cast<unsigned long long>(want), std::strerror(error));
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -77,11 +113,7 @@ int main(int argc, char** argv) {
   // The sync keeps every lock file it examines open until it ends (about
   // four per instance): it may use all the descriptors it is allowed. Out of
   // descriptors, it stops with nothing changed (status 3).
-  if (struct rlimit limit {}; getrlimit(RLIMIT_NOFILE, &limit) == 0 &&
-                              limit.rlim_cur < limit.rlim_max) {
-    limit.rlim_cur = limit.rlim_max;
-    setrlimit(RLIMIT_NOFILE, &limit);
-  }
+  RaiseDescriptorLimit();
 #ifdef CFVL_DISPATCH_TEST_SEAMS
   const auto host = cuttlefish::dispatch::TestHostFromEnvironment();
 #else

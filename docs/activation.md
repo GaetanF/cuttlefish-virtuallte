@@ -289,7 +289,10 @@ instances fail with "run cuttlefish-virtuallte-sync"). It:
    and reported).
 
 Files are written whole and renamed into place, and a lock file is replaced
-or removed only while the sync holds its lock. It never changes an
+or removed only while the sync holds its lock. Every lock file it examines
+stays open until it ends (about four descriptors per instance): the tool
+raises its open-file soft limit to the hard limit (at most `fs.nr_open`),
+and warns when it cannot. It never changes an
 activation file. What it did is on stdout; each problem is one
 `cuttlefish-virtuallte-sync: ERROR: <what>. Fix: <how>` line on stderr, and
 an unknown file in `locks/` one `WARNING` line. Exit status:
