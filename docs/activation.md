@@ -329,7 +329,10 @@ an unknown file in `locks/` one `WARNING` line. Exit status:
   `locks/.sync-exclusive`, which only root can open: the tool or the
   management CLI), which holds each lock file briefly while it checks it,
   the dispatcher tries again every 50 ms for up to 2 s; past that, the error
-  names the sync and asks to wait for it.
+  names the sync and asks to wait for it. `/proc/locks` names the process
+  that took a lock, even after it exited while a child keeps it: if that pid
+  is reused by a running sync, the dispatcher waits up to 2 s for nothing
+  and names the wrong process (no other effect).
 - The instance lock is taken first, then the resource lock.
 
 ### Trust model
