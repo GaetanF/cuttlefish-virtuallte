@@ -872,8 +872,10 @@ bool AllStopped(const FleetGroup& group) {
 // Refreshes the farm of the stopped group of instance N (docs/farm.md,
 // "Refresh"). Stopped: cvd fleet says every instance of the group is
 // Stopped, no process of this user's runs for the instance (an unreadable
-// one counts as running: fail closed), and no program holds the farm (its
-// in-use file locks exclusively, which RefreshFarm requires).
+// one that could be a program of the group counts as running: fail closed;
+// one that cannot be by its name, such as sshd's session process, is a
+// note), and no program holds the farm (its in-use file locks
+// exclusively, which RefreshFarm requires).
 int RefreshGroup(const CliHost& host, const Io& io, int instance) {
   const std::string n = std::to_string(instance);
   auto group = FindGroup(host, instance);
@@ -889,7 +891,7 @@ int RefreshGroup(const CliHost& host, const Io& io, int instance) {
              "changes farm" + stop_fix);
     return kFailed;
   }
-  auto activity = CheckOwnInstanceActivity(host, instance);
+  auto activity = CheckOwnInstanceActivity(host, instance, group->farm);
   if (!activity) {
     io.Error("cannot tell whether instance " + n + " runs: " +
              activity.error() + stop_fix);
@@ -908,6 +910,16 @@ int RefreshGroup(const CliHost& host, const Io& io, int instance) {
                   : "instance " + n + " still runs (above)") +
              stop_fix);
     return kFailed;
+  }
+  if (!activity->unrelated.empty()) {
+    std::string listed;
+    for (const std::string& process : activity->unrelated) {
+      listed += (listed.empty() ? "" : ", ") + process;
+    }
+    io.Say("note: " + std::to_string(activity->unrelated.size()) +
+           " of this user's processes could not be read (" + listed +
+           "); none is named as a program of the group, and the farm's "
+           "in-use lock still guards the refresh");
   }
   auto farms_dir = farm::FarmsDirFromEnvironment();
   if (!farms_dir) {

@@ -1190,6 +1190,69 @@ TEST_F(CliTest, RefreshNeedsTheWholeGroupStopped) {
   EXPECT_EQ(Run({"refresh", "--group=other_3"}), kUsage);
 }
 
+// One of the user's own non-dumpable processes (its environ and exe
+// cannot be read; its comm and cmdline can): sshd's session process or
+// ssh-agent is a note, never a refusal; one that could be a program of the
+// group, by its comm, argv[0] or nothing at all, is still refused.
+TEST_F(CliTest, RefreshIgnoresUnrelatedUnreadableOwnProcesses) {
+  const std::string farm = Group(3);
+  const std::string official = Common() + "/bin/modem_simulator";
+  Copy(official, official + ".new");
+  fs::rename(official + ".new", official);
+  WriteFile(Fake() + "/fleet.json", FleetJson("virtuallte_3", 3, "Stopped"));
+  auto unreadable = [&](long pid, const std::string& comm,
+                        const std::string& cmdline) {
+    const std::string base = Proc() + "/" + std::to_string(pid);
+    MakeDir(base, 0755);
+    // This user's, by its real uid (a non-dumpable process's directory is
+    // root's); no environ: it cannot be read.
+    const std::string uid = std::to_string(geteuid());
+    WriteFile(base + "/status", "Name:\t" + comm + "\nUmask:\t0022\nUid:\t" +
+                                    uid + "\t" + uid + "\t" + uid + "\t" +
+                                    uid + "\n");
+    if (!comm.empty()) {
+      WriteFile(base + "/comm", comm + "\n");
+    }
+    if (!cmdline.empty()) {
+      WriteFile(base + "/cmdline", cmdline);
+    }
+    return base;
+  };
+  // A non-dumpable modem (named by its comm): refused.
+  std::string base = unreadable(4501, "modem_simulator", "");
+  EXPECT_EQ(Run({"refresh", "3"}), kFailed);
+  EXPECT_NE(Err().find("1 of this user's processes could not be read"),
+            std::string::npos)
+      << Err();
+  fs::remove_all(base);
+  // A longer name, cut to 15 characters in comm: refused.
+  base = unreadable(4506, "cvd_internal_st", "");
+  EXPECT_EQ(Run({"refresh", "3"}), kFailed);
+  fs::remove_all(base);
+  // A program started from the farm, whatever its name: refused.
+  base = unreadable(4502, "renamed",
+                    farm + "/bin/other" + std::string("\0--x\0", 5));
+  EXPECT_EQ(Run({"refresh", "3"}), kFailed);
+  fs::remove_all(base);
+  // Nothing identifies it: refused.
+  base = unreadable(4503, "", "");
+  EXPECT_EQ(Run({"refresh", "3"}), kFailed);
+  EXPECT_FALSE(farm::VerifyExistingFarm(host_.farm, farm));
+  fs::remove_all(base);
+  // sshd's session process and ssh-agent: a note, and refreshed.
+  unreadable(4504, "sshd-session",
+             std::string("sshd-session: alice@pts/0\0", 26));
+  unreadable(4505, "ssh-agent", std::string("/usr/bin/ssh-agent\0", 19));
+  EXPECT_EQ(Run({"refresh", "3"}), kOk) << Err();
+  EXPECT_NE(Out().find("note: 2 of this user's processes could not be read"),
+            std::string::npos)
+      << Out();
+  EXPECT_NE(Out().find("(sshd-session)"), std::string::npos) << Out();
+  EXPECT_NE(Out().find("refreshed the farm " + farm), std::string::npos)
+      << Out();
+  EXPECT_TRUE(farm::VerifyExistingFarm(host_.farm, farm));
+}
+
 TEST_F(CliTest, StartRefusesARelinkedDispatcher) {
   const std::string farm = Group(3);
   // What --host_substitutions=bin/webRTC leaves.

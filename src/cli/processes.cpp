@@ -28,6 +28,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #include "config/instance_env.h"
 #include "dispatch/files.h"
@@ -64,9 +65,38 @@ std::string Describe(long pid, const std::string& exe) {
   return "pid " + std::to_string(pid) + " (" + exe + ")";
 }
 
-tl::expected<InstanceActivity, std::string> LookOnce(const CliHost& host,
-                                                     int instance,
-                                                     bool own_only) {
+// What identifies a program of the group of `farm` (CheckOwnInstance-
+// Activity): the names of <farm>/bin's entries and cvd's, and the
+// directories its programs start from. No names (all may be) when
+// <farm>/bin cannot be listed.
+struct GroupPrograms {
+  std::vector<std::string> names;
+  std::vector<std::string> roots;
+};
+
+GroupPrograms ProgramsOf(const CliHost& host, const std::string& farm) {
+  GroupPrograms programs;
+  programs.roots = {farm, host.farm.common_dir, host.host.prefix};
+  DIR* bin = opendir((farm + "/bin").c_str());
+  if (bin == nullptr) {
+    return programs;
+  }
+  while (const dirent* entry = readdir(bin)) {
+    const std::string name = entry->d_name;
+    if (name != "." && name != "..") {
+      programs.names.push_back(name);
+    }
+  }
+  closedir(bin);
+  for (const char* name : {"cvd", "cvd_internal_start", "run_cvd",
+                           "modem_simulator", "webRTC"}) {
+    programs.names.push_back(name);
+  }
+  return programs;
+}
+
+tl::expected<InstanceActivity, std::string> LookOnce(
+    const CliHost& host, int instance, const GroupPrograms* own_only) {
   InstanceActivity activity;
   auto detected =
       dispatch::DetectNativeUnderActivation(host.host, instance, {});
@@ -113,7 +143,7 @@ tl::expected<InstanceActivity, std::string> LookOnce(const CliHost& host,
       continue;
     }
     const std::string base = host.host.proc_dir + "/" + std::string(name);
-    if (own_only) {
+    if (own_only != nullptr) {
       // The real uid (dispatch::ProcessUid): a non-dumpable process of this
       // user, whose /proc directory root owns, is still counted.
       const auto uid = dispatch::ProcessUid(base);
@@ -126,9 +156,19 @@ tl::expected<InstanceActivity, std::string> LookOnce(const CliHost& host,
     if (!value) {
       // An environment that cannot be read (too large, or not this user's)
       // could hide the instance: undetermined, unless the process is gone.
+      // As this user, one that cannot be a program of the group by its
+      // name (sshd's session, ssh-agent: non-dumpable) is only noted.
       struct stat st {};
       if (unreadable && lstat(base.c_str(), &st) == 0) {
-        ++activity.undetermined;
+        std::string label;
+        if (own_only == nullptr ||
+            dispatch::MayBeProgram(base, own_only->names, own_only->roots,
+                                   &label)) {
+          ++activity.undetermined;
+        } else {
+          activity.unrelated.push_back("pid " + std::string(name) + " (" +
+                                       label + ")");
+        }
       }
       continue;
     }
@@ -154,8 +194,8 @@ tl::expected<InstanceActivity, std::string> LookOnce(const CliHost& host,
   return activity;
 }
 
-tl::expected<InstanceActivity, std::string> Look(const CliHost& host,
-                                                 int instance, bool own_only) {
+tl::expected<InstanceActivity, std::string> Look(
+    const CliHost& host, int instance, const GroupPrograms* own_only) {
   for (int attempt = 0;; ++attempt) {
     auto activity = LookOnce(host, instance, own_only);
     if (!activity || activity->undetermined == 0 ||
@@ -170,12 +210,13 @@ tl::expected<InstanceActivity, std::string> Look(const CliHost& host,
 
 tl::expected<InstanceActivity, std::string> CheckInstanceActivity(
     const CliHost& host, int instance) {
-  return Look(host, instance, /*own_only=*/false);
+  return Look(host, instance, /*own_only=*/nullptr);
 }
 
 tl::expected<InstanceActivity, std::string> CheckOwnInstanceActivity(
-    const CliHost& host, int instance) {
-  return Look(host, instance, /*own_only=*/true);
+    const CliHost& host, int instance, const std::string& farm) {
+  const GroupPrograms programs = ProgramsOf(host, farm);
+  return Look(host, instance, &programs);
 }
 
 }  // namespace cuttlefish::cli

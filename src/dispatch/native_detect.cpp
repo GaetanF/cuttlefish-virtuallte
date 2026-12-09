@@ -24,6 +24,7 @@
 #include <cerrno>
 #include <cstring>
 #include <exception>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -123,6 +124,41 @@ std::optional<uid_t> ProcessUid(const std::string& base) {
   return st.st_uid;
 }
 
+bool MayBeProgram(const std::string& base,
+                  const std::vector<std::string>& names,
+                  const std::vector<std::string>& roots, std::string* label) {
+  constexpr size_t kCommLength = 15;  // TASK_COMM_LEN - 1
+  auto comm = ReadSmallFile(base + "/comm", 4096);
+  if (comm && !comm->empty() && comm->back() == '\n') {
+    comm->pop_back();
+  }
+  auto cmdline = ReadSmallFile(base + "/cmdline", 64 * 1024);
+  std::string argv0;
+  if (cmdline) {
+    argv0 = cmdline->substr(0, cmdline->find('\0'));
+  }
+  *label = comm && !comm->empty() ? *comm : argv0;
+  if ((!comm || comm->empty()) && argv0.empty()) {
+    return true;  // nothing identifies it
+  }
+  if (names.empty()) {
+    return true;
+  }
+  const std::string last = argv0.substr(argv0.rfind('/') + 1);
+  for (const std::string& name : names) {
+    if ((comm && !comm->empty() && *comm == name.substr(0, kCommLength)) ||
+        last == name) {
+      return true;
+    }
+  }
+  for (const std::string& root : roots) {
+    if (!root.empty() && argv0.compare(0, root.size() + 1, root + "/") == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 tl::expected<NativeDetection, std::string> DetectNativeUnderActivation(
     const Host& host, int instance,
     const std::vector<std::string>& official_roots) {
@@ -147,6 +183,8 @@ tl::expected<NativeDetection, std::string> DetectNativeUnderActivation(
                                                        : path;
   };
   const std::string prefix = resolved_prefix(host.prefix);
+  std::vector<std::string> searched = roots;
+  searched.push_back(prefix);
 
   DIR* dir = opendir(host.proc_dir.c_str());
   if (dir == nullptr) {
@@ -173,7 +211,14 @@ tl::expected<NativeDetection, std::string> DetectNativeUnderActivation(
       // Gone since the listing, or a kernel thread (no exe): not one of
       // ours. Any other failure (another user's process: EACCES) could be
       // the instance's: it is counted, as an unreadable environ is.
-      if (errno != ENOENT) {
+      // As a user, one of the user's own non-dumpable processes (sshd's
+      // session, ssh-agent) is skipped when its name is not a watched one.
+      const int error = errno;
+      std::string label;
+      if (error != ENOENT &&
+          (geteuid() == 0 ||
+           MayBeProgram(base, {std::begin(kWatched), std::end(kWatched)},
+                        searched, &label))) {
         ++found.undetermined;
       }
       continue;

@@ -539,11 +539,34 @@ check "a raw start of the stopped group on the stale farm fails (exit $status)" 
   test "$status" -ne 0 -a "$status" -ne 124
 check "... naming cvd-virtuallte refresh" \
   grep -q 'cvd-virtuallte refresh' /out/raw-start-stale.log
+# alice's own non-dumpable processes, as sshd's session process or
+# ssh-agent are: a program she cannot read runs non-dumpable, its /proc
+# entry root's, its environment unreadable to her.
+mkdir -p /opt/cfvl-nd
+install -o root -g root -m 0111 /bin/sleep /opt/cfvl-nd/cfvl-agent
+install -o root -g root -m 0111 /bin/sleep /opt/cfvl-nd/modem_simulator
+setpriv --reuid=alice --regid=alice --init-groups /opt/cfvl-nd/modem_simulator 600 &
+nd_modem=$!
+setpriv --reuid=alice --regid=alice --init-groups /opt/cfvl-nd/cfvl-agent 600 &
+nd_agent=$!
+sleep 0.5
+check "alice's non-dumpable processes cannot be read by her (pids $nd_modem $nd_agent)" \
+  bash -c "! runuser -u alice -- cat /proc/$nd_modem/environ >/dev/null 2>&1 && ! runuser -u alice -- cat /proc/$nd_agent/environ >/dev/null 2>&1 && test \"\$(stat -c %U /proc/$nd_agent)\" = root"
+as_alice cvd-virtuallte refresh 3 > /out/refresh-nd-modem.log 2>&1
+status=$?
+cat /out/refresh-nd-modem.log | cut -c1-300
+check "refresh is refused while one named modem_simulator cannot be read (exit $status)" \
+  bash -c "test $status = 1 && grep -q 'could not be read' /out/refresh-nd-modem.log"
+kill "$nd_modem"; wait "$nd_modem" 2>/dev/null
 as_alice cvd-virtuallte refresh 3 > /out/refresh-stopped.log 2>&1
 status=$?
 cat /out/refresh-stopped.log
 check "cvd-virtuallte refresh 3 refreshes the stopped group's farm (exit $status)" \
   bash -c "test $status = 0 && grep -q 'refreshed the farm $farm of group virtuallte_3' /out/refresh-stopped.log"
+check "... with only a note for alice's unrelated non-dumpable process" \
+  grep -q "note: 1 of this user's processes could not be read (pid $nd_agent (cfvl-agent))" /out/refresh-stopped.log
+kill "$nd_agent"; wait "$nd_agent" 2>/dev/null
+rm -rf /opt/cfvl-nd
 check "... at the same path, which the group still links" \
   test "$(readlink -f "$group_dir/artifacts/host_tools")" = "$farm"
 check "... and which verifies" as_alice cuttlefish-virtuallte-farm verify "$farm"

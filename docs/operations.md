@@ -382,8 +382,9 @@ those `cvd-virtuallte` sets itself (`--enable_audio`,
 
 `refresh` refuses unless the whole group is stopped: `cvd fleet` shows
 every instance `Stopped`, no process of this user runs for the instance
-(one that cannot be read counts as running), and no program holds the
-farm.
+(one that cannot be read counts as running when its name could be a
+program of the group; sshd's session process, ssh-agent or gpg-agent is
+only noted), and no program holds the farm.
 
 What the package's maintainer scripts do on install, upgrade, removal and
 purge, with instances running, is in [packaging.md](packaging.md).

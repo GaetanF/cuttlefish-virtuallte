@@ -75,6 +75,18 @@ struct NativeDetection {
 // owner; nullopt when it is gone.
 std::optional<uid_t> ProcessUid(const std::string& base);
 
+// Whether the process whose /proc directory is `base`, and whose exe or
+// environ cannot be read (a non-dumpable process: sshd's session process,
+// ssh-agent, gpg-agent, a sudo), could be one of the programs `names`: its
+// comm (the executed file's name, cut to 15 characters) or the last path
+// component of its argv[0] is one of them, or its argv[0] starts with one
+// of `roots`. comm and cmdline are readable for every process. Fails
+// closed: true when neither can be read, or when `names` is empty. *label
+// receives what identifies it (its comm), for messages.
+bool MayBeProgram(const std::string& base,
+                  const std::vector<std::string>& names,
+                  const std::vector<std::string>& roots, std::string* label);
+
 // Scans <proc_dir>/<pid>/exe and environ, and host.proc_locks for the
 // holders of <run_dir>/locks/instance-<N>.{modem,webrtc}. `official_roots`
 // are the directories whose bin/ holds the official programs (a farm's

@@ -303,9 +303,15 @@ requires all of:
 - `cvd fleet` shows every instance of the group `Stopped`;
 - no process of this user has `CUTTLEFISH_INSTANCE=<N>` (run_cvd, the
   modem, webRTC, crosvm, a start in flight), and no instance lock of N is
-  held; a process of this user that cannot be read counts as running
-  (fail closed). Other users' processes cannot be read by a user and
-  cannot be in this user's group: they are not counted;
+  held. A process of this user whose environment cannot be read (a
+  non-dumpable one) counts as running (fail closed) when it could be a
+  program of the group: its name (`comm`, or argv[0]'s last component) is
+  that of an entry of the farm's `bin/`, `cvd` or a watched program, or its
+  argv[0] is under the farm, the installation or cuttlefish-common, or
+  neither can be read. Any other (sshd's session process, ssh-agent,
+  gpg-agent, a `sudo`) is only noted: the in-use lock below still guards
+  the programs the dispatchers started. Other users' processes cannot be
+  read by a user and cannot be in this user's group: they are not counted;
 - the farm's in-use file locks exclusively (`LOCK_EX|LOCK_NB`, retried
   every 100 ms for up to 3 s, for programs of a group just stopped that are
   still exiting): no dispatcher-started program holds it.
@@ -644,8 +650,12 @@ starts, and every group on that farm shares it. Three checks find it.
 
      The official root is the farm's `official_root` (`--farm`), else
      `/usr/lib/cuttlefish-common`;
-   - processes whose `exe` cannot be read (another user's, or gone) are
-     skipped. Watched processes whose environment cannot be read (gone
+   - processes that are gone, or kernel threads, are skipped. As a user,
+     other users' processes are skipped too, and one of this user's whose
+     `exe` cannot be read (a non-dumpable one: sshd's session process,
+     ssh-agent) is undetermined only when its `comm` or argv[0] names a
+     watched program, or neither can be read; as root, any `exe` that
+     cannot be read is undetermined. Watched processes whose environment cannot be read (gone
      meanwhile, or another user's under root) are counted as
      **undetermined**: "undetermined (K processes unreadable)" in the
      message, never a reason to report native. A native instance hidden

@@ -33,6 +33,11 @@ struct InstanceActivity {
   // Processes whose instance could not be read, after host.settle_tries
   // looks: the instance cannot be proven stopped.
   int undetermined = 0;
+  // CheckOwnInstanceActivity only: this user's processes that could not be
+  // read but cannot be a program of the group by their name (sshd's
+  // session process, ssh-agent, gpg-agent, sudo: non-dumpable), as
+  // "pid N (comm)". Not counted in undetermined; shown as a note.
+  std::vector<std::string> unrelated;
 };
 
 // Reads, never locks:
@@ -45,12 +50,15 @@ struct InstanceActivity {
 tl::expected<InstanceActivity, std::string> CheckInstanceActivity(
     const CliHost& host, int instance);
 
-// The same, for a user about to refresh the farm of their own stopped
-// group (cvd-virtuallte refresh): only this user's processes can belong to
-// the group, so another user's process that cannot be read is not counted
-// (a user can read none of them); one of this user's that cannot be read
-// still is.
+// The same, for a user about to refresh the farm `farm` of their own
+// stopped group (cvd-virtuallte refresh): only this user's processes can
+// belong to the group, so another user's process that cannot be read is
+// not counted (a user can read none of them). One of this user's that
+// cannot be read is counted when it could be a program of the group
+// (dispatch::MayBeProgram: named as an entry of <farm>/bin, cvd, or
+// started from the farm, the installation or cuttlefish-common; any, when
+// <farm>/bin cannot be listed), and is listed in `unrelated` otherwise.
 tl::expected<InstanceActivity, std::string> CheckOwnInstanceActivity(
-    const CliHost& host, int instance);
+    const CliHost& host, int instance, const std::string& farm);
 
 }  // namespace cuttlefish::cli
