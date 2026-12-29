@@ -23,8 +23,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -40,10 +42,10 @@ namespace {
 constexpr size_t kMaxKeyLength = 160;
 // Attempts at a lock file the sync tool keeps replacing.
 constexpr int kLockAttempts = 8;
-// How long a lock the sync tool holds (it holds each briefly) is waited for,
-// and how often it is tried meanwhile.
-constexpr int kSyncWaitMs = 2000;
-constexpr int kSyncPollMs = 50;
+// How long a held lock is tried again in all, from the first time it is found
+// held (the sync tool holds each briefly), and how often.
+constexpr std::chrono::milliseconds kSyncWait{2000};
+constexpr std::chrono::milliseconds kSyncPoll{50};
 // An instance lock holds a SHA-256 in hex and a newline.
 constexpr size_t kMaxLockContent = 128;
 
@@ -210,7 +212,10 @@ tl::expected<HeldLock, std::string> AcquireLock(const Host& host,
                                                 const std::string& what,
                                                 const std::string& activation) {
   const std::string path = locks_dir + "/" + name;
-  int waited_ms = 0;
+  using Clock = std::chrono::steady_clock;
+  std::optional<Clock::time_point> deadline;
+  // The holder found by the last try, when it was not a sync.
+  std::optional<long> last_holder;
   for (int attempt = 0; attempt < kLockAttempts; ++attempt) {
     const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NOCTTY);
     if (fd < 0) {
@@ -250,20 +255,35 @@ tl::expected<HeldLock, std::string> AcquireLock(const Host& host,
     if (locked != 0) {
       close(fd);
       if (lock_error == EWOULDBLOCK) {
+        if (!deadline) {
+          deadline = Clock::now() + kSyncWait;
+        }
         const auto pid = LockHolder(host, st.st_dev, st.st_ino);
-        if (pid && *pid > 0 && IsSync(host, locks_dir, *pid)) {
-          // The sync holds each lock file briefly, while it checks it.
-          if (waited_ms < kSyncWaitMs) {
-            const struct timespec pause = {0, kSyncPollMs * 1000 * 1000};
-            nanosleep(&pause, nullptr);
-            waited_ms += kSyncPollMs;
-            --attempt;
-            continue;
-          }
+        const bool sync = pid && *pid > 0 && IsSync(host, locks_dir, *pid);
+        // Reading host.proc_locks takes a while (tens of milliseconds for
+        // /proc/locks), and the lock may be released meanwhile: then no
+        // holder is listed, or a sync that ended no longer holds its mutex.
+        // So only a holder found twice in a row, not a sync, is another
+        // user at once; anything else is tried again until the deadline.
+        // Only the flock above ever takes the lock.
+        const bool confirmed = !sync && pid && pid == last_holder;
+        const auto left = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            *deadline - Clock::now());
+        if (!confirmed && left.count() > 0) {
+          last_holder = sync ? std::nullopt : pid;
+          const auto pause_ns =
+              std::min<std::chrono::nanoseconds>(left, kSyncPoll).count();
+          const struct timespec pause = {0, static_cast<long>(pause_ns)};
+          nanosleep(&pause, nullptr);
+          --attempt;
+          continue;
+        }
+        if (sync) {
           return tl::unexpected(
               "the lock " + path + " for " + what + " has been held by a " +
               kSyncToolName + " run (process " + std::to_string(*pid) +
-              ") for " + std::to_string(kSyncWaitMs / 1000) + " s. Fix: wait "
+              ") for " + std::to_string(kSyncWait.count() / 1000) +
+              " s. Fix: wait "
               "for it to finish, then start the instance again");
         }
         return tl::unexpected(

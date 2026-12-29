@@ -20,7 +20,10 @@
 // checks the same with root's real owners.
 
 #include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
 #include <sys/file.h>
+#include <sys/inotify.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -28,6 +31,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -732,6 +736,140 @@ TEST_F(LocksTest, HolderFromTheFlockTable) {
   EXPECT_EQ(LockHolder(host_, makedev(0, 0x2a), 99), std::nullopt);
   host_.proc_locks = dir_.path() + "/missing";
   EXPECT_EQ(LockHolder(host_, st.st_dev, st.st_ino), -1);
+}
+
+// The lock changing hands while the dispatcher reads the flock table. No
+// timing: reading the table (host_.proc_locks, a file here) raises an inotify
+// event, whose signal the kernel delivers to the reading thread before its
+// read() returns to it. The handler then releases the lock, or replaces the
+// table, always after the flock has failed and before the holder is known.
+int g_release_fd = -1;
+const char* g_next_table = nullptr;
+const char* g_table = nullptr;
+volatile sig_atomic_t g_reads = 0;
+
+void OnTableRead(int) {
+  const int error = errno;
+  if (g_reads == 0) {
+    if (g_release_fd >= 0) flock(g_release_fd, LOCK_UN);
+    if (g_next_table != nullptr) rename(g_next_table, g_table);
+  }
+  g_reads = g_reads + 1;
+  errno = error;
+}
+
+class LockRaceTest : public LocksTest {
+ protected:
+  LockRaceTest() {
+    Activate(1, "A", "audio_device=hw:2,0");
+    EXPECT_TRUE(Sync().problems.empty());
+    table_ = dir_.path() + "/locks-table";
+    next_ = dir_.path() + "/locks-table.next";
+    host_.proc_locks = table_;
+    fd_ = Hold("instance-1.modem");
+    g_release_fd = -1;
+    g_next_table = nullptr;
+    g_table = table_.c_str();
+    g_reads = 0;
+  }
+  ~LockRaceTest() override {
+    if (inotify_ >= 0) {
+      close(inotify_);
+      signal(SIGUSR1, SIG_DFL);
+    }
+    close(fd_);
+  }
+
+  // A table that names `pid` as the holder of the modem's lock.
+  std::string HeldBy(long pid) {
+    struct stat st {};
+    EXPECT_EQ(stat(Lock("instance-1.modem").c_str(), &st), 0);
+    char line[128];
+    snprintf(line, sizeof(line),
+             "1: FLOCK  ADVISORY  WRITE %ld %02x:%02x:%llu 0 EOF\n", pid,
+             major(st.st_dev), minor(st.st_dev),
+             static_cast<unsigned long long>(st.st_ino));
+    return line;
+  }
+
+  void WatchTable() {
+    struct sigaction action {};
+    action.sa_handler = OnTableRead;
+    action.sa_flags = SA_RESTART;
+    ASSERT_EQ(sigaction(SIGUSR1, &action, nullptr), 0);
+    inotify_ = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+    ASSERT_GE(inotify_, 0);
+    const struct f_owner_ex owner = {F_OWNER_TID, gettid()};
+    ASSERT_EQ(fcntl(inotify_, F_SETOWN_EX, &owner), 0);
+    ASSERT_EQ(fcntl(inotify_, F_SETSIG, SIGUSR1), 0);
+    ASSERT_EQ(fcntl(inotify_, F_SETFL, O_ASYNC | O_NONBLOCK), 0);
+    ASSERT_GE(inotify_add_watch(inotify_, table_.c_str(), IN_ACCESS), 0);
+  }
+
+  tl::expected<HeldLock, std::string> Acquire() {
+    return AcquireLock(host_, getegid(), Locks(), "instance-1.modem",
+                       "the modem of instance 1", "f.conf");
+  }
+
+  // The lock is really held through `lock`: no one else can take it.
+  void ExpectTaken(const tl::expected<HeldLock, std::string>& lock) {
+    ASSERT_TRUE(lock) << lock.error();
+    EXPECT_EQ(lock->content, Sha(1) + "\n");
+    EXPECT_NE(flock(fd_, LOCK_EX | LOCK_NB), 0);
+    close(lock->fd);
+  }
+
+  std::string table_;
+  std::string next_;
+  int fd_ = -1;
+  int inotify_ = -1;
+};
+
+TEST_F(LockRaceTest, ReleasedBeforeTheTableIsReadIsTakenOnTheNextTry) {
+  WriteFile(table_, "1: POSIX  ADVISORY  WRITE 11 00:2a:99 0 EOF\n");
+  g_release_fd = fd_;
+  WatchTable();
+  auto lock = Acquire();
+  EXPECT_GT(g_reads, 0);
+  ExpectTaken(lock);
+}
+
+TEST_F(LockRaceTest, SyncEndingBetweenTheTwoReadsIsNotAnotherUser) {
+  // The table still names the sync as the holder, but no longer its mutex.
+  WriteFile(table_, HeldBy(4242));
+  g_release_fd = fd_;
+  WatchTable();
+  auto lock = Acquire();
+  EXPECT_GT(g_reads, 0);
+  ExpectTaken(lock);
+}
+
+TEST_F(LockRaceTest, TakenByAnotherInstanceMeanwhileIsRefused) {
+  // Nobody at the first look, then another process: the lock stays held.
+  WriteFile(table_, "1: POSIX  ADVISORY  WRITE 11 00:2a:99 0 EOF\n");
+  WriteFile(next_, HeldBy(4242));
+  g_next_table = next_.c_str();
+  WatchTable();
+  auto lock = Acquire();
+  EXPECT_GT(g_reads, 0);
+  ASSERT_FALSE(lock);
+  EXPECT_NE(lock.error().find("is already in use by process 4242"),
+            std::string::npos)
+      << lock.error();
+}
+
+TEST_F(LockRaceTest, HeldWithNoHolderListedIsRefusedWithinTheWait) {
+  // A lock that stays held is never taken, whatever the table says, and the
+  // tries stop at the sync's wait (2 s).
+  WriteFile(table_, "1: POSIX  ADVISORY  WRITE 11 00:2a:99 0 EOF\n");
+  const auto start = std::chrono::steady_clock::now();
+  auto lock = Acquire();
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  ASSERT_FALSE(lock);
+  EXPECT_NE(lock.error().find("is already in use (lock "), std::string::npos)
+      << lock.error();
+  EXPECT_GE(elapsed, std::chrono::milliseconds(2000));
+  EXPECT_LT(elapsed, std::chrono::milliseconds(3000));
 }
 
 // ------------------------------------------------------------ Records

@@ -83,8 +83,10 @@ struct HeldLock {
 // following a link and WITHOUT close-on-exec (the executed program keeps the
 // lock until it exits), then flock(LOCK_EX | LOCK_NB), then checked to be
 // still the file at that path (a replacement by the sync tool is retried a
-// few times). A missing lock file, one that is not as the sync tool makes
-// it, or a held one is an error naming `what` and `activation`.
+// few times). A held lock is tried again, for 2 s at most, while a sync holds
+// it or no holder is found (it was released during the lookup). A missing
+// lock file, one that is not as the sync tool makes it, or one another
+// process holds is an error naming `what` and `activation`.
 tl::expected<HeldLock, std::string> AcquireLock(const Host& host,
                                                 gid_t group,
                                                 const std::string& locks_dir,
