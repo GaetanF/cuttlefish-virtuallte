@@ -262,3 +262,123 @@ stable channel has no 1.58 or 1.59 build). **Not supported.** Differences:
 Supporting 1.59 would take a package built from v1.59.3 (its webRTC patched
 again, the vendored run_cvd sources and manifest updated, the Depends range
 moved), then qualification.
+
+## VirtualLTE: the interface between the two packages
+
+The modem and its Cuttlefish integration are two packages:
+
+- **`virtuallte`** is the modem: the UE and its whole mobile stack (NAS,
+  IMS, voice, SMS, the USIM and its state), seen by the host as a USB
+  CDC-MBIM modem. Its daemon, `/usr/sbin/virtuallte`, is started by the
+  administrator (`virtuallte@<instance>.service`).
+- **`cuttlefish-virtuallte`** is the Cuttlefish side only. Its
+  `modem_simulator` is *Cuttlefish's* modem simulator (v1.57.15) with an
+  MBIM backend: it translates the AT commands of Android's RIL into MBIM
+  requests to that modem. Its `webRTC` is Cuttlefish's frontend, patched to
+  carry the modem's call audio.
+
+This package holds no VirtualLTE source and no VirtualLTE binary, starts no
+VirtualLTE daemon, and has no SIM or USIM data of its own: in MBIM mode the
+SIM identity comes from the modem (`src/modem/doc/external_modem.md`, §5).
+The modem that runs is the installed `virtuallte` package's. Where these
+documents say "our modem", they mean this package's `modem_simulator`.
+
+The `modem_simulator` and `webRTC` cannot move into `virtuallte`: they are
+built for the arguments and the instance configuration of one Cuttlefish
+line (above).
+
+### What this package relies on
+
+| What | Value | Where VirtualLTE sets it | Used here by |
+|---|---|---|---|
+| MBIM control channel | a `cdc-wdm` node of the host's `cdc_mbim` driver | its USB function | `modem_simulator` (libmbim) |
+| Voice service | UUID `4c0a7e3d-5b61-4f0e-9d2a-6b8f13c5e9a1`, CIDs 1–7, contract version `1` | `src/mbim_frontend/mbim_protocol.c`, `mbim_voice.c` | `src/modem/mbim_voice_codec.cpp`, `mbim_backend.cpp` |
+| Call audio, socket | `SOCK_SEQPACKET`, 16-byte header, PCM S16LE mono 8 or 16 kHz, 20 ms | `[voice] audio_socket=`, `audio_socket_mode=` (default `0660`, group `virtuallte`) | `webRTC` (`modem_audio_bridge.cpp`), `--audio-socket` |
+| Call audio, ALSA | the USB sound card of the same USB device | its USB Audio function | `webRTC`, `--audio-device`; the webRTC dispatcher's pairing check |
+| USB vendor id | `2c7c` | `[usb] vid=` (default) | the udev rule |
+| USB product id | `0800` | `[usb] pid=` (default) | the udev rule |
+| USB product string | `Virtual MBIM Modem` | fixed (`src/usb/usb_profile.c`) | the udev rule; the sound card's ALSA id (`Modem`) |
+| USB `bcdDevice` | `0100` | fixed (`src/usb/usb_profile.c`) | the udev rule |
+| USB serial | the UE's `[device] serial=` (default `deadbeef0001`), made of `A-Z a-z 0-9 . _ -` | `ue.conf` | the udev rule: `/dev/cuttlefish-virtuallte/<serial>` |
+| System group | `virtuallte` | its package (sysusers) | the user of an instance with `--audio-socket` |
+
+The voice service and the audio packets are the frozen contract
+`src/modem/doc/virtuallte_voice_contract.md` (v1). Its sentence "VirtualLTE
+implements neither the voice service nor the audio transport yet" dates
+from the freeze, and an editorial note there says so: VirtualLTE 0.3.0 and
+its NR6 candidate implement both. The USB
+identifiers are part of the interface as well: the udev rule
+(`packaging/udev/72-cuttlefish-virtuallte.rules`) matches on all of vendor
+id, product id, product string and `bcdDevice`, so a VirtualLTE that changes
+any of them is no longer given its link, its group or the ModemManager
+exclusion. A UE configured with another `vid`/`pid` needs a local rule
+([operations.md](operations.md), "The modem's device").
+
+The call audio state channel ([call-audio-state.md](call-audio-state.md))
+is not part of this interface: it runs between this package's
+`modem_simulator` and `webRTC`, and VirtualLTE never sees it.
+
+### How the interface is checked
+
+- **At installation:** `Depends: virtuallte (>= 0.3.0~)`. A version alone
+  does not state the contract, and there is no upper bound.
+- **At run time:** the modem queries `CAPABILITIES` of the voice service
+  and reports voice unsupported unless the version is `1` (contract, §1).
+  This check stays, whatever the packages declare. Nothing else is checked:
+  the dispatchers read the `cuttlefish-base` version, never `virtuallte`'s.
+- **Decided, not yet in either package:** `virtuallte` will declare
+  `Provides: virtuallte-voice-contract-1`, and this package will add
+  `virtuallte-voice-contract-1` to its `Depends`, next to `virtuallte`. A
+  VirtualLTE of another contract version is then refused at installation.
+  `virtuallte` must provide it first: until a released `virtuallte` does,
+  this package must not depend on it (it would not install). Neither
+  package is rebuilt for this alone; it goes into each one's next build.
+
+`virtuallte_version` in a farm's `farm.json` is the version of
+**cuttlefish-virtuallte** that made the farm, not VirtualLTE's
+([farm.md](farm.md), "farm.json"). The key keeps its name: renaming it
+would change the format and break the rollback. VirtualLTE's version is in
+no farm and no fingerprint, so upgrading `virtuallte` makes no farm stale
+([operations.md](operations.md), "Upgrades").
+
+### Checked against VirtualLTE 0.3.1~nr6.1
+
+On 2026-12-29, VirtualLTE's own `tools/check-cuttlefish-contract.sh`, at
+commit `7d72e0a` (`integration/nr6-candidate`, the source of
+`virtuallte_0.3.1~nr6.1`), was run against this repository's (commit
+`da9f64a`) `src/modem/mbim_voice_codec.{h,cpp}`, `src/modem/mbim_backend.h` and the
+`modem_audio_bridge.{h,cpp}` of `patches/webrtc/0002`, laid out as an
+android-cuttlefish tree. It compiles both sides together and compares bytes
+in both directions. Result: **OK** (voice codec, CALL_LIST bytes, DTMF
+digits, audio packets), on macOS arm64 without libmbim, and in a
+`debian:bookworm` amd64 container with libmbim-glib 1.28.2 (`DEVICE_SERVICES`,
+`COMMAND_DONE`, the error status and the CALL_LIST indication parsed as the
+modem does).
+
+- The script as committed at `7d72e0a` does not link: its source list lacks
+  `mbim_frontend/mbim_subscriptions.c`. It was run from a copy with that
+  file added; VirtualLTE's tree was not changed. **Open defect on
+  VirtualLTE's side:** to correct in a commit of its own on the branch of
+  the USIM automation, not on the frozen NR6 candidate.
+- Between VirtualLTE 0.3.0 (`628bf23`) and `7d72e0a`, the voice service
+  (`mbim_voice.c`) differs in one place: `DIAL` of a supplementary-service
+  string that carries a PIN, PUK or password is refused with
+  `NO_DEVICE_SUPPORT`, a status of the contract (`+CME ERROR: 4`), and
+  dialled numbers are redacted in its log. `mbim_voice.h`,
+  `mbim_protocol.c` (the service UUID), `src/voice/`, `src/usb/`,
+  `src/uac/` and `tests/usb_descriptors_golden.h` are unchanged, so the
+  USB identifiers of the table above are the same. `0.3.1~nr6.1` satisfies
+  `virtuallte (>= 0.3.0~)`.
+- **Not covered by the script:** the other MBIM services the modem uses
+  (SIM, registration, radio, data, SMS), whose VirtualLTE side changed
+  between the two commits (`mbim_handlers.c`, `mbim_wire.c`); and call
+  audio on the USB sound card (`--audio-device`), which has no packet
+  format of its own to compare. Both are qualified by the NR6 trials on
+  Android, not by another review of the sources.
+- `0.3.1~nr6.1` has the durable USIM state. It changes nothing on the wire,
+  but a UE upgraded from 0.3.0 does not register until its USIM is set up
+  (VirtualLTE's `docs/upgrade.md`); Android then shows a modem without
+  service ([operations.md](operations.md), "Upgrading VirtualLTE alone").
+- This is a source-level check of the wire format. It is not a call on a
+  host: an Android call through `virtuallte_0.3.1~nr6.1` and this package's
+  binaries is part of the NR6 qualification.

@@ -16,6 +16,12 @@ VirtualLTE implements neither the voice service nor the audio transport yet.
 Until it does, every call operation made through MBIM fails with
 `+CME ERROR: 4`. No call is ever simulated.
 
+> Editorial note (2026-12-29), not a change of contract v1: the paragraph
+> above describes the day of the freeze and is obsolete. VirtualLTE 0.3.0
+> and its NR6 candidate (0.3.1~nr6.1) implement the voice service and the
+> audio transport. Every interface and normative behaviour of this document
+> is unchanged.
+
 MBIM defines no call control: the standard services cover data, SMS, USSD and
 phonebook only, and libmbim's `ms-voice-extensions` carries only NITZ. Call
 control therefore uses a vendor service, carried in ordinary MBIM COMMAND,

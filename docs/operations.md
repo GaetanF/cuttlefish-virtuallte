@@ -378,6 +378,12 @@ those `cvd-virtuallte` sets itself (`--enable_audio`,
 - **cuttlefish-virtuallte** upgraded: the same, since farms carry the
   add-on's version. The activation files stay; the package's postinst runs
   the sync.
+- **virtuallte** upgraded alone, or its UE restarted: no farm is stale
+  (VirtualLTE's version is in no fingerprint) and nothing is refreshed. But
+  the UE's restart removes and recreates its USB device, and the modem's
+  MBIM backend does not reconnect: a group left running keeps a modem whose
+  AT commands fail until the group restarts. So stop the group first, and
+  start it after the UE is back ("Upgrading VirtualLTE alone", below).
 - **A new host package** (`cvd fetch` again): recreate the group with the
   new `--host-tools` (its data is deleted). A refresh plans from the host
   package the farm records, so fetching again into the same directory
@@ -394,6 +400,58 @@ only noted), and no program holds the farm.
 
 What the package's maintainer scripts do on install, upgrade, removal and
 purge, with instances running, is in [packaging.md](packaging.md).
+
+### Upgrading VirtualLTE alone
+
+For each UE, with `<N>` the Cuttlefish instance activated on it and `<ue>`
+its VirtualLTE instance (`/etc/virtuallte/<ue>.conf`):
+
+1. The instance's user stops the group, as a whole:
+
+   ```
+   cvd-virtuallte stop <N>
+   ```
+
+2. The administrator stops the UE, installs the package and starts the UE
+   (VirtualLTE's package starts and restarts no unit by itself):
+
+   ```
+   systemctl stop virtuallte@<ue>
+   apt-get install -y ./virtuallte_<new version>_<arch>.deb
+   systemctl start virtuallte@<ue>
+   ```
+
+   Follow VirtualLTE's own upgrade notes before the start: from the version
+   with the durable USIM state on (0.3.1~nr6.1 has it), a UE whose USIM is
+   not set up
+   (`vlte usim setup-host`, then `migrate` or `provision`) starts but does
+   not register, which Android shows as a modem without service.
+3. The administrator checks that the modem is back under the same serial,
+   and the activations:
+
+   ```
+   ls -l /dev/cuttlefish-virtuallte/
+   cvd-virtuallte check
+   ```
+
+4. The user starts the group:
+
+   ```
+   cvd-virtuallte start <N>
+   ```
+
+The group keeps its disks and its userdata: `stop` and `start` delete
+nothing, and no farm is refreshed (the farm is not stale). Do not use
+`remove`, `powerwash` or `cvd rm`, which delete data. The activation file
+does not change, as long as the UE keeps its `[device] serial=` and, with
+`--audio-socket`, its `[voice] audio_socket=`. Nothing of
+cuttlefish-virtuallte is reinstalled or rebuilt.
+
+A group that was left running through the UE's restart is not damaged: stop
+it and start it the same way. With `--audio-socket` alone the frontend
+would reconnect, but the modem does not.
+
+Not yet run on a host with a real KVM boot.
 
 ## Troubleshooting
 

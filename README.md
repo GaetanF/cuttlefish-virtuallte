@@ -3,6 +3,12 @@
 An add-on for Cuttlefish (pinned to v1.57.15) that runs a Cuttlefish guest on a
 real LTE modem exposed through MBIM, instead of the simulated modem.
 
+The modem itself is not here. It is VirtualLTE, the separate `virtuallte`
+Debian package this one depends on: the UE, its mobile stack and its USIM.
+This repository holds the Cuttlefish side only, and no VirtualLTE source or
+binary (`docs/compatibility.md`, "VirtualLTE: the interface between the two
+packages").
+
 ## Purpose
 
 - `modem-mbim`: the Cuttlefish modem simulator, with an MBIM backend that drives
@@ -16,7 +22,7 @@ real LTE modem exposed through MBIM, instead of the simulated modem.
 
 | Path | Content |
 |---|---|
-| `src/modem/` | modem_simulator imported from the validated VirtualLTE branch |
+| `src/modem/` | Cuttlefish's modem_simulator (v1.57.15) with its MBIM backend, imported from the validated branch of the android-cuttlefish fork (`UPSTREAM.md`); a client of the VirtualLTE modem, not the modem |
 | `src/cuttlefish/` | our own headers that the modem includes under upstream paths |
 | `src/config/` | reader of the Cuttlefish instance configuration used by the modem, and the instance number rules shared with the dispatchers |
 | `src/dispatch/` | the dispatchers, activation files, locks and compatibility checks (`docs/activation.md`) |

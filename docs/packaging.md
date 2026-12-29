@@ -128,7 +128,10 @@ amd64 is built on the native amd64 build host, after its webRTC
   (or `dist-upgrade`) may instead remove `cuttlefish-virtuallte` to reach
   Cuttlefish 1.58. To prevent that, hold the official packages:
   `apt-mark hold cuttlefish-base cuttlefish-user`.
-- `virtuallte (>= 0.3.0~)`: the UE and its `virtuallte` group.
+- `virtuallte (>= 0.3.0~)`: the modem (the UE, which this package does not
+  contain) and its `virtuallte` group. A `virtuallte-voice-contract-1`
+  dependency is decided for a later build of both packages
+  ([compatibility.md](compatibility.md), "How the interface is checked").
 - `adduser` (the group), `systemd` (the boot unit and tmpfiles.d: without
   them activated instances never start after a boot), `init-system-helpers`
   (`deb-systemd-helper`, `deb-systemd-invoke`).

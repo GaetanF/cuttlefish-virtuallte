@@ -281,6 +281,13 @@ know: the older version refuses it, and has no refresh; recreate those
 groups (`cvd rm` deletes their data). Keep the previous release directory
 for that.
 
+An upgrade of `virtuallte` alone refreshes no farm, but each group must be
+stopped before its UE restarts and started after it, since the modem does
+not reconnect to a recreated MBIM device: `cvd-virtuallte stop <N>`, the
+`virtuallte` upgrade and the UE's restart, `cvd-virtuallte start <N>`. The
+groups keep their data ([operations.md](operations.md), "Upgrading
+VirtualLTE alone").
+
 An upgrade of `cuttlefish-base` (after `apt-mark unhold`, only to a
 version the add-on's Depends accepts) makes every farm stale as well:
 restart each group the same way ([operations.md](operations.md),

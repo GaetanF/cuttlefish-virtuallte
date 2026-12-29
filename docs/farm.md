@@ -193,6 +193,11 @@ check hashes the four ([compatibility.md](compatibility.md)).
 }
 ```
 
+`virtuallte_version` is the version of this package, cuttlefish-virtuallte
+(`CFVL_VERSION`), not that of the `virtuallte` package: VirtualLTE's
+version is in no farm. The key keeps this name, so that the format does not
+change.
+
 Every key is required but `name`, and an unknown key is refused (also
 inside `official_binaries` and in each stamp). `name` is written only by a
 refresh, when the farm's name (its first fingerprint) is no longer its
