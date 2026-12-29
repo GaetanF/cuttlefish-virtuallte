@@ -156,8 +156,14 @@ modem_device() {  # /dev is new after a restart
   mkdir -p /dev/cuttlefish-virtuallte
   ln -sfn /dev/null /dev/cuttlefish-virtuallte/deadbeef0001
 }
+# The dispatcher checks its files (0.6 to 0.7 s on an x86 host without SHA
+# instructions) before it executes the modem, in the same process and under
+# the same name: the instance has started when that process runs our modem.
+# One that does not within start_limit seconds is a failure, said on stderr,
+# with no pid on stdout.
+start_limit=15
 start_instance() {  # start_instance <log>: the modem's pid on stdout
-  local log=$1 farm
+  local log=$1 farm pid='' exe='' end
   modem_device
   farm=$(cat "$state/farm")
   as_alice mkdir -p /home/alice/rt/instances/cvd-3/logs
@@ -166,10 +172,20 @@ start_instance() {  # start_instance <log>: the modem's pid on stdout
     CUTTLEFISH_CONFIG_FILE=/home/alice/cuttlefish_config.json \
     setsid python3 -c "$launcher" "$farm/bin/modem_simulator" \
     > "$log" 2>&1 < /dev/null &
-  for _ in $(seq 1 20); do
-    sleep 0.5
-    pgrep -u alice -x modem_simulator && return 0
+  end=$((SECONDS + start_limit))
+  while ((SECONDS < end)); do
+    if pid=$(pgrep -u alice -x modem_simulator); then
+      exe=$(readlink "/proc/$pid/exe" || true)
+      if [[ "$exe" == "$prefix/bin/modem_simulator" ]]; then
+        echo "$pid"
+        return 0
+      fi
+    fi
+    sleep 0.1
   done
+  echo "the modem did not start within $start_limit s: process ${pid:-none}," \
+    "running ${exe:-nothing}; $log:" >&2
+  head -c 600 "$log" >&2
   return 1
 }
 holds_lock() {  # holds_lock <pid> <lock name>
