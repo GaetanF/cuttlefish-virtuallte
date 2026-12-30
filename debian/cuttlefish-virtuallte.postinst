@@ -3,8 +3,9 @@
 #
 # configure, in this order: the system group cuttlefish-virtuallte; the
 # runtime directories (tmpfiles.d, which names the group); the udev rule;
-# the sync unit enabled; then the sync run once, so that the lock files
-# match the activation files.
+# the units enabled; then the sync run once, so that the lock files match
+# the activation files; then, under systemd, the mobile data service started
+# (restarted on an upgrade). An administrator's "systemctl disable" is kept.
 #
 # The sync never fails the installation: whatever its status, a WARNING
 # says what it means and what to do (docs/packaging.md, "The sync at
@@ -13,6 +14,7 @@ set -e
 
 GROUP=cuttlefish-virtuallte
 UNIT=cuttlefish-virtuallte-sync.service
+DATA=cuttlefish-virtuallte-data.service
 SYNC=/usr/lib/cuttlefish-virtuallte/dispatch/cuttlefish-virtuallte-sync
 
 warn() {
@@ -63,11 +65,11 @@ reload_udev() {
 # As debhelper's postinst-systemd-enable: enabled on first installation, an
 # administrator's "systemctl disable" kept on upgrades.
 enable_unit() {
-	deb-systemd-helper unmask "$UNIT" >/dev/null || true
-	if deb-systemd-helper --quiet was-enabled "$UNIT"; then
-		deb-systemd-helper enable "$UNIT" >/dev/null || true
+	deb-systemd-helper unmask "$1" >/dev/null || true
+	if deb-systemd-helper --quiet was-enabled "$1"; then
+		deb-systemd-helper enable "$1" >/dev/null || true
 	else
-		deb-systemd-helper update-state "$UNIT" >/dev/null || true
+		deb-systemd-helper update-state "$1" >/dev/null || true
 	fi
 }
 
@@ -116,6 +118,15 @@ run_sync() {
 	fi
 }
 
+# A failure never fails the installation. deb-systemd-invoke starts nothing
+# when the unit is disabled or policy-rc.d denies it.
+start_data() {
+	if [ -d /run/systemd/system ]; then
+		deb-systemd-invoke "$1" "$DATA" >/dev/null || \
+			warn "$DATA did not start: 'systemctl status $DATA' shows why. The mobile data of the activated instances leave by the host's own connection meanwhile"
+	fi
+}
+
 case "$1" in
 configure|abort-upgrade|abort-deconfigure|abort-remove)
 	if [ -z "${DPKG_ROOT:-}" ]; then
@@ -123,9 +134,15 @@ configure|abort-upgrade|abort-deconfigure|abort-remove)
 		make_runtime_dirs
 		reload_udev
 	fi
-	enable_unit
+	enable_unit "$UNIT"
+	enable_unit "$DATA"
 	if [ -z "${DPKG_ROOT:-}" ]; then
 		run_sync
+		if [ -n "${2:-}" ]; then
+			start_data restart
+		else
+			start_data start
+		fi
 	fi
 	;;
 esac

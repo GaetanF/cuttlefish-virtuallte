@@ -1,3 +1,4 @@
 debian/man/cvd-virtuallte.1
 debian/man/cuttlefish-virtuallte-farm.1
 debian/man/cuttlefish-virtuallte-sync.8
+debian/man/cuttlefish-virtuallte-data.8

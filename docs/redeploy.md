@@ -163,6 +163,10 @@ activating with `--audio-device`, as in [operations.md](operations.md),
 "Call audio". That rule has not been tried on a device yet; check
 `/proc/asound/cards` after a re-plug and a reboot.
 
+The instance's mobile data then leave by its modem, with nothing more to do:
+`cuttlefish-virtuallte-data.service` sees the activation
+([operations.md](operations.md), "Mobile data").
+
 ## 6. Android images and the instance (user)
 
 As the user, the images and host package, with `cvd fetch` (the official

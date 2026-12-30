@@ -1,0 +1,46 @@
+# Mobile data of every activated instance, through its modem's network
+# interface (docs/operations.md, "Mobile data"). Enabled by the package.
+#
+# One service for the host: it finds the activation files
+# /etc/cuttlefish-virtuallte/instance-<N>.conf by itself, as they come and
+# go, and follows each UE's data session. The UEs, the modems and the
+# instances may start, stop and restart in any order. Stopped, it takes its
+# rules, tables and addresses away.
+
+[Unit]
+Description=cuttlefish-virtuallte: mobile data of the activated instances
+Documentation=file:///usr/share/doc/cuttlefish-virtuallte/operations.md
+After=network.target cuttlefish-virtuallte-sync.service cuttlefish-host-resources.service
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/cuttlefish-virtuallte/libexec/cuttlefish-virtuallte-data
+Restart=on-failure
+RestartSec=5
+# The stop must finish the ip(8) command that runs, then undo its work.
+KillMode=mixed
+TimeoutStopSec=20
+
+# It reads the activation, sysfs and VirtualLTE's control sockets (root's),
+# and changes addresses, routes and rules with ip(8) (CAP_NET_ADMIN).
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

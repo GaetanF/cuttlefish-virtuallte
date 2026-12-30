@@ -1,0 +1,486 @@
+#!/usr/bin/python3 -I
+"""Mobile data of the activated instances (docs/operations.md, "Mobile data").
+
+usage: cuttlefish-virtuallte-data
+
+Cuttlefish sends the mobile data of instance N to the host's tap interface
+cvd-mtap-<NN>. With a real MBIM modem behind the instance, that traffic must
+leave by the modem's own network interface, with the address the network gave
+the UE. The modem's MBIM client (Android, through our modem_simulator) learns
+that address, but nobody configures the host's interface. This program does,
+for every instance with an activation file, and keeps it so until it is
+stopped or the instance is deactivated:
+
+  - the modem's serial comes from instance-<N>.conf (mbim_device=); the
+    interface is the one of the same USB function (sysfs), whatever its name;
+  - the address comes from the VirtualLTE UE with that serial, through its
+    control socket (VirtualLTE docs/cli.md, "Control protocol v1");
+  - the traffic coming in by cvd-mtap-<NN> is routed by a table of its own,
+    whose default route is that interface. Without a data session the table
+    answers "unreachable": the instance's mobile data never leaves by the
+    host's own connection while this runs.
+
+It changes nothing else: not the host's main table, not the modem's MBIM
+channel, not Cuttlefish's NAT rules (cuttlefish-base masquerades the
+instance's addresses, whatever interface they leave by).
+
+Each instance has its own thread: a UE that does not answer delays no other.
+"""
+
+import glob
+import ipaddress
+import json
+import os
+import re
+import select
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import threading
+import time
+
+ACTIVATIONS = "/etc/cuttlefish-virtuallte"
+LINKS = "/dev/cuttlefish-virtuallte/"
+USBMISC = "/sys/class/usbmisc"
+SOCKETS = "/run/virtuallte/*/control.sock"
+# Routing table and rule priority of instance N: BASE + N. Below 32766, the
+# main table's rule, and away from the reserved tables (253 to 255).
+BASE = 14600
+MAX_INSTANCE = 999
+DEFAULT_MTU = 1500
+RECHECK_S = 10  # the kernel's state is compared again at least this often
+SEARCH_S = 2  # how often a missing UE, and a new activation, are looked for
+ANSWER_S = 5  # how long a UE has to answer
+MAX_LINE = 1 << 20
+
+
+class Retry(Exception):
+    """No mobile data for now: the message says why. Looked at again soon."""
+
+
+def log(message):
+    print(message, flush=True)
+
+
+# --- What the activation and sysfs say.
+
+
+def activated(directory=ACTIVATIONS):
+    """The numbers of the instances with an activation file."""
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return set()
+    found = (re.fullmatch(r"instance-([1-9][0-9]{0,2})\.conf", n) for n in names)
+    return {int(m[1]) for m in found if m}
+
+
+def read_serial(n, directory=ACTIVATIONS):
+    """The modem's serial of instance n, None when n is not activated."""
+    path = f"{directory}/instance-{n}.conf"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise Retry(f"{path}: {e.strerror}") from e
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Retry(f"{path}: not a regular file")
+        text = f.read(65537).decode("utf-8", "replace")
+    values = [l[len("mbim_device="):] for l in text.split("\n") if l.startswith("mbim_device=")]
+    if len(values) != 1:
+        raise Retry(f"{path}: {len(values)} mbim_device= lines, one expected")
+    serial = values[0].removeprefix(LINKS)
+    if serial == values[0] or serial in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._-]+", serial):
+        raise Retry(f"{path}: mbim_device={values[0]!r} is not {LINKS}<serial>")
+    return serial
+
+
+def find_netdev(serial, links=LINKS, usbmisc=USBMISC):
+    """The network interface of the modem's MBIM function."""
+    node = os.path.basename(os.path.realpath(links + serial))
+    if not re.fullmatch(r"cdc-wdm[0-9]+", node):
+        raise Retry(f"no modem with serial {serial} ({links}{serial} is missing)")
+    try:
+        names = os.listdir(f"{usbmisc}/{node}/device/net")
+    except OSError:
+        names = []
+    if len(names) != 1:
+        raise Retry(f"{node} has {len(names)} network interfaces, one expected")
+    return names[0]
+
+
+# --- The UE, through its control socket.
+
+
+class Ue:
+    """A subscribed connection to one VirtualLTE UE."""
+
+    def __init__(self, path):
+        self.path = path
+        self.buffer = b""
+        self.requests = 0
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            self.sock.settimeout(ANSWER_S)
+            self.sock.connect(path)
+            self.status = self.request("subscribe")
+        except (OSError, Retry):
+            self.close()
+            raise
+
+    def close(self):
+        self.sock.close()
+
+    def serial(self):
+        return self.status.get("modem", {}).get("serial")
+
+    def read_line(self, deadline):
+        while b"\n" not in self.buffer:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise Retry(f"{self.path}: no answer within {ANSWER_S} s")
+            self.sock.settimeout(left)
+            try:
+                chunk = self.sock.recv(65536)
+            except socket.timeout as e:
+                raise Retry(f"{self.path}: no answer within {ANSWER_S} s") from e
+            if not chunk:
+                raise Retry(f"{self.path}: the UE stopped")
+            self.buffer += chunk
+            if len(self.buffer) > MAX_LINE:
+                raise Retry(f"{self.path}: line too long")
+        line, self.buffer = self.buffer.split(b"\n", 1)
+        try:
+            message = json.loads(line)
+        except ValueError as e:
+            raise Retry(f"{self.path}: not JSON") from e
+        if not isinstance(message, dict):
+            raise Retry(f"{self.path}: not a JSON object")
+        return message
+
+    def request(self, verb):
+        """The verb's result. Events read meanwhile are skipped: the result
+        of "status" and "subscribe" is newer than they are."""
+        self.requests += 1
+        ident = f"d{self.requests}"
+        self.sock.sendall(f"{ident} {verb}\n".encode())
+        deadline = time.monotonic() + ANSWER_S
+        while True:
+            message = self.read_line(deadline)
+            if message.get("id") != ident:
+                continue
+            result = message.get("result")
+            if message.get("ok") is not True or not isinstance(result, dict):
+                raise Retry(f"{self.path}: {verb} refused: {message.get('error')}")
+            return result
+
+    def refresh(self):
+        self.status = self.request("status")
+
+
+def find_ue(serial, pattern=SOCKETS):
+    """The running UE with this serial."""
+    found = []
+    for path in sorted(glob.glob(pattern)):
+        try:
+            ue = Ue(path)
+        except (OSError, Retry):
+            continue
+        if ue.serial() == serial:
+            found.append(ue)
+        else:
+            ue.close()
+    if len(found) == 1:
+        return found[0]
+    for ue in found:
+        ue.close()
+    if found:
+        raise Retry(f"{len(found)} UEs have the serial {serial}: give each its own")
+    raise Retry(f"no running VirtualLTE UE has the serial {serial}")
+
+
+def session(status):
+    """(IPv4 address, MTU) of the data session, None without one."""
+    data = status.get("data", {})
+    if data.get("state") != "active":
+        return None
+    try:
+        address = ipaddress.IPv4Address(data.get("ipv4"))
+    except ValueError:
+        return None
+    if address.is_unspecified or address.is_multicast or address.is_loopback:
+        return None
+    mtu = data.get("mtu")
+    if type(mtu) is not int or not 576 <= mtu <= 65535:
+        mtu = DEFAULT_MTU
+    return str(address), mtu
+
+
+# --- The kernel's side, through ip(8).
+
+
+class Ip:
+    """ip(8), IPv4 only."""
+
+    def run(self, *args, check=True):
+        p = subprocess.run(["ip", "-4", *args], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=10,
+                           env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
+        if check and p.returncode != 0:
+            raise Retry(f"ip {' '.join(args)}: {p.stderr.strip()}")
+        return p
+
+    def json(self, *args, check=True):
+        p = self.run("-j", *args, check=check)
+        try:
+            return [x for x in json.loads(p.stdout or "[]") if x] if p.returncode == 0 else []
+        except ValueError as e:
+            raise Retry(f"ip {' '.join(args)}: not JSON") from e
+
+
+class Routing:
+    """The rule, the table and the address of one instance. Every method
+    compares first, and changes only what differs."""
+
+    def __init__(self, n, ip=None):
+        self.ip = ip or Ip()
+        self.tap = f"cvd-mtap-{n:02d}"
+        self.table = str(BASE + n)
+
+    def ensure_table(self, dev):
+        """Default route by dev; "unreachable" behind it, or alone."""
+        # A table that never had a route makes ip fail: it is empty.
+        routes = self.ip.json("route", "show", "table", self.table, check=False)
+        defaults = [r for r in routes if r.get("dst") == "default"]
+        if not any(r.get("type") == "unreachable" for r in defaults):
+            self.ip.run("route", "replace", "unreachable", "default", "metric", "4278198272",
+                        "table", self.table)
+        by_dev = [r.get("dev") for r in defaults if r.get("type") != "unreachable"]
+        if dev is None:
+            for old in by_dev:
+                self.ip.run("route", "del", "default", "dev", old, "table", self.table, check=False)
+        elif by_dev != [dev]:
+            self.ip.run("route", "replace", "default", "dev", dev, "table", self.table)
+
+    def rules(self):
+        """The rules of our priority: (iif, table)."""
+        return [(r.get("iif"), str(r.get("table"))) for r in self.ip.json("rule", "show")
+                if str(r.get("priority")) == self.table]
+
+    def ensure_rule(self):
+        if (self.tap, self.table) not in self.rules():
+            self.ip.run("rule", "add", "iif", self.tap, "lookup", self.table, "priority", self.table)
+
+    def addresses(self, dev):
+        links = self.ip.json("addr", "show", "dev", dev, check=False)
+        return [f"{a['local']}/{a['prefixlen']}" for l in links for a in l.get("addr_info", [])
+                if a.get("family") == "inet"]
+
+    def ensure_address(self, dev, address, mtu):
+        links = self.ip.json("link", "show", "dev", dev)
+        if not links or links[0].get("mtu") != mtu or "UP" not in links[0].get("flags", []):
+            self.ip.run("link", "set", "dev", dev, "mtu", str(mtu), "up")
+        want = f"{address}/32"
+        have = self.addresses(dev)
+        if want not in have:
+            self.ip.run("addr", "add", want, "dev", dev)
+        for old in have:
+            if old != want:
+                self.ip.run("addr", "del", old, "dev", dev, check=False)
+
+    def connect(self, dev, address, mtu):
+        self.ensure_address(dev, address, mtu)
+        self.ensure_table(dev)
+        self.ensure_rule()
+
+    def disconnect(self, dev):
+        """No data session: unreachable, and no address on dev."""
+        self.ensure_table(None)
+        self.ensure_rule()
+        if dev:
+            self.drop_addresses(dev)
+
+    def drop_addresses(self, dev):
+        for old in self.addresses(dev):
+            self.ip.run("addr", "del", old, "dev", dev, check=False)
+
+    def remove(self, dev):
+        """Everything of ours, for the unit's stop: Cuttlefish's own
+        routing applies again."""
+        while (self.tap, self.table) in self.rules():
+            self.ip.run("rule", "del", "iif", self.tap, "lookup", self.table, "priority", self.table)
+        self.ip.run("route", "flush", "table", self.table, check=False)
+        if dev:
+            self.drop_addresses(dev)
+
+
+def remove_leftovers(keep, ip):
+    """The rules and tables of instances no longer activated, left by a run
+    that could not end cleanly."""
+    for r in ip.json("rule", "show"):
+        n = int(r.get("priority", 0)) - BASE
+        if 1 <= n <= MAX_INSTANCE and n not in keep and r.get("iif") == f"cvd-mtap-{n:02d}":
+            Routing(n, ip).remove(None)
+
+
+# --- The loop.
+
+
+class Instance:
+    def __init__(self, n, routing=None):
+        self.n = n
+        self.routing = routing or Routing(n)
+        self.ue = None
+        self.dev = None
+        self.said = None
+
+    def say(self, message):
+        """Logs a state once, not at every check."""
+        if message != self.said:
+            log(message)
+            self.said = message
+
+    def drop_ue(self):
+        if self.ue:
+            self.ue.close()
+            self.ue = None
+
+    def use_dev(self, dev):
+        """The interface may come back under another name after a re-plug."""
+        if self.dev and self.dev != dev:
+            self.routing.drop_addresses(self.dev)
+        self.dev = dev
+
+    def step(self):
+        """One comparison of the UE with the kernel. False: not activated."""
+        try:
+            serial = read_serial(self.n)
+            if serial is None:
+                return False
+            self.use_dev(find_netdev(serial))
+            if self.ue and self.ue.serial() == serial:
+                self.ue.refresh()
+            else:
+                self.drop_ue()
+                self.ue = find_ue(serial)
+            current = session(self.ue.status)
+            if current:
+                self.routing.connect(self.dev, *current)
+                self.say(f"{self.routing.tap} -> {self.dev}, {current[0]}, mtu {current[1]}")
+            else:
+                self.routing.disconnect(self.dev)
+                self.say(f"no mobile data for {self.routing.tap}: the UE has no IPv4 data session")
+        except (OSError, Retry, subprocess.TimeoutExpired) as e:
+            self.drop_ue()
+            self.say(f"no mobile data for {self.routing.tap}: {e}")
+            try:
+                self.routing.disconnect(self.dev)
+            except (OSError, Retry, subprocess.TimeoutExpired) as e2:
+                log(f"ERROR: {e2}")
+        return True
+
+    def wait(self, wake):
+        """Until the UE says something, a signal, or the next check."""
+        if self.ue and b"\n" in self.ue.buffer:
+            # Events that came with the last answer: the state may be newer
+            # than it. A line still incomplete is kept for the next read.
+            self.ue.buffer = self.ue.buffer.rpartition(b"\n")[2]
+            return
+        fds = [wake] + ([self.ue.sock] if self.ue else [])
+        select.select(fds, [], [], RECHECK_S if self.ue else SEARCH_S)
+
+    def stop(self):
+        self.drop_ue()
+        try:
+            self.routing.remove(self.dev)
+        except (OSError, Retry, subprocess.TimeoutExpired) as e:
+            log(f"ERROR: {self.routing.tap}: {e}")
+
+    def run(self, wake, stopping):
+        try:
+            while not stopping.is_set():
+                if not self.step():
+                    log(f"{self.routing.tap}: instance {self.n} is no longer activated")
+                    break
+                if not stopping.is_set():
+                    self.wait(wake)
+        finally:
+            self.stop()
+
+
+class Service:
+    """One thread per activated instance."""
+
+    def __init__(self, wake, stopping, make=Instance):
+        self.wake, self.stopping, self.make = wake, stopping, make
+        self.threads = {}
+
+    def step(self):
+        """Starts what is activated and does not run: a new activation, or a
+        thread an unexpected error ended (its traceback is in the journal)."""
+        self.threads = {n: t for n, t in self.threads.items() if t.is_alive()}
+        for n in sorted(activated() - self.threads.keys()):
+            t = threading.Thread(target=self.make(n).run, args=(self.wake, self.stopping),
+                                 name=f"instance-{n}")
+            t.start()
+            self.threads[n] = t
+
+    def join(self):
+        for t in self.threads.values():
+            t.join()
+
+
+def forwarding_warnings(sysctls="/proc/sys/net/ipv4"):
+    def value(path):
+        try:
+            with open(f"{sysctls}/{path}", encoding="ascii") as f:
+                return f.read().strip()
+        except OSError:
+            return None
+
+    if value("ip_forward") == "0":
+        log("WARNING: net.ipv4.ip_forward is 0: no instance's mobile data leaves the "
+            "host (cuttlefish-host-resources sets it)")
+    if value("conf/all/rp_filter") == "1":
+        log("WARNING: net.ipv4.conf.all.rp_filter is 1 (strict): the kernel drops the "
+            "answers coming in by the modem. Set it to 0 or 2")
+
+
+def main(argv):
+    if len(argv) != 1:
+        print("usage: cuttlefish-virtuallte-data", file=sys.stderr)
+        return 64
+    if os.geteuid() != 0:
+        print("cuttlefish-virtuallte-data: run it as root "
+              "(systemctl start cuttlefish-virtuallte-data)", file=sys.stderr)
+        return 5
+    stopping = threading.Event()
+    # Written by a signal and never read: it wakes every thread.
+    wake, wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+    signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
+    for s in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(s, lambda *_: stopping.set())
+
+    forwarding_warnings()
+    try:
+        remove_leftovers(activated(), Ip())
+    except (OSError, Retry, subprocess.TimeoutExpired) as e:
+        log(f"ERROR: {e}")
+    service = Service(wake, stopping)
+    try:
+        while not stopping.is_set():
+            service.step()
+            select.select([wake], [], [], SEARCH_S)
+    finally:
+        stopping.set()
+        os.write(wake_w, b"x")
+        service.join()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

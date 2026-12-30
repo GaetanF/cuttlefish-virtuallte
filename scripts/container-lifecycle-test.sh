@@ -65,6 +65,7 @@ as_alice() {
 
 export DEBIAN_FRONTEND=noninteractive
 UNIT=cuttlefish-virtuallte-sync.service
+DATA=cuttlefish-virtuallte-data.service
 prefix=/usr/lib/cuttlefish-virtuallte
 # apt reads local packages as its own user: copies it can read.
 mkdir -p /var/cache/cfvl-debs
@@ -109,6 +110,19 @@ ldd_all() {  # ldd_all <what>: every ELF of ours and VirtualLTE's resolves
 pkg_status() { dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null; }
 pkg_version() { dpkg-query -W -f='${Version}' "$1" 2>/dev/null; }
 unit_prop() { systemctl show --property="$1" --value "$UNIT"; }
+# The mobile data service: "<enabled state> <active state> <main pid>".
+data_state() {
+  echo "$(systemctl is-enabled "$DATA" 2>&1) $(systemctl is-active "$DATA")" \
+       "$(systemctl show -p MainPID --value "$DATA")"
+}
+check_data_runs() {  # check_data_runs <when>
+  # Type=exec: a program that ends at once would show only a moment later.
+  sleep 1
+  local state
+  state=$(data_state)
+  check "the mobile data service is enabled and runs, $1 ($state)" \
+    bash -c "[[ '$state' =~ ^enabled\ active\ [1-9] ]]"
+}
 mode() { stat -c '%a %U:%G' "$1"; }
 check_run_dirs() {
   check "/run/cuttlefish-virtuallte is 1770 root:cuttlefish-virtuallte ($(mode /run/cuttlefish-virtuallte 2>&1))" \
@@ -250,6 +264,9 @@ check "... and has a start time limit, so dpkg never waits on it for ever (Timeo
   test "$(unit_prop TimeoutStartUSec)" = "1min 30s"
 journalctl -u "$UNIT" --no-pager -o cat | tail -3
 check_run_dirs
+check_data_runs "after the installation"
+check "... with no restart" test "$(systemctl show -p NRestarts --value $DATA)" = 0
+journalctl -u "$DATA" --no-pager -o cat | tail -3
 check "the group cuttlefish-virtuallte is a system group" \
   test "$(getent group cuttlefish-virtuallte | cut -d: -f3)" -lt 1000
 check "the gc timer is not enabled" \
@@ -394,6 +411,7 @@ rm /etc/cuttlefish-virtuallte/instance-5.conf
 
 step "postinst: unit disabled by the administrator"
 systemctl disable "$UNIT" 2>&1
+systemctl disable --now "$DATA" 2>&1
 before=$(unit_prop ExecMainStartTimestampMonotonic)
 apt_ours /out/apt-reinstall-disabled.log --reinstall "$ours"
 check "reinstallation succeeds" test $? -eq 0
@@ -402,7 +420,11 @@ check "... with the NOTE that the sync did not run" \
 check "... the unit did not run" test "$(unit_prop ExecMainStartTimestampMonotonic)" = "$before"
 check "... and stays disabled ($(systemctl is-enabled $UNIT))" \
   test "$(systemctl is-enabled $UNIT)" = disabled
+check "... the mobile data service stays disabled and stopped ($(data_state))" \
+  test "$(data_state)" = "disabled inactive 0"
 systemctl enable "$UNIT" 2>&1
+systemctl enable --now "$DATA" 2>&1
+check_data_runs "enabled again"
 
 step "postinst: unit masked by the administrator"
 systemctl mask "$UNIT" 2>&1
@@ -469,6 +491,8 @@ step "upgrade"
 from=$(pkg_version cuttlefish-virtuallte)
 before=$(unit_prop ExecMainStartTimestampMonotonic)
 inode_before=$(stat -c %i $prefix/bin/modem_simulator)
+check_data_runs "after the boot"
+data_before=$(systemctl show -p MainPID --value "$DATA")
 apt_ours /out/apt-upgrade.log "$upgrade"
 status=$?
 check "apt upgrades $from to $(pkg_version cuttlefish-virtuallte)" \
@@ -477,6 +501,9 @@ check "... without a WARNING" no_warning /out/apt-upgrade.log
 check "... the unit ran and exited 0" \
   bash -c "[[ \$(systemctl show -p ExecMainStartTimestampMonotonic --value $UNIT) != $before && \$(systemctl show -p ExecMainStatus --value $UNIT) == 0 ]]"
 check "... the unit is still enabled" test "$(systemctl is-enabled $UNIT)" = enabled
+check_data_runs "after the upgrade"
+check "... restarted on the new program" \
+  test "$(systemctl show -p MainPID --value "$DATA")" != "$data_before"
 check "... the activation file is kept" \
   cmp -s "$state/instance-3.conf" /etc/cuttlefish-virtuallte/instance-3.conf
 check "... the modem is a new file (inode $inode_before -> $(stat -c %i $prefix/bin/modem_simulator))" \
@@ -642,6 +669,8 @@ check "... the package is in state config-files" \
 check "... our programs are gone" test ! -e $prefix -a ! -e /usr/bin/cvd-virtuallte
 check "... the unit is masked ($(systemctl is-enabled $UNIT 2>&1))" \
   test "$(systemctl is-enabled $UNIT 2>&1)" = masked
+check "... the mobile data service is stopped and masked ($(data_state))" \
+  test "$(data_state)" = "masked inactive 0"
 check "... the instance's modem still runs" kill -0 "$pid"
 check "... the activation files and /run/cuttlefish-virtuallte stay" \
   test -f /etc/cuttlefish-virtuallte/instance-3.conf -a -d /run/cuttlefish-virtuallte/locks
@@ -685,6 +714,9 @@ check "... /etc/cuttlefish-virtuallte is deleted" test ! -e /etc/cuttlefish-virt
 check "... /run/cuttlefish-virtuallte is deleted" test ! -e /run/cuttlefish-virtuallte
 check "... the unit is neither enabled nor masked" \
   test ! -e /etc/systemd/system/multi-user.target.wants/$UNIT -a ! -e /etc/systemd/system/$UNIT
+check "... nor the mobile data service, which is stopped" \
+  test ! -L /etc/systemd/system/multi-user.target.wants/$DATA -a ! -L /etc/systemd/system/$DATA \
+    -a "$(systemctl is-active $DATA)" = inactive
 check "... the group cuttlefish-virtuallte stays" getent group cuttlefish-virtuallte
 check "... the official packages and virtuallte are installed" \
   test "$(pkg_status cuttlefish-base)$(pkg_status cuttlefish-user)$(pkg_status virtuallte)" = installedinstalledinstalled
@@ -711,6 +743,7 @@ check "installation after the purge succeeds" test $? -eq 0
 check "... without a WARNING" no_warning /out/apt-install-after-purge.log
 check "... the unit is enabled and exited 0" \
   test "$(systemctl is-enabled $UNIT)" = enabled -a "$(unit_prop ExecMainStatus)" = 0
+check_data_runs "after the purge and a new installation"
 check_run_dirs
 check "... /etc/cuttlefish-virtuallte has only the README" \
   test "$(ls /etc/cuttlefish-virtuallte)" = README

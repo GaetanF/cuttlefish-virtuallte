@@ -1,7 +1,8 @@
 #!/bin/sh
 # cuttlefish-virtuallte prerm (docs/packaging.md, "Maintainer scripts").
 #
-# remove: stop the sync unit, and nothing else. Running Cuttlefish
+# remove: stop the sync unit and the mobile data service (which takes its
+# routing away), and nothing else. Running Cuttlefish
 # instances, VirtualLTE ones included, keep running: their processes hold
 # the files they were started from. Once the package is gone, a VirtualLTE
 # group's next start fails explicitly (its farm's links lead to the removed
@@ -9,6 +10,7 @@
 set -e
 
 UNIT=cuttlefish-virtuallte-sync.service
+DATA=cuttlefish-virtuallte-data.service
 LOCKS=/run/cuttlefish-virtuallte/locks
 
 # True when a program holds one of the lock files: a VirtualLTE modem or
@@ -25,7 +27,7 @@ locks_held() {
 
 if [ "$1" = remove ] && [ -z "${DPKG_ROOT:-}" ]; then
 	if [ -d /run/systemd/system ]; then
-		deb-systemd-invoke stop "$UNIT" >/dev/null || true
+		deb-systemd-invoke stop "$UNIT" "$DATA" >/dev/null || true
 	fi
 	if locks_held; then
 		echo "cuttlefish-virtuallte: NOTE: VirtualLTE instances are running. They keep running until stopped; after that, their groups cannot start again without this package (docs/packaging.md, \"Removal\")." >&2

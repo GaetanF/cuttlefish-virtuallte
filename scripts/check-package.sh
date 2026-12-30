@@ -45,9 +45,11 @@ expected=(
   "$prefix/dispatch/cuttlefish-virtuallte-sync f"
   "$prefix/dispatch/modem_simulator f"
   "$prefix/dispatch/webRTC f"
+  "$prefix/libexec/cuttlefish-virtuallte-data f"
   "usr/bin/cuttlefish-virtuallte-farm f"
   "usr/bin/cvd-virtuallte f"
   "usr/sbin/cuttlefish-virtuallte-sync l"
+  "usr/lib/systemd/system/cuttlefish-virtuallte-data.service f"
   "usr/lib/systemd/system/cuttlefish-virtuallte-sync.service f"
   "usr/lib/systemd/user/cuttlefish-virtuallte-gc.service f"
   "usr/lib/systemd/user/cuttlefish-virtuallte-gc.timer f"
@@ -55,6 +57,7 @@ expected=(
   "usr/lib/udev/rules.d/72-cuttlefish-virtuallte.rules f"
   "usr/share/man/man1/cuttlefish-virtuallte-farm.1.gz f"
   "usr/share/man/man1/cvd-virtuallte.1.gz f"
+  "usr/share/man/man8/cuttlefish-virtuallte-data.8.gz f"
   "usr/share/man/man8/cuttlefish-virtuallte-sync.8.gz f"
   "usr/share/lintian/overrides/cuttlefish-virtuallte f"
 )
@@ -88,7 +91,7 @@ bad_modes=$(cd "$x" && find . -type f -perm /6022 -printf '%P %m\n')
 check "no setuid, setgid or group/other-writable file${bad_modes:+: $bad_modes}" \
   test -z "$bad_modes"
 check "the binaries are regular files, mode 0755" \
-  test "$(cd "$x" && stat -c '%a' $prefix/bin/* $prefix/dispatch/* usr/bin/* | sort -u)" = 755
+  test "$(cd "$x" && stat -c '%a' $prefix/bin/* $prefix/dispatch/* $prefix/libexec/* usr/bin/* | sort -u)" = 755
 
 # --- The control data.
 control=$tmp/control/control
@@ -101,7 +104,7 @@ depends=$(sed -n 's/^Depends: //p' "$control")
 echo "Depends: $depends"
 for dep in "cuttlefish-base (>= 1.57.15~)" "cuttlefish-base (<< 1.58~)" \
            "cuttlefish-user (>= 1.57.15~)" "cuttlefish-user (<< 1.58~)" \
-           "virtuallte (>= 0.3.0~)" adduser systemd libopus0 libseccomp2; do
+           "virtuallte (>= 0.3.0~)" adduser iproute2 python3 systemd libopus0 libseccomp2; do
   check "Depends names $dep" grep -qF "$dep" <<<"$depends"
 done
 check "Depends names the ALSA library (libasound2 or libasound2t64)" \
@@ -242,6 +245,9 @@ check "the manifest has no unfilled @placeholder@" bash -c "! grep -q '@[A-Z_]*@
 check "the sync unit runs the installed sync" \
   grep -q "^ExecStart=/$prefix/dispatch/cuttlefish-virtuallte-sync\$" \
     "$x/usr/lib/systemd/system/cuttlefish-virtuallte-sync.service"
+check "the mobile data unit runs the installed program" \
+  grep -q "^ExecStart=/$prefix/libexec/cuttlefish-virtuallte-data\$" \
+    "$x/usr/lib/systemd/system/cuttlefish-virtuallte-data.service"
 check "the gc unit runs the installed CLI" \
   grep -q '^ExecStart=/usr/bin/cvd-virtuallte gc$' \
     "$x/usr/lib/systemd/user/cuttlefish-virtuallte-gc.service"

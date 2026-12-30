@@ -208,6 +208,49 @@ instance in 1.57.15. If it fails, the
 activated instances refuse to start: `systemctl status
 cuttlefish-virtuallte-sync` shows why; fix it and run `cvd-virtuallte sync`.
 
+## Mobile data (administrator)
+
+Cuttlefish sends instance N's mobile data to the host's tap interface
+`cvd-mtap-<NN>`, and natively the host forwards it by its own connection.
+With a VirtualLTE modem the data must leave by the modem's network
+interface (`wwan0`, ..., made by the kernel's `cdc_mbim` driver), with the
+address the network gave the UE. MBIM gives that address to the modem's
+client, which is Android here: nobody configures the host's interface, and
+ModemManager is told to leave the modem alone.
+`cuttlefish-virtuallte-data.service` does, for every activated instance. It
+is one service for the host, enabled and started by the package, and has no
+settings nor anything to do per instance: it sees an instance being activated
+or deactivated within seconds. For each activated instance N:
+
+- the modem comes from the activation (`mbim_device=`), and the interface
+  from the modem: `wwan0` and `wwan1` may swap after a boot;
+- the address (and the MTU, when the network gave one; else 1500) comes
+  from the VirtualLTE UE with the modem's serial, by its control socket
+  (`/run/virtuallte/<ue>/control.sock`). It is followed as it changes, and
+  the kernel's state is checked again every 10 s;
+- the rule `iif cvd-mtap-<NN>` has the priority 14600 + N and leads to the
+  routing table 14600 + N: the modem's interface, and `unreachable` behind it.
+
+**Without a data session** (radio off, UE stopped, modem unplugged) the
+instance's mobile data is unreachable. It does not fall back to the host's
+connection, so a data test cannot pass by mistake.
+
+The UEs, the groups and the service may start, stop and restart in any
+order. While it runs, the service owns the IPv4 addresses of the activated
+modems' interfaces: any other is removed. `deactivate` takes the instance's
+rule, table and address away; stopping the service, all of them. Remove rules
+made by hand for the same purpose first.
+
+To keep the mobile data on the host's own connection, as a native
+instance's: `systemctl disable --now cuttlefish-virtuallte-data` (upgrades
+keep that choice).
+
+`journalctl -u cuttlefish-virtuallte-data` has one line per change, naming
+`cvd-mtap-<NN>`, with the reason when there is no mobile data. IPv4 only. Forwarding and
+masquerading are cuttlefish-base's (`cuttlefish-host-resources`); a strict
+reverse path filter (`net.ipv4.conf.all.rp_filter=1`) drops the answers,
+and the service warns about it.
+
 ## Running the instance (user)
 
 ```
@@ -504,6 +547,9 @@ The administrator commands pass on the sync's status:
   `start`: the user lacks the group named in the message ("Call audio").
 - **`cvd fleet failed`**: see "When cvd fleet fails".
 - **`gc` exits 3**: a `create` was running; try again later.
+- **No Internet over mobile data**: `systemctl status
+  cuttlefish-virtuallte-data` says whether the service runs and why there is
+  no mobile data ("Mobile data", above).
 
 ## Tests
 
@@ -512,6 +558,8 @@ The CLI's unit tests (`src/cli/unittest/`) run every command against fake
 the real farm generator and sync; `cli_root_test` runs as root in the
 second pass of `scripts/test.sh`. `src/cli/unittest/fleet-1.57.15.json` is
 `cvd fleet`'s output from cvd 1.57.15, which the parser is tested on.
+`src/data/unittest/data_test.py` runs the mobile data program against a fake
+UE (VirtualLTE's control protocol on a real socket) and a fake `ip`.
 
 `scripts/cli-integration.sh <bookworm|trixie> <arm64|amd64> [build dir]`
 runs the release binaries with the official cuttlefish-base and

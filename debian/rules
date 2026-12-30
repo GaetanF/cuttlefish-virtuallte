@@ -71,6 +71,10 @@ override_dh_auto_install:
 	install -D -m 0755 $(B)/cli/cvd-virtuallte $(PKG)/usr/bin/cvd-virtuallte
 	install -D -m 0644 packaging/systemd/cuttlefish-virtuallte-sync.service \
 	  $(PKG)/usr/lib/systemd/system/cuttlefish-virtuallte-sync.service
+	install -D -m 0755 src/data/cuttlefish-virtuallte-data \
+	  $(PKG)$(PREFIX)/libexec/cuttlefish-virtuallte-data
+	install -m 0644 packaging/systemd/cuttlefish-virtuallte-data.service \
+	  $(PKG)/usr/lib/systemd/system/
 	install -d $(PKG)/usr/lib/systemd/user
 	install -m 0644 packaging/systemd/user/cuttlefish-virtuallte-gc.service \
 	  packaging/systemd/user/cuttlefish-virtuallte-gc.timer $(PKG)/usr/lib/systemd/user/

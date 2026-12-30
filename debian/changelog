@@ -1,3 +1,14 @@
+cuttlefish-virtuallte (0.1.1~cf1.57.15+deb12u1) bookworm; urgency=medium
+
+  * New service cuttlefish-virtuallte-data, one for the host, enabled: the
+    mobile data of every activated instance leave by its modem's own network
+    interface, with the address of the UE's data session, followed as it
+    changes (docs/operations.md, "Mobile data"). Until now they left by the
+    host's own connection, unless routed by hand.
+  * Depend on iproute2 and python3, which it runs.
+
+ -- Gaëtan Ferez <gaetan@ferez.fr>  Wed, 30 Dec 2026 16:30:00 +0000
+
 cuttlefish-virtuallte (0.1.0~cf1.57.15+deb12u1) bookworm; urgency=medium
 
   * First package, for Cuttlefish 1.57.15 on Debian 12 (bookworm): the

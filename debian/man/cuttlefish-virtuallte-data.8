@@ -1,0 +1,33 @@
+.TH CUTTLEFISH-VIRTUALLTE-DATA 8 2026-12-30 cuttlefish-virtuallte "cuttlefish-virtuallte"
+.SH NAME
+cuttlefish-virtuallte-data \- route the instances' mobile data through their modems
+.SH SYNOPSIS
+.B /usr/lib/cuttlefish-virtuallte/libexec/cuttlefish-virtuallte-data
+.SH DESCRIPTION
+Run by
+.BR cuttlefish-virtuallte-data.service ,
+one for the host, which the package enables. For every activated instance
+.IR N ,
+it gives the network interface of the instance's modem the IPv4 address of
+its VirtualLTE UE's data session, and routes what comes in by the instance's
+mobile interface
+.RI ( cvd-mtap- NN)
+through it. It follows the activations and the UEs: a new activation, a new
+address, a restart or a re-plug needs nothing by hand. Without a data session
+the instance's mobile data is unreachable; it never leaves by the host's own
+connection.
+.PP
+It has no settings: the modem comes from
+.IR /etc/cuttlefish-virtuallte/instance-N.conf ,
+the address from VirtualLTE's control socket. An instance's routing table and
+its rule's priority are 14600 +
+.IR N .
+When it stops, it takes the rules, the tables and the addresses away. Root
+only.
+.SH EXIT STATUS
+0 stopped; 5 not run as root; 64 usage
+error.
+.SH SEE ALSO
+.BR cvd-virtuallte (1),
+.BR ip-rule (8),
+.I /usr/share/doc/cuttlefish-virtuallte/operations.md

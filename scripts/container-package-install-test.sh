@@ -68,12 +68,14 @@ prefix=/usr/lib/cuttlefish-virtuallte
 for f in $prefix/bin/modem_simulator $prefix/bin/webRTC \
          $prefix/dispatch/modem_simulator $prefix/dispatch/webRTC \
          $prefix/dispatch/cuttlefish-virtuallte-sync \
+         $prefix/libexec/cuttlefish-virtuallte-data \
          /usr/bin/cvd-virtuallte /usr/bin/cuttlefish-virtuallte-farm; do
   check "$f is an executable regular file" test -f "$f" -a ! -L "$f" -a -x "$f"
 done
 check "/usr/sbin/cuttlefish-virtuallte-sync leads to the sync" \
   test "$(readlink -f /usr/sbin/cuttlefish-virtuallte-sync)" = "$prefix/dispatch/cuttlefish-virtuallte-sync"
 for f in $prefix/compat/manifest.json \
+         /usr/lib/systemd/system/cuttlefish-virtuallte-data.service \
          /usr/lib/systemd/system/cuttlefish-virtuallte-sync.service \
          /usr/lib/systemd/user/cuttlefish-virtuallte-gc.service \
          /usr/lib/systemd/user/cuttlefish-virtuallte-gc.timer \
@@ -112,6 +114,14 @@ systemd-analyze verify /usr/lib/systemd/system/cuttlefish-virtuallte-sync.servic
   > /out/analyze-system.txt 2>&1
 check "systemd-analyze verify: the sync unit" test $? -eq 0
 cat /out/analyze-system.txt
+systemd-analyze verify /usr/lib/systemd/system/cuttlefish-virtuallte-data.service \
+  > /out/analyze-data.txt 2>&1
+check "systemd-analyze verify: the mobile data unit" test $? -eq 0
+cat /out/analyze-data.txt
+check "the mobile data unit is enabled" \
+  test -L /etc/systemd/system/multi-user.target.wants/cuttlefish-virtuallte-data.service
+$prefix/libexec/cuttlefish-virtuallte-data 1 > /dev/null 2>&1
+check "cuttlefish-virtuallte-data with an argument: usage (64)" test $? -eq 64
 check "cvd-virtuallte check (root) succeeds" cvd-virtuallte check
 check "cuttlefish-virtuallte-sync (root) succeeds" /usr/sbin/cuttlefish-virtuallte-sync
 

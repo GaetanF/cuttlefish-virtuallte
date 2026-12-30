@@ -33,6 +33,8 @@ Depends: ${misc:Depends},
          cuttlefish-user (>= 1.57.15~),
          cuttlefish-user (<< 1.58~),
          init-system-helpers (>= 1.54~),
+         iproute2,
+         python3,
          systemd,
          virtuallte (>= 0.3.0~)
 Recommends: udev,
@@ -43,13 +45,14 @@ Description: VirtualLTE modem integration and call audio for Cuttlefish hosts
  webRTC, while every other instance on the host keeps running the official
  Cuttlefish 1.57 binaries unchanged.
  .
- The modem itself is the virtuallte package, which this one depends on.
- This package installs its own build of Cuttlefish's modem_simulator, with
- an MBIM backend that drives that modem, and a patched webRTC, under
- /usr/lib/cuttlefish-virtuallte, with dispatchers that run them only for
- the instances an administrator activates in /etc/cuttlefish-virtuallte;
- cvd-virtuallte, which activates instances and runs their groups through
- cvd; cuttlefish-virtuallte-farm, which makes the per-user host tool
- directory such a group runs from; and cuttlefish-virtuallte-sync with its
- boot unit, which makes the lock files keeping instances apart. It changes
- no file of the cuttlefish-base and cuttlefish-user packages.
+ The modem itself is the virtuallte package, which this one depends on. This
+ package installs its own build of Cuttlefish's modem_simulator, with an MBIM
+ backend that drives that modem, and a patched webRTC, under
+ /usr/lib/cuttlefish-virtuallte, with dispatchers that run them only for the
+ instances an administrator activates in /etc/cuttlefish-virtuallte;
+ cvd-virtuallte, which activates instances and runs their groups through cvd;
+ cuttlefish-virtuallte-farm, which makes the per-user host tool directory such
+ a group runs from; and cuttlefish-virtuallte-sync with its boot unit, which
+ makes the lock files keeping instances apart; and cuttlefish-virtuallte-data,
+ the service that routes each such instance's mobile data through its modem.
+ It changes no file of the cuttlefish-base and cuttlefish-user packages.

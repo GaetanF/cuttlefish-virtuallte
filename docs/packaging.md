@@ -10,10 +10,10 @@ uses no `Replaces:`, `Conflicts:`, `Breaks:` or `dpkg-divert`.
 
 | Release | Version |
 |---|---|
-| Debian 12 (bookworm) | `0.1.0~cf1.57.15+deb12u1` |
-| Debian 13 (trixie) | `0.1.0~cf1.57.15+deb13u1` |
+| Debian 12 (bookworm) | `0.1.1~cf1.57.15+deb12u1` |
+| Debian 13 (trixie) | `0.1.1~cf1.57.15+deb13u1` |
 
-`0.1.0` is ours, `cf1.57.15` the Cuttlefish build it is made for, and
+`0.1.1` is ours, `cf1.57.15` the Cuttlefish build it is made for, and
 `+deb12u1`/`+deb13u1` the release; the bookworm version sorts below the
 trixie one, so a release upgrade upgrades the package. The version has
 one source, `debian/changelog`, whose top entry is bookworm's
@@ -107,16 +107,18 @@ amd64 is built on the native amd64 build host, after its webRTC
 | `/usr/lib/cuttlefish-virtuallte/bin/webRTC` | the patched webRTC |
 | `/usr/lib/cuttlefish-virtuallte/dispatch/{modem_simulator,webRTC}` | the dispatchers a farm's `bin/` leads to ([activation.md](activation.md)) |
 | `/usr/lib/cuttlefish-virtuallte/dispatch/cuttlefish-virtuallte-sync` | the lock file tool; `/usr/sbin/cuttlefish-virtuallte-sync` leads to it |
+| `/usr/lib/cuttlefish-virtuallte/libexec/cuttlefish-virtuallte-data` | the instances' mobile data through their modems ([operations.md](operations.md), "Mobile data") |
 | `/usr/lib/cuttlefish-virtuallte/compat/manifest.json` | the compatibility manifest ([compatibility.md](compatibility.md)) |
 | `/usr/bin/cvd-virtuallte` | the management CLI ([operations.md](operations.md)) |
 | `/usr/bin/cuttlefish-virtuallte-farm` | the farm generator ([farm.md](farm.md)) |
 | `/usr/lib/systemd/system/cuttlefish-virtuallte-sync.service` | the boot-time sync, enabled |
+| `/usr/lib/systemd/system/cuttlefish-virtuallte-data.service` | runs it, enabled |
 | `/usr/lib/systemd/user/cuttlefish-virtuallte-gc.{service,timer}` | a daily `cvd-virtuallte gc`, for users to enable |
 | `/usr/lib/tmpfiles.d/cuttlefish-virtuallte.conf` | `/run/cuttlefish-virtuallte` (`root:cuttlefish-virtuallte 1770`) and its `locks/` (`root:root 0755`) |
 | `/usr/lib/udev/rules.d/72-cuttlefish-virtuallte.rules` | the VirtualLTE modem's device ([operations.md](operations.md), "The modem's device") |
 | `/etc/cuttlefish-virtuallte/` | the activation files' directory (`root:root 0755`), with a README; the activation files are not the package's |
 | `/usr/share/doc/cuttlefish-virtuallte/` | these documents, uncompressed (the units name `operations.md`), `build-info.txt` (version, source commit), `webrtc-build-info.txt` (webRTC's upstream commit, build id, SHA-256 before stripping and its full `build-info.txt`), `webrtc-licenses/` (the licence texts of what webRTC links statically, with the inventory: [licenses.md](licenses.md)), and `sbom.spdx.json` (the SPDX 2.3 SBOM: [licenses.md](licenses.md), "SBOM") |
-| `/usr/share/man/man1`, `man8` | `cvd-virtuallte(1)`, `cuttlefish-virtuallte-farm(1)`, `cuttlefish-virtuallte-sync(8)` |
+| `/usr/share/man/man1`, `man8` | `cvd-virtuallte(1)`, `cuttlefish-virtuallte-farm(1)`, `cuttlefish-virtuallte-data(8)`, `cuttlefish-virtuallte-sync(8)` |
 
 ## Dependencies
 
@@ -135,6 +137,7 @@ amd64 is built on the native amd64 build host, after its webRTC
 - `adduser` (the group), `systemd` (the boot unit and tmpfiles.d: without
   them activated instances never start after a boot), `init-system-helpers`
   (`deb-systemd-helper`, `deb-systemd-invoke`).
+- `iproute2`, `python3`: the mobile data program.
 - At build time, on trixie, `clang-19`: the trixie package is compiled
   with clang 19, as the tested builds (the build profile
   `pkg.cuttlefish-virtuallte.clang`, which `scripts/container-package.sh`
@@ -161,12 +164,15 @@ sync. None touches a user's farm or a running instance.
    --action=change` for `cdc-wdm*` devices and VirtualLTE's USB devices
    only (a change event: the rule applies, other rules' add actions do not
    run again);
-4. the sync unit enabled (`deb-systemd-helper`; an administrator's
+4. the two units enabled (`deb-systemd-helper`; an administrator's
    `systemctl disable` is kept on upgrades);
 5. the sync run once: under systemd through the unit
    (`deb-systemd-invoke start`), else (a container, a chroot) the program
    itself. When the unit is disabled or masked, or `policy-rc.d` denies the
-   start, the sync does not run and a NOTE says to run `cvd-virtuallte sync`.
+   start, the sync does not run and a NOTE says to run `cvd-virtuallte sync`;
+6. under systemd, `cuttlefish-virtuallte-data.service` started, or on an
+   upgrade restarted (the mobile data of the activated instances stops for
+   about a second); not when it is disabled.
 
 **The sync at installation.** Its status never fails the installation;
 each one but 0 prints a WARNING with what to do:
@@ -189,11 +195,12 @@ instances whose lock files are not current refuse to start, explicitly
 concerned. Under systemd, `journalctl -u cuttlefish-virtuallte-sync`
 shows the sync's messages.
 
-**prerm `remove`**: stops the sync unit, nothing else. When a VirtualLTE
+**prerm `remove`**: stops the sync unit and the mobile data service (its
+routing goes away), nothing else. When a VirtualLTE
 program holds a lock file, a NOTE says that VirtualLTE instances run.
 
 **postrm `remove`**: `systemctl daemon-reload`, `udevadm control
---reload`, and the unit masked (`deb-systemd-helper mask`, as debhelper
+--reload`, and the units masked (`deb-systemd-helper mask`, as debhelper
 does: a removed package's unit must not start). Its enablement is kept: a
 reinstallation unmasks it and keeps the administrator's choice.
 
@@ -396,7 +403,7 @@ Results in `out/piuparts-<release>-<arch>/`.
   stale, which the dispatchers and `cvd-virtuallte` report at the next
   start ([operations.md](operations.md), "Upgrades"); the `Depends` range
   keeps it on the 1.57 line.
-- No system user and no per-instance unit: users run their groups as with
-  `cvd`.
+- No system user, and no unit that runs an instance: users run their groups
+  as with `cvd`.
 - No module or `cdc_wdm` configuration: the modem needs the host's
   `cdc_mbim` driver.

@@ -614,6 +614,14 @@ if(BUILD_TESTING)
       -DTEST_BINARY=$<TARGET_FILE:test-dispatch-modem>
       -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check-release-dispatchers.cmake)
 
+  # The mobile data program (Python): a fake UE and a fake ip(8).
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME data_test
+    COMMAND ${Python3_EXECUTABLE} -I
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/data/unittest/data_test.py
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/data/cuttlefish-virtuallte-data)
+  set_tests_properties(data_test PROPERTIES TIMEOUT 60)
+
   # The XML files installed with the modem, parsed with the system tinyxml2.
   cfvl_modem_test(shipped_files_test)
   target_compile_definitions(shipped_files_test PRIVATE
