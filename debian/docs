@@ -2,14 +2,16 @@ README.md
 NOTICE
 UPSTREAM.md
 docs/activation.md
+docs/architecture.md
+docs/building.md
 docs/call-audio-state.md
 docs/compatibility.md
 docs/farm.md
+docs/installation.md
 docs/instance-config-keys.md
 docs/known-upstream-issues.md
 docs/licenses.md
 docs/operations.md
 docs/packaging.md
-docs/redeploy.md
 docs/sandbox.md
 docs/webrtc-patch.md

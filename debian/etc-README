@@ -14,5 +14,4 @@ run. Other files in this directory, this one included, are ignored.
 
 The activation files are not part of the package: removing the package
 keeps them, purging it deletes them (unless a VirtualLTE instance still
-runs). See /usr/share/doc/cuttlefish-virtuallte/operations.md and
-packaging.md.
+runs). See /usr/share/doc/cuttlefish-virtuallte/operations.md.

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Checks this package against another Cuttlefish line (docs/compatibility.md,
-# "Checking another Cuttlefish line"): installs the official cuttlefish-base
+# "Moving to another Cuttlefish version"): installs the official cuttlefish-base
 # and cuttlefish-user of that line from the Cuttlefish APT repository, tries
 # to install ours (its Depends must refuse), then forces it in and compares
 # what our binaries were built against with that line:

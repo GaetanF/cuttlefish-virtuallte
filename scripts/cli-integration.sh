@@ -1,5 +1,5 @@
 #!/bin/bash
-# The management CLI against the official cvd (docs/operations.md, "How a
+# The management CLI against the official cvd (docs/farm.md, "How a
 # group is found"): installs cuttlefish-base and cuttlefish-user 1.57.15
 # from the Cuttlefish APT repository in a throw-away Debian container
 # (network needed for apt), installs the release cvd-virtuallte, sync, farm

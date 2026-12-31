@@ -1,6 +1,6 @@
 #!/bin/bash
 # Makes the test upgrade package the lifecycle test needs (docs/packaging.md,
-# "A test upgrade package"): the same source as HEAD with one more changelog
+# "Lifecycle test"): the same source as HEAD with one more changelog
 # entry, <version>+deb12u<n+1>, built in a scratch clone, never in this
 # repository, and never released.
 #

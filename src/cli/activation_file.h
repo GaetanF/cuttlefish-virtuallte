@@ -24,7 +24,7 @@
 
 #include "tl/expected.hpp"
 
-// Writing activation files (docs/operations.md, "Activation").
+// Writing activation files (docs/activation.md, "Activation file").
 namespace cuttlefish::cli {
 
 struct ActivationRequest {

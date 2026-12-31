@@ -1,6 +1,6 @@
 #!/bin/bash
 # Checks the cuttlefish-virtuallte package as shipped (docs/packaging.md,
-# "Checks"): the files of the .deb itself, extracted, not the build tree.
+# "Building the package"): the files of the .deb itself, extracted, not the build tree.
 #
 #   check-package.sh <deb> <dbgsym deb> <source tree> <version> <webRTC build-info.txt>
 #
@@ -61,9 +61,10 @@ expected=(
   "usr/share/man/man8/cuttlefish-virtuallte-sync.8.gz f"
   "usr/share/lintian/overrides/cuttlefish-virtuallte f"
 )
-for doc in README.md NOTICE UPSTREAM.md activation.md call-audio-state.md \
+for doc in README.md NOTICE UPSTREAM.md activation.md architecture.md \
+           building.md call-audio-state.md installation.md \
            compatibility.md farm.md instance-config-keys.md \
-           known-upstream-issues.md operations.md packaging.md redeploy.md \
+           known-upstream-issues.md operations.md packaging.md \
            sandbox.md webrtc-patch.md licenses.md build-info.txt webrtc-build-info.txt \
            sbom.spdx.json \
            copyright changelog.gz; do

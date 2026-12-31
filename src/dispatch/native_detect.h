@@ -25,8 +25,8 @@
 #include "dispatch/host.h"
 #include "tl/expected.hpp"
 
-// Whether an activated instance runs native (docs/farm.md, "Detecting a
-// native instance"). A dispatcher cannot see the case where cvd relinked
+// Whether an activated instance runs native (docs/farm.md, "Relinked
+// dispatchers"). A dispatcher cannot see the case where cvd relinked
 // both farm entries to the official programs: run_cvd then starts them
 // directly. This looks from outside, for the management CLI's status and
 // start, without side effects: it reads /proc and never takes a lock (a

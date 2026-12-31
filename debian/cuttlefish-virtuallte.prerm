@@ -30,7 +30,7 @@ if [ "$1" = remove ] && [ -z "${DPKG_ROOT:-}" ]; then
 		deb-systemd-invoke stop "$UNIT" "$DATA" >/dev/null || true
 	fi
 	if locks_held; then
-		echo "cuttlefish-virtuallte: NOTE: VirtualLTE instances are running. They keep running until stopped; after that, their groups cannot start again without this package (docs/packaging.md, \"Removal\")." >&2
+		echo "cuttlefish-virtuallte: NOTE: VirtualLTE instances are running. They keep running until stopped; after that, their groups cannot start again without this package (docs/packaging.md, \"Effect on existing instances\")." >&2
 	fi
 fi
 

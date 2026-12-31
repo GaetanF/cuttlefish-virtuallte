@@ -335,7 +335,7 @@ int RefuseRoot(const Io& io, const std::string& command) {
 
 // ------------------------------------------------- Administrator
 
-// Refuses when instance N runs at all (docs/operations.md, "When an
+// Refuses when instance N runs at all (docs/activation.md, "When an
 // instance counts as running"). kOk, kBlocked or kSystem.
 int RefuseRunning(const CliHost& host, const Io& io, int instance,
                   const std::string& command) {
@@ -372,7 +372,7 @@ int RefuseRunning(const CliHost& host, const Io& io, int instance,
   }
   // A stopped cvd group of instance N is allowed: an activation changes
   // only while no program of the instance runs, and both programs read it
-  // at their next start (docs/operations.md, "When an instance counts as
+  // at their next start (docs/activation.md, "When an instance counts as
   // running").
   const CvdLock lock = ReadCvdInstanceLock(host, instance);
   if (lock.state == CvdLock::State::kInUse) {

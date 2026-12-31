@@ -3,8 +3,8 @@
 Status: **frozen, v1** (2026-12-05). This version is the reference handed to
 the VirtualLTE project. It no longer changes: any change to the MBIM service,
 CALL_LIST or the audio packets requires a new contract version, announced
-through `CAPABILITIES` (§1). Startup and sandbox constraints on the Cuttlefish
-side are described in `virtuallte_startup_and_sandbox.md`.
+through `CAPABILITIES` (§1). The Cuttlefish side is described in
+`external_modem.md`.
 
 Cuttlefish implements its side:
 - call control in modem_simulator: `mbim_voice_codec.{h,cpp}`,
@@ -12,15 +12,8 @@ Cuttlefish implements its side:
 - call audio in the WebRTC frontend: `host/frontend/webrtc/modem_audio_bridge.{h,cpp}`
   and `audio_handler.cpp`.
 
-VirtualLTE implements neither the voice service nor the audio transport yet.
-Until it does, every call operation made through MBIM fails with
-`+CME ERROR: 4`. No call is ever simulated.
-
-> Editorial note (2026-12-29), not a change of contract v1: the paragraph
-> above describes the day of the freeze and is obsolete. VirtualLTE 0.3.0
-> and its NR6 candidate (0.3.1~nr6.1) implement the voice service and the
-> audio transport. Every interface and normative behaviour of this document
-> is unchanged.
+VirtualLTE implements the other side since 0.3.0. With a modem that does not,
+call operations fail with `+CME ERROR: 4`. No call is ever simulated.
 
 MBIM defines no call control: the standard services cover data, SMS, USSD and
 phonebook only, and libmbim's `ms-voice-extensions` carries only NITZ. Call

@@ -24,7 +24,7 @@
 #include "tl/expected.hpp"
 
 // The command line of cvd-virtuallte: its own options and the cvd flags it
-// passes through (docs/operations.md, "Passing flags to cvd").
+// passes through (docs/operations.md, "Flags passed to cvd").
 namespace cuttlefish::cli {
 
 // Which cvd command a passed-through flag goes to.

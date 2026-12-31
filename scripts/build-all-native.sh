@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds and qualifies the whole set of one architecture, both Debian
 # releases, in one run, on a dedicated native Debian build host with Docker
-# (docs/building-amd64-native.md):
+# (docs/building.md, "A full release build"):
 #
 #   build-all-native.sh [--dry-run] [--keep-scratch] <virtuallte .deb>
 #                       <upstream clone> [build-webrtc.sh options]

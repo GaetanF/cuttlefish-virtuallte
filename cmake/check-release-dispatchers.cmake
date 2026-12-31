@@ -5,7 +5,7 @@
 #   loader): libstdc++ and libgcc are linked statically;
 # - they contain no CFVL_TEST_ string, so no test seam was compiled in. The
 #   test build TEST_BINARY, when given, must contain one, which shows the
-#   check works; the package build (T10) runs this on its stripped files
+#   check works; the package build runs this on its stripped files
 #   without it.
 #
 #   cmake -DMODEM=<path> -DWEBRTC=<path> -DSYNC=<path> -DFARM=<path> \

@@ -23,7 +23,7 @@
 #include "tl/expected.hpp"
 
 // Whether an instance runs at all, for the administrator's activate and
-// deactivate (docs/operations.md, "When an instance counts as running").
+// deactivate (docs/activation.md, "When an instance counts as running").
 namespace cuttlefish::cli {
 
 struct InstanceActivity {

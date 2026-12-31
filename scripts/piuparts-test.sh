@@ -19,7 +19,7 @@
 # Network needed. Evidence goes to out/piuparts-<release>-<arch>/.
 # The chroot's Cuttlefish repository is [trusted=yes]: its signature is not
 # checked here (the lifecycle, coexistence and compatibility tests use the
-# signed-by key of docs/redeploy.md).
+# signed-by key of docs/installation.md).
 # CFVL_DEB_DIR and CFVL_EVIDENCE_DIR replace out/deb and out/ (a scratch
 # build tested without touching the release copies).
 set -euo pipefail

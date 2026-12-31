@@ -345,7 +345,7 @@ tl::expected<std::string, std::string> CheckBaseLine(
       "builds within that line only";
   const std::string fix =
       ". Fix: install cuttlefish-base and cuttlefish-user of that line "
-      "(docs/redeploy.md), or a cuttlefish-virtuallte built for the "
+      "(docs/installation.md), or a cuttlefish-virtuallte built for the "
       "installed one";
   if (!installed) {
     std::string why = installed.error();

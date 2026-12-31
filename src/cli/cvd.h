@@ -25,7 +25,7 @@
 #include "tl/expected.hpp"
 
 // Running cvd, and finding a VirtualLTE group, its instance and its farm
-// (docs/operations.md, "How a group is found").
+// (docs/farm.md, "How a group is found").
 namespace cuttlefish::cli {
 
 // The environment cvd gets: `environment` without kMarkerVariable.
