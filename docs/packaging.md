@@ -43,7 +43,7 @@ needs a new one.
    The tag is `v` and the version before `~`: `v0.1.1` for `+deb12u1`, `v0.1.1-2`
    for `+deb12u2`. Any other tag is refused.
 3. GitHub Actions builds and tests the packages for both Debian releases and both
-   architectures, then creates a **draft** release with the packages, their SBOMs and
+   architectures, then creates a **draft** release with the packages and
    `SHA256SUMS`. The notes come from the changelog.
 4. Try the packages on a host with an Android guest, then publish the draft.
 

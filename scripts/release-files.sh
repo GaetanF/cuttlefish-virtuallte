@@ -43,14 +43,12 @@ case "${1:-}" in
     for arch in amd64 arm64; do
       for suffix in "deb12u$number" "deb13u$number"; do
         name=cuttlefish-virtuallte_${version%+*}+${suffix}_$arch
-        for ext in deb spdx.json; do
-          found=$(find "$2" -type f -name "$name.$ext")
-          [[ -n "$found" && "$found" != *$'\n'* ]] || fail "not exactly one $name.$ext in $2"
-          # GitHub replaces "~" in the names of release files: do it here, so
-          # that SHA256SUMS matches. dpkg does not use the file's name.
-          cp "$found" "$3/${name//\~/.}.$ext"
-          count=$((count + 1))
-        done
+        found=$(find "$2" -type f -name "$name.deb")
+        [[ -n "$found" && "$found" != *$'\n'* ]] || fail "not exactly one $name.deb in $2"
+        # GitHub replaces "~" in the names of release files: do it here, so
+        # that SHA256SUMS matches. dpkg does not use the file's name.
+        cp "$found" "$3/${name//\~/.}.deb"
+        count=$((count + 1))
       done
     done
     (cd "$3" && sha256sum -- * > ../SHA256SUMS.tmp && mv ../SHA256SUMS.tmp SHA256SUMS)
