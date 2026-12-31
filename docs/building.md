@@ -96,11 +96,26 @@ If the licence step reports `NEW-ARCH INVENTORY` or a difference, see
 
 Docker's default AppArmor profile, active on Debian hosts, blocks the mounts
 that systemd and piuparts need. If the lifecycle or piuparts test fails with
-`226/NAMESPACE` or a refused mount, add `--security-opt apparmor=unconfined` to
-the `docker run` of `scripts/lifecycle-test.sh` or `scripts/piuparts-test.sh`, and
-commit it on your build branch: the release scripts refuse a modified tree.
+`226/NAMESPACE` or a refused mount, set
+`CFVL_DOCKER_SECURITY_OPT=apparmor=unconfined`.
 
 The scripts only create Docker objects named `cfvl-*` and never prune anything.
+
+## Continuous integration
+
+GitHub Actions uses the same scripts, on native amd64 and arm64 machines:
+
+| Workflow | When | What |
+|---|---|---|
+| `ci.yml` | every push and pull request | checks and unit tests |
+| `release.yml` | a tag `v*` | the same, then the packages and a draft release |
+| `package.yml` | called by `release.yml` | webRTC, the four packages, their install and lifecycle tests |
+
+Each release compiles webRTC, which is long. If a later step fails, run the failed
+jobs again: the compiled webRTC is kept.
+
+The package tests build VirtualLTE from its public repository, at the commit set in
+`scripts/virtuallte-deb.sh`. No secret is needed.
 
 ## Toolchain
 

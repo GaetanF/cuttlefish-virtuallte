@@ -1,0 +1,60 @@
+name: Release
+
+# A tag v<version> builds and tests the packages, then drafts a release
+# (docs/packaging.md, "Releasing").
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+# bash with pipefail.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The tag must be the changelog's version
+        run: scripts/release-files.sh check "$GITHUB_REF_NAME"
+
+  ci:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  packages:
+    needs: version
+    uses: ./.github/workflows/package.yml
+
+  release:
+    name: Draft the release
+    needs: [ci, packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: out/deb
+
+      - name: Collect the files
+        run: scripts/release-files.sh collect out/deb out/release
+
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/release-files.sh notes > out/notes.md
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes-file out/notes.md out/release/*

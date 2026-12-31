@@ -1,0 +1,137 @@
+name: Packages
+
+# Only called by release.yml, on a tag.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+# bash with pipefail.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # The long step: Bazel compiles webRTC and its dependencies. The result is
+  # cached, so that running a failed release again does not start over.
+  webrtc:
+    name: webRTC (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Look for a build of the same inputs
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: out/webrtc/${{ matrix.arch }}
+          key: webrtc-${{ matrix.arch }}-${{ hashFiles('patches/webrtc/**', 'patches/webrtc-compat/**', 'build/webrtc/**', 'build/docker/webrtc.Dockerfile', 'scripts/*webrtc*', 'src/cuttlefish/host/libs/modem_call_audio/call_audio_state.h') }}
+
+      - name: Free disk space
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Build and test
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/build-webrtc.sh ${{ matrix.arch }}
+
+      - name: Check the licences
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/webrtc-licenses.sh ${{ matrix.arch }}
+
+      - name: Save the build
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: out/webrtc/${{ matrix.arch }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: webrtc-${{ matrix.arch }}
+          path: |
+            out/webrtc/${{ matrix.arch }}/webRTC
+            out/webrtc/${{ matrix.arch }}/SHA256SUMS
+            out/webrtc/${{ matrix.arch }}/build-info.txt
+          if-no-files-found: error
+
+  package:
+    name: Package (${{ matrix.release }}, ${{ matrix.arch }})
+    needs: webrtc
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [bookworm, trixie]
+        arch: [amd64, arm64]
+    env:
+      RELEASE: ${{ matrix.release }}
+      ARCH: ${{ matrix.arch }}
+      # Docker's AppArmor profile keeps systemd from starting services in the
+      # lifecycle test.
+      CFVL_DOCKER_SECURITY_OPT: apparmor=unconfined
+      # make-upgrade-deb.sh commits in a scratch clone.
+      GIT_AUTHOR_NAME: ci
+      GIT_AUTHOR_EMAIL: ci@localhost
+      GIT_COMMITTER_NAME: ci
+      GIT_COMMITTER_EMAIL: ci@localhost
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: webrtc-${{ matrix.arch }}
+          path: out/webrtc/${{ matrix.arch }}
+
+      - name: Build the package
+        run: |
+          # Artifacts do not keep file modes.
+          chmod 755 "out/webrtc/$ARCH/webRTC"
+          scripts/package.sh "$RELEASE" "$ARCH"
+
+      - name: Keep the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.release }}-${{ matrix.arch }}
+          path: out/deb/${{ matrix.release }}-${{ matrix.arch }}/
+          if-no-files-found: error
+
+      - name: Find the VirtualLTE package for the tests
+        uses: actions/cache@v6
+        with:
+          path: out/virtuallte/${{ matrix.release }}-${{ matrix.arch }}
+          key: virtuallte-${{ matrix.release }}-${{ matrix.arch }}-${{ hashFiles('scripts/virtuallte-deb.sh') }}
+
+      - name: Build the VirtualLTE package if needed
+        run: scripts/virtuallte-deb.sh "$RELEASE" "$ARCH"
+
+      - name: Install test
+        run: |
+          scripts/package-install-test.sh "$RELEASE" "$ARCH" \
+            out/virtuallte/"$RELEASE-$ARCH"/virtuallte_*.deb
+
+      - name: Lifecycle test
+        run: |
+          upgrade=$(scripts/make-upgrade-deb.sh "$RELEASE" "$ARCH" "$RUNNER_TEMP/upgrade" | tail -n 1)
+          scripts/lifecycle-test.sh "$RELEASE" "$ARCH" \
+            out/virtuallte/"$RELEASE-$ARCH"/virtuallte_*.deb "$upgrade"
+
+      - name: Keep the test logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-tests-${{ matrix.release }}-${{ matrix.arch }}
+          path: |
+            out/pkg-it-*/
+            out/lifecycle-*/
+          if-no-files-found: ignore

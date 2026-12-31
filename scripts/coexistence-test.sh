@@ -34,6 +34,8 @@ case "$release" in bookworm|trixie) ;; *) usage ;; esac
 case "$arch" in arm64|amd64) ;; *) usage ;; esac
 [[ -f "$virtuallte" ]] || { echo "error: $virtuallte is missing" >&2; exit 1; }
 
+# Docker needs absolute paths.
+virtuallte=$(realpath "$virtuallte")
 repo=$(cd "$(dirname "$0")/.." && pwd)
 debs=${CFVL_DEB_DIR:-$repo/out/deb}/$release-$arch
 shopt -s nullglob

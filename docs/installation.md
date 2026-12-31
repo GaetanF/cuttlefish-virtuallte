@@ -35,8 +35,8 @@ shown here; the `-unstable` and `-nightly` versions are refused.
 
 ## 3. Install VirtualLTE and the add-on
 
-With the packages for the host's release (`deb12` or `deb13`) and
-architecture:
+Take the packages for the host's release (`deb12` or `deb13`) and architecture from
+the releases of each project, with their `SHA256SUMS`:
 
 ```
 sha256sum -c --ignore-missing SHA256SUMS

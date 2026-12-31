@@ -22,10 +22,33 @@ expected list of `scripts/check-package.sh`, or the build fails.
 `0.1.1~cf1.57.15+deb12u1` reads: add-on version `0.1.1`, for Cuttlefish
 `1.57.15`, on Debian 12, first build.
 
-To release, add an entry to `debian/changelog` for bookworm. The trixie version
-(`+deb13u1`) is derived from it. The version is compiled into the programs, and
+The top entry of `debian/changelog` sets the version, for bookworm. The trixie
+version (`+deb13u1`) is derived from it. The version is compiled into the programs, and
 farms made by another version must be refreshed, so every published package
 needs a new one.
+
+## Releasing
+
+1. Add the entry to `debian/changelog` and push it to `develop`. Wait for the CI to
+   pass.
+2. Merge `develop` into `main`, tag it and push both:
+
+   ```
+   git switch main
+   git merge --ff-only develop
+   git tag -a v0.1.1 -m v0.1.1
+   git push origin main v0.1.1
+   ```
+
+   The tag is `v` and the version before `~`: `v0.1.1` for `+deb12u1`, `v0.1.1-2`
+   for `+deb12u2`. Any other tag is refused.
+3. GitHub Actions builds and tests the packages for both Debian releases and both
+   architectures, then creates a **draft** release with the packages, their SBOMs and
+   `SHA256SUMS`. The notes come from the changelog.
+4. Try the packages on a host with an Android guest, then publish the draft.
+
+In the files of a release, `~` is written `.`, because GitHub does not accept it in
+file names. The package's version is unchanged.
 
 ## Contents
 
@@ -92,6 +115,7 @@ package. An upgrade of `virtuallte` has none on farms.
 
 They install the official Cuttlefish packages from the network in throw-away
 containers. The exit status of the first three is the number of failed checks.
+`scripts/virtuallte-deb.sh <release> <arch>` builds the VirtualLTE package they need.
 
 ### Install test
 

@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  # release.yml runs this workflow on a tag.
+  workflow_call:
+
+permissions:
+  contents: read
+
+# bash with pipefail.
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Shell syntax
+        run: |
+          for f in scripts/*.sh debian/*.p{ostinst,ostrm,rerm}; do
+            bash -n "$f"
+          done
+
+      - name: Documentation links
+        run: python3 -I scripts/check-docs.py
+
+      - name: Shared header of the modem and webRTC
+        run: scripts/check-call-audio-state-header.sh
+
+      - name: Mobile data service
+        run: python3 -I src/data/unittest/data_test.py src/data/cuttlefish-virtuallte-data
+
+  tests:
+    name: Tests (${{ matrix.release }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [bookworm, trixie]
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build and test
+        run: scripts/test.sh ${{ matrix.release }} ${{ matrix.arch }}
+
+      - name: Keep the test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tests-${{ matrix.release }}-${{ matrix.arch }}
+          path: |
+            out/test-*/*.log
+            out/test-*/gtest/
+          if-no-files-found: ignore

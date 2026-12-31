@@ -33,6 +33,7 @@
 # number of failed checks.
 # CFVL_DEB_DIR and CFVL_EVIDENCE_DIR replace out/deb and out/ (a scratch
 # build tested without touching the release copies).
+# CFVL_DOCKER_SECURITY_OPT is given to docker run as --security-opt.
 set -euo pipefail
 
 usage() {
@@ -51,6 +52,9 @@ for f in "$virtuallte" "$upgrade"; do
   [[ -f "$f" ]] || { echo "error: $f is missing" >&2; exit 1; }
 done
 
+# Docker needs absolute paths.
+virtuallte=$(realpath "$virtuallte")
+upgrade=$(realpath "$upgrade")
 repo=$(cd "$(dirname "$0")/.." && pwd)
 debs=${CFVL_DEB_DIR:-$repo/out/deb}/$release-$arch
 shopt -s nullglob
@@ -68,6 +72,7 @@ docker build -q --platform "linux/$arch" --build-arg "RELEASE=$release" \
 
 docker rm -f "$name" >/dev/null 2>&1 || true
 docker run -d --rm -t --name "$name" --platform "linux/$arch" \
+  ${CFVL_DOCKER_SECURITY_OPT:+--security-opt "$CFVL_DOCKER_SECURITY_OPT"} \
   --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
   --tmpfs /run --tmpfs /run/lock --cap-add SYS_ADMIN --cap-add SYS_PTRACE \
   -e CFVL_OUT_OWNER="$(id -u):$(id -g)" \

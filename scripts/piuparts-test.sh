@@ -22,6 +22,7 @@
 # signed-by key of docs/installation.md).
 # CFVL_DEB_DIR and CFVL_EVIDENCE_DIR replace out/deb and out/ (a scratch
 # build tested without touching the release copies).
+# CFVL_DOCKER_SECURITY_OPT is given to docker run as --security-opt.
 set -euo pipefail
 
 usage() {
@@ -37,6 +38,8 @@ case "$release" in bookworm|trixie) ;; *) usage ;; esac
 case "$arch" in arm64|amd64) ;; *) usage ;; esac
 [[ -f "$virtuallte" ]] || { echo "error: $virtuallte is missing" >&2; exit 1; }
 
+# Docker needs absolute paths.
+virtuallte=$(realpath "$virtuallte")
 repo=$(cd "$(dirname "$0")/.." && pwd)
 debs=${CFVL_DEB_DIR:-$repo/out/deb}/$release-$arch
 shopt -s nullglob
@@ -49,6 +52,7 @@ mkdir -p "$out"
 
 docker run --rm --name "cfvl-piuparts-$release-$arch" \
   --platform "linux/$arch" --cap-add SYS_ADMIN \
+  ${CFVL_DOCKER_SECURITY_OPT:+--security-opt "$CFVL_DOCKER_SECURITY_OPT"} \
   -e CFVL_OUT_OWNER="$(id -u):$(id -g)" \
   -e CFVL_RELEASE="$release" -e CFVL_ARCH="$arch" \
   -v "${ours[0]}:/debs/$(basename "${ours[0]}"):ro" \
