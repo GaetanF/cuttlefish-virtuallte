@@ -1187,6 +1187,10 @@ TEST_F(NativeDetectTest, OfficialProgramOfAnActivatedInstanceIsNative) {
   EXPECT_TRUE(r.native) << r.message;
   EXPECT_EQ(r.processes.size(), 3u);
   EXPECT_NE(r.message.find("running native"), std::string::npos) << r.message;
+  // The remedy keeps the group: removing it would delete its data.
+  EXPECT_NE(r.message.find("cvd-virtuallte refresh"), std::string::npos)
+      << r.message;
+  EXPECT_EQ(r.message.find("remove it"), std::string::npos) << r.message;
   EXPECT_NE(r.message.find("pid 11 runs the official " +
                            Official("modem_simulator")),
             std::string::npos)

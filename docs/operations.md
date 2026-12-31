@@ -202,7 +202,7 @@ journalctl -b -u cuttlefish-virtuallte-sync -u cuttlefish-virtuallte-data
 | "changed since the last sync" | An activation was edited by hand: `cvd-virtuallte sync` |
 | "farm built for another cuttlefish-base" or "cuttlefish-virtuallte" | A package was upgraded: `cvd-virtuallte stop <N>`, then `start <N>` |
 | "outside the Cuttlefish line" | The installed Cuttlefish is not 1.57.15 or a later 1.57: reinstall it ([installation.md](installation.md)) |
-| "activated but running native" | The group was started with `cvd --host_substitutions`. Stop it, run `cvd-virtuallte refresh <N>`, and start it with `cvd-virtuallte`. Do not remove the group as the message suggests: that deletes its data |
+| "activated but running native" | The group was started with `cvd --host_substitutions`. Stop it, run `cvd-virtuallte refresh <N>`, and start it with `cvd-virtuallte` |
 | "instance N is running" on `activate` | Stop the instance as its user. The message names any other process to stop |
 | "already belongs to a cvd group" on `create` | Another group uses this instance number: remove it or choose another number |
 | "cannot open" the audio socket or `/dev/snd/controlC*` | The user is not in the group named by the message, or has not logged in again |

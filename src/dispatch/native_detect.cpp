@@ -311,9 +311,11 @@ tl::expected<NativeDetection, std::string> DetectNativeUnderActivation(
         ") but running native" + official +
         ". A VirtualLTE program was started without its dispatcher, which "
         "happens when cvd relinked the farm's bin/ (--host_substitutions, "
-        "LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE). Fix: stop the group, "
-        "remove it and create it again on a new farm, then check it with "
-        "cuttlefish-virtuallte-farm verify" + undetermined;
+        "LOCAL_DEBIAN_SUBSTITUTION_MARKER_FILE). Fix: stop the whole group "
+        "(cvd-virtuallte stop " + n + "), run cvd-virtuallte refresh " + n +
+        ", which rebuilds its farm in place, then start it with "
+        "cvd-virtuallte start " + n + "; the group keeps its data" +
+        undetermined;
     return found;
   }
   std::string text = "instance " + n + " is activated; ";
